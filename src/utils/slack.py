@@ -35,7 +35,7 @@ class SlackNotifier:
 
     def __init__(self, webhook_url: str | None = None, timeout: float = 10.0) -> None:
         if webhook_url is None:
-            webhook_url = get_settings().slack_webhook_url.get_secret_value()
+            webhook_url = get_settings().require_slack_webhook_url()
         self._webhook_url = webhook_url
         self._timeout = timeout
 
