@@ -28,6 +28,11 @@ from src.modules.bidding.pncp_client import (
     simulated_notices,
     window_bounds,
 )
+from src.modules.bidding.market_matcher import (
+    ArbitrationPanel,
+    build_arbitration_panel,
+    panel_to_dict,
+)
 from src.modules.bidding.summary import summarize_object
 from src.modules.grok_client import GrokClient
 
@@ -130,6 +135,7 @@ class NoticeDetail(BaseModel):
     matched_terms: tuple[str, ...] = Field(default_factory=tuple)
     detail_path: str = ""
     source: DataSource = "live"
+    arbitration: dict = Field(default_factory=dict)
 
 
 def notice_status(notice: BiddingNotice, *, today: date | None = None) -> StatusFilter:
@@ -287,12 +293,14 @@ def serialize_notice_detail(
     today: date | None = None,
     source: DataSource = "live",
     grok_client: GrokClient | None = None,
+    arbitration: ArbitrationPanel | None = None,
 ) -> NoticeDetail:
     status = notice_status(notice, today=today)
     value: str | None = None
     if notice.estimated_value is not None:
         value = f"{notice.estimated_value:.2f}"
     summary = summarize_object(notice.object_text, grok_client=grok_client)
+    panel = arbitration or build_arbitration_panel(notice)
     return NoticeDetail(
         control_number=notice.control_number,
         executive_summary=summary.text,
@@ -311,6 +319,7 @@ def serialize_notice_detail(
         matched_terms=notice.matched_terms,
         detail_path=detail_path_for(notice.control_number),
         source=source,
+        arbitration=panel_to_dict(panel),
     )
 
 

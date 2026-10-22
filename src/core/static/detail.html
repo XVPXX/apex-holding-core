@@ -74,12 +74,38 @@
       <p id="detail-complement" class="muted" hidden></p>
     </section>
 
+    <section class="arbitration-panel" id="arbitration-panel" aria-label="Painel de Arbitragem Financeira">
+      <header>
+        <p class="audit-kicker">Arbitragem financeira</p>
+        <h2>Painel de Arbitragem Financeira</h2>
+      </header>
+      <div class="arbitration-metrics" id="arbitration-metrics">
+        <div class="arb-metric">
+          <span class="label">Margem Bruta Estimada</span>
+          <strong id="arb-margin">—</strong>
+        </div>
+        <div class="arb-metric">
+          <span class="label">Custo Estimado de Aquisição</span>
+          <strong id="arb-cost">—</strong>
+        </div>
+        <div class="arb-metric arb-viability-wrap">
+          <span class="label">Viabilidade</span>
+          <span id="arb-viability" class="viability-pill risco" aria-live="polite">Risco</span>
+        </div>
+      </div>
+      <p class="margin-note" id="arb-note"></p>
+    </section>
+
     <section class="tactical" aria-label="Ações táticas">
       <button type="button" id="audit-btn">Auditar Edital &amp; Margem</button>
+      <button type="button" id="dispatch-btn" class="secondary-btn">
+        Despachar Oportunidade para o Slack
+      </button>
       <a id="pncp-link" class="ghost-link" href="#" target="_blank" rel="noopener noreferrer" hidden>
         Abrir no PNCP
       </a>
     </section>
+    <p id="dispatch-status" class="dispatch-status" hidden aria-live="polite"></p>
 
     <section class="audit-panel-inline" id="audit-panel" hidden>
       <header>

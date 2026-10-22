@@ -13,14 +13,22 @@
     object: document.getElementById("detail-object"),
     complement: document.getElementById("detail-complement"),
     auditBtn: document.getElementById("audit-btn"),
+    dispatchBtn: document.getElementById("dispatch-btn"),
     pncpLink: document.getElementById("pncp-link"),
     auditPanel: document.getElementById("audit-panel"),
     auditBody: document.getElementById("audit-body"),
+    arbMargin: document.getElementById("arb-margin"),
+    arbCost: document.getElementById("arb-cost"),
+    arbViability: document.getElementById("arb-viability"),
+    arbNote: document.getElementById("arb-note"),
+    dispatchStatus: document.getElementById("dispatch-status"),
     error: document.getElementById("error"),
   };
 
   /** @type {object | null} */
   let notice = null;
+  /** @type {object | null} */
+  let arbitration = null;
 
   function escapeHtml(text) {
     return String(text)
@@ -68,6 +76,18 @@
     return path.slice(prefix.length).replace(/\/$/, "");
   }
 
+  function renderArbitration(panel) {
+    arbitration = panel || null;
+    const data = panel || {};
+    els.arbMargin.textContent = pct(data.estimated_gross_margin_pct);
+    els.arbCost.textContent = money(data.estimated_acquisition_cost);
+    const code = data.viability || "risco";
+    const label = data.viability_label || "Risco";
+    els.arbViability.textContent = label;
+    els.arbViability.className = `viability-pill ${escapeHtml(code)}`;
+    els.arbNote.textContent = data.note || "";
+  }
+
   function renderDetail(item) {
     notice = item;
     document.title = `Apex Holding · ${item.control_number || "Edital"}`;
@@ -99,6 +119,7 @@
     } else {
       els.pncpLink.hidden = true;
     }
+    renderArbitration(item.arbitration || null);
   }
 
   function renderAudit(payload) {
@@ -143,6 +164,15 @@
           : ""
       }
     `;
+    if (payload.arbitration) {
+      renderArbitration(payload.arbitration);
+    }
+  }
+
+  function setDispatchStatus(message, kind) {
+    els.dispatchStatus.hidden = !message;
+    els.dispatchStatus.textContent = message || "";
+    els.dispatchStatus.className = `dispatch-status${kind ? ` ${kind}` : ""}`;
   }
 
   async function runAudit() {
@@ -180,6 +210,50 @@
     }
   }
 
+  async function runDispatch() {
+    if (!notice) return;
+    els.dispatchBtn.disabled = true;
+    setDispatchStatus("Enviando para o Slack…", "pending");
+    try {
+      const body = {
+        control_number: notice.control_number,
+        object_text: notice.object_text,
+        complementary_info: notice.complementary_info,
+        agency_name: notice.agency_name,
+        uf: notice.uf,
+        modality_name: notice.modality_name,
+        status_name: notice.status_name,
+        estimated_value: notice.estimated_value,
+        proposal_open_at: notice.proposal_open_at,
+        proposal_close_at: notice.proposal_close_at,
+        source_url: notice.source_url,
+        matched_terms: notice.matched_terms || [],
+        public_base_url: window.location.origin,
+      };
+      if (arbitration && arbitration.estimated_acquisition_cost != null) {
+        body.estimated_acquisition_cost = arbitration.estimated_acquisition_cost;
+      }
+      const response = await fetch("/api/dispatch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const payload = await response.json();
+      if (!response.ok || payload.ok === false) {
+        setDispatchStatus(
+          payload.error || "Não foi possível despachar para o Slack.",
+          "error"
+        );
+        return;
+      }
+      setDispatchStatus("Oportunidade despachada para o Slack.", "ok");
+    } catch (err) {
+      setDispatchStatus(err.message || String(err), "error");
+    } finally {
+      els.dispatchBtn.disabled = false;
+    }
+  }
+
   async function loadDetail() {
     const control = controlFromPath();
     if (!control) {
@@ -202,5 +276,6 @@
   }
 
   els.auditBtn.addEventListener("click", runAudit);
+  els.dispatchBtn.addEventListener("click", runDispatch);
   loadDetail();
 })();

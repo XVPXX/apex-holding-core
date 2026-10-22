@@ -3,7 +3,7 @@ Central Infrastructure, Automations, MCP Servers & Integrations for Apex Holding
 
 ## Bidding dashboard
 
-Corporate PNCP ops UI: empty-start list + detail page, native search chips, UF/status/value filters, sort, local favorites, Grok margin audit.
+Corporate PNCP ops UI: empty-start list + detail page, native search chips, UF/status/value filters, sort, local favorites, financial arbitration panel, Grok margin audit, Slack opportunity dispatch.
 
 ```bash
 python3 -m src.core.dashboard_app
@@ -22,10 +22,11 @@ APEX_PNCP_SIMULATE=1 python3 -m src.core.dashboard_app 0.0.0.0 8080
 | Route | Role |
 |-------|------|
 | `GET /` | List view — opens empty (no auto-fetch); chips, value/sort, favorites |
-| `GET /bidding/<id>` | Detail view — full object, deadlines, **Auditar Edital & Margem** |
+| `GET /bidding/<id>` | Detail view — full object, deadlines, **Painel de Arbitragem Financeira**, Auditar, Despachar Slack |
 | `GET /api/bids` | Filtered list JSON (`search`, `uf`, `status`, `min_value`, `max_value`, `sort`, dates, `it_only`, `mode`) |
-| `GET /api/bids/<id>` | Single notice JSON (full `object_text` + executive summary) |
-| `POST /api/audit` | Grok audit (3 points + margin %). Needs `XAI_API_KEY`; 503 if missing |
+| `GET /api/bids/<id>` | Single notice JSON (full `object_text` + executive summary + `arbitration`) |
+| `POST /api/audit` | Grok audit (3 points + margin %) + refreshed arbitration. Needs `XAI_API_KEY`; 503 if missing |
+| `POST /api/dispatch` | Slack opportunity summary (link, value, margin, deadlines). Needs `SLACK_WEBHOOK_URL`; 503 if missing |
 | `GET /api/health` | Liveness + `pncp_mode` |
 
 List rows expose `executive_summary` (not the long raw object). Summaries use a fast heuristic by default (qty + product parsing) with disk/memory cache. Optional Grok summaries: `APEX_SUMMARY_GROK=1` (still cached; list stays fast after the first fill).

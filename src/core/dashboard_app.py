@@ -21,7 +21,16 @@ from src.modules.bidding.dashboard import (
     parse_dashboard_filters,
     resolve_dashboard_mode,
 )
+from src.modules.bidding.market_matcher import (
+    arbitration_from_audit,
+    build_arbitration_panel,
+    panel_to_dict,
+)
 from src.modules.bidding.pncp_client import BiddingNotice, PncpClient, PncpError
+from src.modules.bidding.slack_notifier import (
+    SlackDispatchResult,
+    dispatch_opportunity_to_slack,
+)
 from src.modules.grok_client import GrokClient, GrokError
 
 LOGGER = logging.getLogger("src.core.dashboard_app")
@@ -30,14 +39,17 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8080
 
 GrokFactory = Callable[[], GrokClient]
+SlackDispatcher = Callable[..., SlackDispatchResult]
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
-    """Rotas: `/`, `/bidding/<id>`, `/api/bids`, `/api/bids/<id>`, `/api/audit`."""
+    """Rotas: `/`, `/bidding/<id>`, `/api/bids`, `/api/bids/<id>`, `/api/audit`, `/api/dispatch`."""
 
     pncp_client: PncpClient | None = None
     dashboard_mode: DashboardMode | None = None
     grok_factory: GrokFactory | None = None
+    slack_dispatcher: SlackDispatcher | None = None
+    public_base_url: str | None = None
     protocol_version = "HTTP/1.1"
 
     def do_GET(self) -> None:  # noqa: N802
@@ -88,6 +100,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         try:
             if path == "/api/audit":
                 self._handle_audit()
+                return
+            if path == "/api/dispatch":
+                self._handle_dispatch()
                 return
             self._send_json({"error": "não encontrado"}, status=404)
         except PncpError as exc:
@@ -178,8 +193,42 @@ class DashboardHandler(BaseHTTPRequestHandler):
             )
             return
         body = audit.model_dump(mode="json")
+        if audit.ok:
+            panel = arbitration_from_audit(notice, audit)
+        else:
+            panel = build_arbitration_panel(notice, market_estimate=market)
+        body["arbitration"] = panel_to_dict(panel)
         status = 200 if audit.ok else 502
         self._send_json(body, status=status)
+
+    def _handle_dispatch(self) -> None:
+        payload = self._read_json_body()
+        notice = notice_from_audit_payload(payload)
+        market = _optional_decimal(payload.get("market_estimate"))
+        if market is None:
+            market = _optional_decimal(payload.get("estimated_acquisition_cost"))
+        panel = build_arbitration_panel(notice, market_estimate=market)
+        public_base = (
+            str(payload.get("public_base_url") or "").strip()
+            or (type(self).public_base_url or "")
+            or os_env("APEX_PUBLIC_BASE_URL")
+            or ""
+        )
+        dispatcher = type(self).slack_dispatcher
+        if dispatcher is not None:
+            result = dispatcher(
+                notice,
+                panel=panel,
+                public_base_url=public_base or None,
+            )
+        else:
+            result = dispatch_opportunity_to_slack(
+                notice,
+                panel=panel,
+                public_base_url=public_base or None,
+            )
+        status = 200 if result.ok else 503
+        self._send_json(result.model_dump(mode="json"), status=status)
 
     def _optional_grok(self) -> GrokClient | None:
         """Grok só para resumo se APEX_SUMMARY_GROK=1; falha de chave = None."""
@@ -253,6 +302,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
 def notice_from_audit_payload(payload: dict[str, Any]) -> BiddingNotice:
     """Monta BiddingNotice a partir do JSON enviado pela UI."""
+    from datetime import datetime
+
     control = str(payload.get("control_number") or "").strip()
     if not control:
         raise PncpError("control_number é obrigatório para auditar o edital.")
@@ -264,11 +315,23 @@ def notice_from_audit_payload(payload: dict[str, Any]) -> BiddingNotice:
         terms = tuple(str(item).strip() for item in terms_raw if str(item).strip())
     else:
         terms = ()
+
+    def _parse_dt(raw: object) -> datetime | None:
+        text = str(raw or "").strip()
+        if not text:
+            return None
+        try:
+            return datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+
     return BiddingNotice(
         control_number=control,
         object_text=str(payload.get("object_text") or "").strip(),
         complementary_info=str(payload.get("complementary_info") or "").strip(),
         estimated_value=value,
+        proposal_open_at=_parse_dt(payload.get("proposal_open_at")),
+        proposal_close_at=_parse_dt(payload.get("proposal_close_at")),
         status_name=str(payload.get("status_name") or "").strip(),
         modality_name=str(payload.get("modality_name") or "").strip(),
         agency_name=str(payload.get("agency_name") or "").strip(),
@@ -283,8 +346,10 @@ def create_handler(
     *,
     mode: DashboardMode | None = None,
     grok_factory: GrokFactory | None = None,
+    slack_dispatcher: SlackDispatcher | None = None,
+    public_base_url: str | None = None,
 ) -> type[DashboardHandler]:
-    """Factory para injetar PNCP, modo e Grok (útil em testes)."""
+    """Factory para injetar PNCP, modo, Grok e Slack (útil em testes)."""
 
     class BoundHandler(DashboardHandler):
         pass
@@ -292,6 +357,8 @@ def create_handler(
     BoundHandler.pncp_client = pncp_client
     BoundHandler.dashboard_mode = mode
     BoundHandler.grok_factory = grok_factory
+    BoundHandler.slack_dispatcher = slack_dispatcher
+    BoundHandler.public_base_url = public_base_url
     return BoundHandler
 
 
@@ -302,9 +369,17 @@ def run_server(
     pncp_client: PncpClient | None = None,
     mode: DashboardMode | None = None,
     grok_factory: GrokFactory | None = None,
+    slack_dispatcher: SlackDispatcher | None = None,
+    public_base_url: str | None = None,
 ) -> ThreadingHTTPServer:
     resolved = mode or resolve_dashboard_mode()
-    handler = create_handler(pncp_client, mode=resolved, grok_factory=grok_factory)
+    handler = create_handler(
+        pncp_client,
+        mode=resolved,
+        grok_factory=grok_factory,
+        slack_dispatcher=slack_dispatcher,
+        public_base_url=public_base_url,
+    )
     server = ThreadingHTTPServer((host, port), handler)
     LOGGER.info(
         "dashboard.listen http://%s:%s pncp_mode=%s",

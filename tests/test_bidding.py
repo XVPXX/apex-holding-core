@@ -9,12 +9,20 @@ from decimal import Decimal
 import requests
 
 from src.modules.bidding.analyzer import (
+    EditalAudit,
     analyze_opportunities,
     audit_edital_margin,
     compute_margin_pct,
     parse_audit_response,
 )
 from src.modules.bidding.filters import filter_it_opportunities, select_best_opportunities
+from src.modules.bidding.market_matcher import (
+    arbitration_from_audit,
+    build_arbitration_panel,
+    classify_viability,
+    estimate_acquisition_cost,
+    panel_to_dict,
+)
 from src.modules.bidding.pncp_client import (
     BRASILIA,
     PROPOSTA_URL,
@@ -28,6 +36,10 @@ from src.modules.bidding.pncp_client import (
     compute_backoff_seconds,
     parse_retry_after,
     parse_search_notice,
+)
+from src.modules.bidding.slack_notifier import (
+    dispatch_opportunity_to_slack,
+    format_opportunity_summary,
 )
 from src.modules.grok_client import GrokCompletion
 from src.modules.orchestrator import Orchestrator
@@ -477,6 +489,129 @@ class FilterTests(unittest.TestCase):
             limit=2,
         )
         self.assertEqual([item.control_number for item in ranked], ["high", "mid"])
+
+
+class ArbitrationPanelTests(unittest.TestCase):
+    def test_estimate_acquisition_cost_from_qty_products(self) -> None:
+        estimate = estimate_acquisition_cost("Aquisição de 10 notebooks e 2 nobreaks")
+        self.assertIsNotNone(estimate.total_cost)
+        assert estimate.total_cost is not None
+        # 10 * 4500 + 2 * 1800 = 48600
+        self.assertEqual(estimate.total_cost, Decimal("48600.00"))
+        self.assertEqual(len(estimate.line_items), 2)
+
+    def test_build_arbitration_panel_margin_and_viability_bands(self) -> None:
+        notice = _notice(
+            "ARB-1",
+            "Aquisição de 10 notebooks",
+            value="60000.00",
+        )
+        panel = build_arbitration_panel(notice)
+        # custo 45000 → margem (60000-45000)/60000 = 25%
+        self.assertEqual(panel.estimated_acquisition_cost, Decimal("45000.00"))
+        self.assertEqual(panel.estimated_gross_margin_pct, Decimal("25.00"))
+        self.assertEqual(panel.viability, "alta")
+        self.assertEqual(panel.viability_label, "Margem Alta")
+
+        medium = build_arbitration_panel(
+            _notice("ARB-2", "Aquisição de 10 notebooks", value="52000.00")
+        )
+        # (52000-45000)/52000 ≈ 13.46% → Média
+        self.assertEqual(medium.viability, "media")
+        self.assertEqual(medium.viability_label, "Média")
+
+        risk = build_arbitration_panel(
+            _notice("ARB-3", "Aquisição de 10 notebooks", value="47000.00")
+        )
+        # (47000-45000)/47000 ≈ 4.26% → Risco
+        self.assertEqual(risk.viability, "risco")
+        self.assertEqual(risk.viability_label, "Risco")
+
+    def test_classify_viability_thresholds(self) -> None:
+        self.assertEqual(classify_viability(Decimal("20.00"))[0], "alta")
+        self.assertEqual(classify_viability(Decimal("19.99"))[0], "media")
+        self.assertEqual(classify_viability(Decimal("10.00"))[0], "media")
+        self.assertEqual(classify_viability(Decimal("9.99"))[0], "risco")
+        self.assertEqual(classify_viability(None)[0], "risco")
+
+    def test_arbitration_from_grok_audit(self) -> None:
+        notice = _notice("ARB-G", "Fornecimento de notebook", value="100000")
+        audit = EditalAudit(
+            control_number="ARB-G",
+            requisitos_tecnicos="i5",
+            prazos_entrega="30 dias",
+            riscos="baixa",
+            max_bid_value=Decimal("100000"),
+            market_estimate=Decimal("70000"),
+            estimated_margin_pct=Decimal("30.00"),
+            margin_note="Grok ok",
+            ok=True,
+        )
+        panel = arbitration_from_audit(notice, audit)
+        self.assertEqual(panel.source, "grok")
+        self.assertEqual(panel.estimated_acquisition_cost, Decimal("70000"))
+        self.assertEqual(panel.estimated_gross_margin_pct, Decimal("30.00"))
+        self.assertEqual(panel.viability_label, "Margem Alta")
+        payload = panel_to_dict(panel)
+        self.assertEqual(payload["viability"], "alta")
+        self.assertEqual(payload["estimated_gross_margin_pct"], "30.00")
+
+
+class SlackDispatchTests(unittest.TestCase):
+    def test_format_opportunity_summary_includes_margin_and_deadlines(self) -> None:
+        notice = _notice(
+            "SLK-1",
+            "Aquisição de 10 notebooks",
+            value="60000.00",
+        )
+        text = format_opportunity_summary(
+            notice,
+            detail_url="https://apex.example/bidding/SLK-1",
+        )
+        self.assertIn("SLK-1", text)
+        self.assertIn("https://apex.example/bidding/SLK-1", text)
+        self.assertIn("Margem bruta estimada", text)
+        self.assertIn("Encerramento", text)
+        self.assertIn("2026-10-30", text)
+
+    def test_dispatch_posts_to_mocked_webhook(self) -> None:
+        posted: list[tuple[str, dict]] = []
+
+        def poster(url: str, payload: dict) -> None:
+            posted.append((url, payload))
+
+        notice = _notice("SLK-2", "Aquisição de 10 notebooks", value="60000")
+        result = dispatch_opportunity_to_slack(
+            notice,
+            webhook_url="https://hooks.slack.com/services/T/B/XXX",
+            public_base_url="https://apex.example",
+            poster=poster,
+        )
+        self.assertTrue(result.ok)
+        self.assertTrue(result.notified)
+        self.assertEqual(len(posted), 1)
+        self.assertEqual(posted[0][0], "https://hooks.slack.com/services/T/B/XXX")
+        body = posted[0][1]["blocks"][1]["text"]["text"]
+        self.assertIn("SLK-2", body)
+        self.assertIn("25.00%", body)
+
+    def test_dispatch_graceful_without_webhook(self) -> None:
+        import os
+
+        from config.settings import get_settings
+
+        notice = _notice("SLK-3", "Aquisição de notebooks", value="10000")
+        previous = os.environ.pop("SLACK_WEBHOOK_URL", None)
+        get_settings.cache_clear()
+        try:
+            result = dispatch_opportunity_to_slack(notice)
+            self.assertFalse(result.ok)
+            self.assertFalse(result.notified)
+            self.assertIn("SLACK_WEBHOOK_URL", result.error or "")
+        finally:
+            if previous is not None:
+                os.environ["SLACK_WEBHOOK_URL"] = previous
+            get_settings.cache_clear()
 
 
 class FlowTests(unittest.TestCase):

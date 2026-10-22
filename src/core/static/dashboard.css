@@ -606,18 +606,133 @@ a {
   font-size: 0.92rem;
 }
 
+.arbitration-panel {
+  padding: 1.15rem 1.25rem;
+  margin-bottom: 1.05rem;
+  background: linear-gradient(145deg, rgba(196, 168, 110, 0.1), rgba(16, 22, 32, 0.88));
+  border: 1px solid rgba(196, 168, 110, 0.32);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  animation: rise 0.85s ease-out 0.12s both;
+}
+
+.arbitration-panel > header h2 {
+  margin: 0.3rem 0 1rem;
+  font-family: var(--font-display);
+  font-size: 1.35rem;
+  text-transform: none;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+
+.arbitration-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.arb-metric {
+  padding: 0.85rem 0.9rem;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: rgba(0, 0, 0, 0.28);
+}
+
+.arb-metric .label {
+  display: block;
+  font-size: 0.68rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 0.35rem;
+}
+
+.arb-metric strong {
+  font-size: 1.2rem;
+  font-weight: 600;
+  color: var(--accent-bright);
+}
+
+.arb-viability-wrap {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.viability-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: fit-content;
+  min-width: 7.5rem;
+  padding: 0.45rem 0.85rem;
+  border-radius: 8px;
+  font-size: 0.92rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  border: 1px solid transparent;
+}
+
+.viability-pill.alta {
+  color: #d8f3ea;
+  background: rgba(110, 184, 168, 0.22);
+  border-color: rgba(110, 184, 168, 0.55);
+}
+
+.viability-pill.media {
+  color: #f3e8c8;
+  background: rgba(196, 168, 110, 0.2);
+  border-color: rgba(196, 168, 110, 0.5);
+}
+
+.viability-pill.risco {
+  color: #f5d4cc;
+  background: rgba(224, 138, 120, 0.2);
+  border-color: rgba(224, 138, 120, 0.5);
+}
+
 .tactical {
   display: flex;
   flex-wrap: wrap;
   gap: 0.75rem;
   align-items: center;
-  margin-bottom: 1.15rem;
+  margin-bottom: 0.65rem;
   animation: rise 0.95s ease-out 0.16s both;
 }
 
 .tactical button {
   width: auto;
   min-width: 12rem;
+}
+
+.secondary-btn {
+  background: transparent !important;
+  color: var(--ink) !important;
+  border: 1px solid rgba(196, 168, 110, 0.45) !important;
+  box-shadow: none !important;
+}
+
+.secondary-btn:hover {
+  border-color: var(--accent-bright) !important;
+  color: var(--accent-bright) !important;
+}
+
+.dispatch-status {
+  margin: 0 0 1rem;
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+
+.dispatch-status.ok {
+  color: var(--signal);
+}
+
+.dispatch-status.error {
+  color: var(--danger);
+}
+
+.dispatch-status.pending {
+  color: var(--accent);
 }
 
 .audit-panel-inline {
@@ -730,6 +845,10 @@ a {
   .detail-grid {
     grid-template-columns: 1fr;
   }
+
+  .arbitration-metrics {
+    grid-template-columns: 1fr 1fr;
+  }
 }
 
 @media (max-width: 640px) {
@@ -751,6 +870,10 @@ a {
   }
 
   .margin-box {
+    grid-template-columns: 1fr;
+  }
+
+  .arbitration-metrics {
     grid-template-columns: 1fr;
   }
 }

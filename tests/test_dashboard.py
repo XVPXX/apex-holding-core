@@ -39,6 +39,7 @@ from src.modules.bidding.pncp_client import (
     PncpError,
     PncpRateLimitError,
 )
+from src.modules.bidding.slack_notifier import SlackDispatchResult
 from src.modules.bidding.summary import (
     clear_summary_cache,
     summarize_object,
@@ -556,6 +557,7 @@ class DashboardHttpTests(unittest.TestCase):
         method: str = "GET",
         body: dict | None = None,
         grok_factory=None,
+        slack_dispatcher=None,
         mode: str | None = None,
         raw: bool = False,
     ) -> tuple[int, dict | bytes, list[tuple[str, str]]]:
@@ -563,6 +565,7 @@ class DashboardHttpTests(unittest.TestCase):
             pncp,  # type: ignore[arg-type]
             mode=mode,  # type: ignore[arg-type]
             grok_factory=grok_factory,
+            slack_dispatcher=slack_dispatcher,
         )
         handler = handler_cls.__new__(handler_cls)
         handler.client_address = ("127.0.0.1", 0)
@@ -645,6 +648,8 @@ class DashboardHttpTests(unittest.TestCase):
         assert isinstance(body, bytes)
         html = body.decode("utf-8")
         self.assertIn("Auditar Edital", html)
+        self.assertIn("Painel de Arbitragem Financeira", html)
+        self.assertIn("Despachar Oportunidade para o Slack", html)
         self.assertIn("detail.js", html)
         ctype = dict(headers).get("Content-Type", "")
         self.assertIn("text/html", ctype)
@@ -746,6 +751,12 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertEqual(payload["control_number"], "SIM-PNCP-002")
         self.assertIn("nobreak", payload["object_text"].casefold())
         self.assertTrue(payload["executive_summary"])
+        self.assertIn("arbitration", payload)
+        arb = payload["arbitration"]
+        self.assertIn("estimated_gross_margin_pct", arb)
+        self.assertIn("estimated_acquisition_cost", arb)
+        self.assertIn("viability_label", arb)
+        self.assertIn(arb["viability"], ("alta", "media", "risco"))
 
     def test_bid_detail_api_not_found(self) -> None:
         status, payload, _ = self._request("/api/bids/MISSING-ID", mode="sim")
@@ -772,6 +783,9 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertEqual(payload["requisitos_tecnicos"], "Intel i5")
         self.assertEqual(payload["estimated_margin_pct"], "30.00")
         self.assertEqual(payload["completion_id"], "cmp-audit")
+        self.assertEqual(payload["arbitration"]["source"], "grok")
+        self.assertEqual(payload["arbitration"]["estimated_acquisition_cost"], "70000.00")
+        self.assertEqual(payload["arbitration"]["viability_label"], "Margem Alta")
 
     def test_audit_endpoint_degrades_without_api_key(self) -> None:
         def boom():
@@ -787,6 +801,65 @@ class DashboardHttpTests(unittest.TestCase):
         assert isinstance(payload, dict)
         self.assertFalse(payload["ok"])
         self.assertIn("XAI_API_KEY", payload["error"])
+
+    def test_dispatch_endpoint_mocked_webhook(self) -> None:
+        calls: list[dict] = []
+
+        def dispatcher(notice, *, panel=None, public_base_url=None, **_kwargs):
+            calls.append(
+                {
+                    "control": notice.control_number,
+                    "margin": panel.estimated_gross_margin_pct if panel else None,
+                    "base": public_base_url,
+                }
+            )
+            return SlackDispatchResult(
+                ok=True,
+                notified=True,
+                control_number=notice.control_number,
+            )
+
+        status, payload, _ = self._request(
+            "/api/dispatch",
+            method="POST",
+            body={
+                "control_number": "PNCP-DISP",
+                "object_text": "Aquisição de 10 notebooks",
+                "estimated_value": "60000",
+                "agency_name": "Órgão",
+                "uf": "DF",
+                "proposal_close_at": "2026-11-01T18:00:00-03:00",
+                "public_base_url": "https://apex.example",
+            },
+            slack_dispatcher=dispatcher,
+        )
+        self.assertEqual(status, 200)
+        assert isinstance(payload, dict)
+        self.assertTrue(payload["ok"])
+        self.assertTrue(payload["notified"])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["control"], "PNCP-DISP")
+        self.assertEqual(calls[0]["margin"], Decimal("25.00"))
+
+    def test_dispatch_endpoint_missing_webhook(self) -> None:
+        def dispatcher(notice, **_kwargs):
+            return SlackDispatchResult(
+                ok=False,
+                notified=False,
+                error="SLACK_WEBHOOK_URL não está definida no ambiente.",
+                control_number=notice.control_number,
+            )
+
+        status, payload, _ = self._request(
+            "/api/dispatch",
+            method="POST",
+            body={"control_number": "PNCP-X", "object_text": "notebook", "estimated_value": "1000"},
+            slack_dispatcher=dispatcher,
+        )
+        self.assertEqual(status, 503)
+        assert isinstance(payload, dict)
+        self.assertFalse(payload["ok"])
+        self.assertIn("SLACK_WEBHOOK_URL", payload["error"])
 
 
 if __name__ == "__main__":
