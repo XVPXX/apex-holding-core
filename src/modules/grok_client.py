@@ -64,19 +64,32 @@ class GrokClient:
         self._base_url = (base_url or settings.xai_base_url).rstrip("/")
         self._timeout = timeout
 
-    def complete(self, prompt: str, *, system: str | None = None) -> GrokCompletion:
+    def complete(
+        self,
+        prompt: str,
+        *,
+        system: str | None = None,
+        max_completion_tokens: int = 256,
+    ) -> GrokCompletion:
         messages: list[GrokMessage] = []
         if system:
             messages.append(GrokMessage(role="system", content=system))
         messages.append(GrokMessage(role="user", content=prompt))
-        return self.chat(messages)
+        return self.chat(messages, max_completion_tokens=max_completion_tokens)
 
-    def chat(self, messages: list[GrokMessage]) -> GrokCompletion:
+    def chat(
+        self,
+        messages: list[GrokMessage],
+        *,
+        max_completion_tokens: int = 256,
+    ) -> GrokCompletion:
+        if max_completion_tokens < 1:
+            raise GrokError("max_completion_tokens deve ser maior que zero.")
         payload = {
             "model": self._model,
             "messages": [message.model_dump() for message in messages],
             "stream": False,
-            "max_completion_tokens": 256,
+            "max_completion_tokens": max_completion_tokens,
         }
         try:
             response = requests.post(

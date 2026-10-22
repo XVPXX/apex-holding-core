@@ -5,6 +5,13 @@ from __future__ import annotations
 from pydantic import BaseModel, ConfigDict
 
 from config.settings import SettingsError
+from src.modules.bidding.analyzer import (
+    AnalyzerError,
+    analyze_opportunities,
+    render_report,
+)
+from src.modules.bidding.filters import filter_it_opportunities, select_best_opportunities
+from src.modules.bidding.pncp_client import PncpClient, PncpError, window_bounds
 from src.modules.grok_client import GrokClient, GrokError
 from src.utils.slack import SlackLevel, SlackNotifier, SlackNotifyError
 
@@ -49,6 +56,95 @@ class Orchestrator:
     ) -> None:
         self._xai_client = xai_client
         self._slack = slack
+
+    def dispatch_bidding_report(
+        self,
+        data_inicial: str,
+        data_final: str,
+        *,
+        tamanho_pagina: int = 10,
+        limit: int = 5,
+        pncp_client: PncpClient | None = None,
+    ) -> TaskOutcome:
+        """Consulta o PNCP, analisa as melhores oportunidades de TI e publica no Slack."""
+        client = pncp_client or PncpClient()
+        try:
+            scan = client.consultar_periodo(
+                data_inicial,
+                data_final,
+                tamanho_pagina=tamanho_pagina,
+            )
+            notices = scan.items
+            start, end = window_bounds(data_inicial, data_final)
+            matched = filter_it_opportunities(notices, start=start, end=end)
+            best = select_best_opportunities(matched, limit=limit)
+            truncated = scan.truncated
+        except PncpError as exc:
+            outcome = TaskOutcome(name="Licitações PNCP", ok=False, error=str(exc))
+            return self._with_notice(
+                outcome,
+                lambda notifier: notifier.send_error(
+                    title="Licitações PNCP",
+                    error=exc,
+                    context="consulta de propostas abertas",
+                ),
+            )
+
+        if not best:
+            report = render_report(
+                data_inicial=data_inicial,
+                data_final=data_final,
+                scanned=len(notices),
+                matched=0,
+                analysis=None,
+                truncated=truncated,
+            )
+            outcome = TaskOutcome(name="Licitações PNCP", ok=True, text=report)
+            return self._with_notice(
+                outcome,
+                lambda notifier: notifier.send_status(
+                    title="Licitações PNCP",
+                    message=_clip(report, 2800),
+                    level=SlackLevel.WARNING,
+                ),
+            )
+
+        try:
+            analysis = analyze_opportunities(best, self._client())
+        except (SettingsError, GrokError, AnalyzerError) as exc:
+            outcome = TaskOutcome(name="Licitações PNCP", ok=False, error=str(exc))
+            return self._with_notice(
+                outcome,
+                lambda notifier: notifier.send_error(
+                    title="Licitações PNCP",
+                    error=exc,
+                    context="análise de viabilidade",
+                ),
+            )
+
+        report = render_report(
+            data_inicial=data_inicial,
+            data_final=data_final,
+            scanned=len(notices),
+            matched=len(matched),
+            analysis=analysis,
+            truncated=truncated,
+        )
+        outcome = TaskOutcome(
+            name="Licitações PNCP",
+            ok=True,
+            text=report,
+            model=analysis.model,
+            completion_id=analysis.completion_id,
+        )
+        return self._with_notice(
+            outcome,
+            lambda notifier: notifier.send_status(
+                title="Licitações PNCP",
+                message=_clip(report, 2800),
+                level=SlackLevel.SUCCESS,
+            ),
+        )
 
     def run(self, tasks: list[TaskSpec]) -> list[TaskOutcome]:
         outcomes = [self.run_task(task) for task in tasks]
