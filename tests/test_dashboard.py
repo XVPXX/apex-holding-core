@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import unittest
 from datetime import datetime
 from decimal import Decimal
@@ -18,9 +19,17 @@ from src.modules.bidding.dashboard import (
     matches_search,
     notice_status,
     parse_dashboard_filters,
+    resolve_dashboard_mode,
     serialize_notice,
 )
-from src.modules.bidding.pncp_client import BRASILIA, BiddingNotice, BiddingScan, PncpError
+from src.modules.bidding.pncp_client import (
+    BRASILIA,
+    BiddingNotice,
+    BiddingScan,
+    PncpConnectionError,
+    PncpError,
+    PncpRateLimitError,
+)
 
 
 def _at(value: str) -> datetime:
@@ -58,6 +67,16 @@ class _Pncp:
     def consultar_periodo(self, data_inicial: str, data_final: str, *, tamanho_pagina: int = 10):
         self.calls.append((data_inicial, data_final, tamanho_pagina))
         return self.scan
+
+
+class _BrokenPncp:
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+        self.calls = 0
+
+    def consultar_periodo(self, *args, **kwargs):
+        self.calls += 1
+        raise self.error
 
 
 class DashboardFilterTests(unittest.TestCase):
@@ -127,6 +146,77 @@ class DashboardFilterTests(unittest.TestCase):
         self.assertEqual(end, "20261022")
         self.assertEqual(start, "20261002")
 
+    def test_sim_mode_skips_pncp(self) -> None:
+        pncp = _Pncp(BiddingScan(items=[], pages_read=0))
+        result = load_dashboard(
+            DashboardFilters(
+                data_inicial="20261001",
+                data_final="20261022",
+                status="all",
+                it_only=True,
+            ),
+            pncp_client=pncp,  # type: ignore[arg-type]
+            today=datetime(2026, 10, 22).date(),
+            mode="sim",
+        )
+        self.assertEqual(result.source, "sim")
+        self.assertEqual(result.mode, "sim")
+        self.assertGreaterEqual(result.matched, 1)
+        self.assertTrue(all(row.control_number.startswith("SIM-") for row in result.items))
+        self.assertEqual(pncp.calls, [])
+
+    def test_auto_fallback_to_sim_on_429(self) -> None:
+        broken = _BrokenPncp(PncpRateLimitError("PNCP limitou a taxa", retry_after=2.0))
+        result = load_dashboard(
+            DashboardFilters(
+                data_inicial="20261001",
+                data_final="20261022",
+                status="active",
+                it_only=True,
+            ),
+            pncp_client=broken,  # type: ignore[arg-type]
+            today=datetime(2026, 10, 22).date(),
+            mode="auto",
+        )
+        self.assertEqual(result.source, "sim")
+        self.assertIsNotNone(result.fallback_reason)
+        self.assertIn("limitou", (result.fallback_reason or "").casefold())
+        self.assertEqual(broken.calls, 1)
+
+    def test_live_mode_rethrows_without_fallback_flag(self) -> None:
+        broken = _BrokenPncp(PncpConnectionError("offline"))
+        previous = os.environ.pop("APEX_PNCP_FALLBACK", None)
+        try:
+            with self.assertRaises(PncpConnectionError):
+                load_dashboard(
+                    DashboardFilters(
+                        data_inicial="20261001",
+                        data_final="20261022",
+                    ),
+                    pncp_client=broken,  # type: ignore[arg-type]
+                    mode="live",
+                )
+        finally:
+            if previous is not None:
+                os.environ["APEX_PNCP_FALLBACK"] = previous
+
+    def test_resolve_mode_from_env_simulate(self) -> None:
+        previous = os.environ.get("APEX_PNCP_SIMULATE")
+        mode_prev = os.environ.get("APEX_PNCP_MODE")
+        try:
+            os.environ.pop("APEX_PNCP_MODE", None)
+            os.environ["APEX_PNCP_SIMULATE"] = "1"
+            self.assertEqual(resolve_dashboard_mode(), "sim")
+        finally:
+            if previous is None:
+                os.environ.pop("APEX_PNCP_SIMULATE", None)
+            else:
+                os.environ["APEX_PNCP_SIMULATE"] = previous
+            if mode_prev is None:
+                os.environ.pop("APEX_PNCP_MODE", None)
+            else:
+                os.environ["APEX_PNCP_MODE"] = mode_prev
+
 
 class _FakeSocket:
     def makefile(self, *_args, **_kwargs):
@@ -172,6 +262,16 @@ class DashboardHttpTests(unittest.TestCase):
         status, payload = self._request("/api/health")
         self.assertEqual(status, 200)
         self.assertTrue(payload["ok"])
+        self.assertIn("pncp_mode", payload)
+
+    def test_bids_endpoint_sim_mode_query(self) -> None:
+        status, payload = self._request(
+            "/api/bids?data_inicial=20261001&data_final=20261022&mode=sim&status=active"
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["source"], "sim")
+        self.assertEqual(payload["mode"], "sim")
+        self.assertGreaterEqual(payload["matched"], 1)
 
     def test_bids_endpoint_uses_filters(self) -> None:
         pncp = _Pncp(

@@ -17,6 +17,10 @@ from src.modules.bidding.pncp_client import (
     PncpClient,
     PncpConnectionError,
     PncpError,
+    PncpRateLimitError,
+    PncpResponseCache,
+    compute_backoff_seconds,
+    parse_retry_after,
 )
 from src.modules.grok_client import GrokCompletion
 from src.modules.orchestrator import Orchestrator
@@ -48,11 +52,27 @@ def _notice(
 
 
 class _Response:
-    def __init__(self, status_code: int, payload: dict | None = None, *, invalid_json: bool = False):
+    def __init__(
+        self,
+        status_code: int,
+        payload: dict | None = None,
+        *,
+        invalid_json: bool = False,
+        headers: dict[str, str] | None = None,
+        content: bytes | None = None,
+    ):
         self.status_code = status_code
         self._payload = payload
         self._invalid_json = invalid_json
-        self.content = b"" if payload is None and status_code == 204 else b"{}"
+        self.headers = headers or {}
+        if content is not None:
+            self.content = content
+        elif payload is None and status_code == 204:
+            self.content = b""
+        elif status_code == 429 and payload is None:
+            self.content = b"Too Many Requests"
+        else:
+            self.content = b"{}"
 
     def json(self) -> dict:
         if self._invalid_json:
@@ -133,7 +153,7 @@ class PncpClientTests(unittest.TestCase):
                 },
             )
         )
-        page = PncpClient(session).consultar_propostas(
+        page = PncpClient(session, use_cache=False).consultar_propostas(
             "20261001",
             "20261022",
             pagina=2,
@@ -158,7 +178,7 @@ class PncpClientTests(unittest.TestCase):
 
     def test_rejects_invalid_dates_before_request(self) -> None:
         session = _Session(lambda params: _Response(200, {"data": []}))
-        client = PncpClient(session)
+        client = PncpClient(session, use_cache=False)
         with self.assertRaises(PncpError):
             client.consultar_propostas("2026-10-01", "20261022")
         with self.assertRaises(PncpError):
@@ -177,16 +197,22 @@ class PncpClientTests(unittest.TestCase):
                 raise requests.ConnectionError("offline")
 
         with self.assertRaises(PncpConnectionError):
-            PncpClient(Down()).consultar_propostas("20261001", "20261022")
+            PncpClient(Down(), use_cache=False).consultar_propostas(
+                "20261001", "20261022"
+            )
 
     def test_http_error_and_empty_page(self) -> None:
         denied = _Session(lambda params: _Response(500, {"message": "erro"}))
         with self.assertRaises(PncpError) as caught:
-            PncpClient(denied).consultar_propostas("20261001", "20261022")
+            PncpClient(denied, use_cache=False).consultar_propostas(
+                "20261001", "20261022"
+            )
         self.assertEqual(caught.exception.status_code, 500)
 
         empty = _Session(lambda params: _Response(204))
-        page = PncpClient(empty).consultar_propostas("20261001", "20261022")
+        page = PncpClient(empty, use_cache=False).consultar_propostas(
+            "20261001", "20261022"
+        )
         self.assertEqual(page.items, [])
         self.assertTrue(page.empty)
 
@@ -204,7 +230,7 @@ class PncpClientTests(unittest.TestCase):
                 },
             )
 
-        scan = PncpClient(_Session(handler), max_pages=2).consultar_periodo(
+        scan = PncpClient(_Session(handler), max_pages=2, use_cache=False).consultar_periodo(
             "20261001",
             "20261022",
             tamanho_pagina=10,
@@ -212,6 +238,136 @@ class PncpClientTests(unittest.TestCase):
         self.assertEqual([item.control_number for item in scan.items], ["1", "2"])
         self.assertTrue(scan.truncated)
         self.assertEqual(scan.pages_read, 2)
+
+
+class RateLimitAndCacheTests(unittest.TestCase):
+    def test_parse_retry_after_seconds_and_http_date(self) -> None:
+        self.assertEqual(parse_retry_after("2.5"), 2.5)
+        self.assertIsNone(parse_retry_after(""))
+        self.assertIsNone(parse_retry_after(None))
+        # Fixed HTTP-date relative to a known epoch
+        delay = parse_retry_after(
+            "Thu, 01 Jan 1970 00:00:10 GMT",
+            now=0.0,
+        )
+        self.assertEqual(delay, 10.0)
+
+    def test_compute_backoff_respects_cap_and_retry_after(self) -> None:
+        self.assertEqual(compute_backoff_seconds(0, base=1.0, cap=30.0), 1.0)
+        self.assertEqual(compute_backoff_seconds(1, base=1.0, cap=30.0), 2.0)
+        self.assertEqual(compute_backoff_seconds(10, base=1.0, cap=8.0), 8.0)
+        self.assertEqual(
+            compute_backoff_seconds(0, base=1.0, cap=30.0, retry_after=5.0),
+            5.0,
+        )
+
+    def test_retries_on_429_with_backoff_then_succeeds(self) -> None:
+        sleeps: list[float] = []
+        responses = [
+            _Response(429, headers={"Retry-After": "3"}),
+            _Response(429, headers={"Retry-After": "1"}),
+            _Response(
+                200,
+                {
+                    "data": [{"numeroControlePNCP": "ok", "objetoCompra": "notebook"}],
+                    "totalPaginas": 1,
+                    "paginasRestantes": 0,
+                    "numeroPagina": 1,
+                    "totalRegistros": 1,
+                },
+            ),
+        ]
+
+        def handler(_params):
+            return responses.pop(0)
+
+        page = PncpClient(
+            _Session(handler),
+            use_cache=False,
+            max_retries=3,
+            backoff_base=1.0,
+            backoff_cap=30.0,
+            sleeper=sleeps.append,
+        ).consultar_propostas("20261001", "20261022")
+
+        self.assertEqual(page.items[0].control_number, "ok")
+        self.assertEqual(page.source, "live")
+        self.assertEqual(sleeps, [3.0, 2.0])  # max(1,3)=3 then max(2,1)=2
+
+    def test_exhausted_429_raises_rate_limit_error(self) -> None:
+        sleeps: list[float] = []
+        session = _Session(lambda _p: _Response(429, headers={"Retry-After": "1"}))
+        with self.assertRaises(PncpRateLimitError) as caught:
+            PncpClient(
+                session,
+                use_cache=False,
+                max_retries=2,
+                sleeper=sleeps.append,
+            ).consultar_propostas("20261001", "20261022")
+        self.assertEqual(caught.exception.status_code, 429)
+        self.assertEqual(len(session.calls), 3)
+        self.assertEqual(len(sleeps), 2)
+
+    def test_cache_hit_avoids_network_and_429_fallback_uses_cache(
+        self,
+    ) -> None:
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = PncpResponseCache(Path(tmp), ttl_seconds=600)
+            payload = {
+                "data": [{"numeroControlePNCP": "cached", "objetoCompra": "notebook"}],
+                "totalPaginas": 1,
+                "paginasRestantes": 0,
+                "numeroPagina": 1,
+                "totalRegistros": 1,
+            }
+            live = _Session(
+                lambda _p: _Response(200, payload),
+            )
+            client = PncpClient(
+                live,
+                cache=cache,
+                use_cache=True,
+                max_retries=0,
+                sleeper=lambda _s: None,
+            )
+            first = client.consultar_propostas("20261001", "20261022")
+            self.assertEqual(first.source, "live")
+            self.assertEqual(first.items[0].control_number, "cached")
+
+            limited = _Session(lambda _p: _Response(429, headers={"Retry-After": "9"}))
+            fallback = PncpClient(
+                limited,
+                cache=cache,
+                use_cache=True,
+                max_retries=0,
+                sleeper=lambda _s: None,
+            )
+            second = fallback.consultar_propostas("20261001", "20261022")
+            self.assertEqual(second.source, "cache")
+            self.assertEqual(second.items[0].control_number, "cached")
+
+    def test_expired_cache_is_ignored(self) -> None:
+        import tempfile
+        import time
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = PncpResponseCache(Path(tmp), ttl_seconds=1)
+            params = {
+                "dataInicial": "20261001",
+                "dataFinal": "20261022",
+                "pagina": 1,
+                "tamanhoPagina": 10,
+            }
+            cache.put(params, {"data": []})
+            path = cache._path_for(params)
+            older = time.time() - 10
+            os_utime = __import__("os").utime
+            os_utime(path, (older, older))
+            self.assertIsNone(cache.get(params))
 
 
 class FilterTests(unittest.TestCase):

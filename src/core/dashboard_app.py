@@ -11,9 +11,11 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from src.modules.bidding.dashboard import (
+    DashboardMode,
     default_date_window,
     load_dashboard,
     parse_dashboard_filters,
+    resolve_dashboard_mode,
 )
 from src.modules.bidding.pncp_client import PncpClient, PncpError
 
@@ -27,6 +29,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
     """Rotas: `/` (UI), `/api/bids` (JSON), estáticos em `/static/`."""
 
     pncp_client: PncpClient | None = None
+    dashboard_mode: DashboardMode | None = None
     protocol_version = "HTTP/1.1"
 
     def do_GET(self) -> None:  # noqa: N802
@@ -37,7 +40,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_file(STATIC_DIR / "dashboard.html", "text/html; charset=utf-8")
                 return
             if path == "/api/health":
-                self._send_json({"ok": True, "service": "bidding-dashboard"})
+                mode = self.dashboard_mode or resolve_dashboard_mode()
+                self._send_json(
+                    {
+                        "ok": True,
+                        "service": "bidding-dashboard",
+                        "pncp_mode": mode,
+                    }
+                )
                 return
             if path == "/api/bids":
                 self._handle_bids(parse_qs(parsed.query))
@@ -65,7 +75,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
             it_only=_first(query, "it_only", "1"),
             tamanho_pagina=_first(query, "tamanho_pagina", "10"),
         )
-        result = load_dashboard(filters, pncp_client=self.pncp_client)
+        mode_param = _first(query, "mode", "")
+        mode = self.dashboard_mode
+        if mode_param:
+            mode = resolve_dashboard_mode(mode_param)
+        result = load_dashboard(
+            filters,
+            pncp_client=self.pncp_client,
+            mode=mode,
+        )
         self._send_json(result.model_dump())
 
     def _serve_static(self, relative: str) -> None:
@@ -102,13 +120,18 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-def create_handler(pncp_client: PncpClient | None = None) -> type[DashboardHandler]:
-    """Factory para injetar o cliente PNCP (útil em testes)."""
+def create_handler(
+    pncp_client: PncpClient | None = None,
+    *,
+    mode: DashboardMode | None = None,
+) -> type[DashboardHandler]:
+    """Factory para injetar o cliente PNCP e o modo de dados (útil em testes)."""
 
     class BoundHandler(DashboardHandler):
         pass
 
     BoundHandler.pncp_client = pncp_client
+    BoundHandler.dashboard_mode = mode
     return BoundHandler
 
 
@@ -117,10 +140,17 @@ def run_server(
     port: int = DEFAULT_PORT,
     *,
     pncp_client: PncpClient | None = None,
+    mode: DashboardMode | None = None,
 ) -> ThreadingHTTPServer:
-    handler = create_handler(pncp_client)
+    resolved = mode or resolve_dashboard_mode()
+    handler = create_handler(pncp_client, mode=resolved)
     server = ThreadingHTTPServer((host, port), handler)
-    LOGGER.info("dashboard.listen http://%s:%s", host, port)
+    LOGGER.info(
+        "dashboard.listen http://%s:%s pncp_mode=%s",
+        host,
+        port,
+        resolved,
+    )
     return server
 
 
@@ -138,7 +168,8 @@ def main(argv: list[str] | None = None) -> int:
         host = args[0]
     if len(args) >= 2:
         port = int(args[1])
-    server = run_server(host, port)
+    mode = resolve_dashboard_mode()
+    server = run_server(host, port, mode=mode)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

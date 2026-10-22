@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import os
 from datetime import date, datetime
 from typing import Literal
 
@@ -15,12 +17,20 @@ from src.modules.bidding.filters import (
 from src.modules.bidding.pncp_client import (
     BRASILIA,
     BiddingNotice,
+    BiddingScan,
     PncpClient,
+    PncpConnectionError,
     PncpError,
+    PncpRateLimitError,
+    simulated_notices,
     window_bounds,
 )
 
+LOGGER = logging.getLogger("src.modules.bidding.dashboard")
+
 StatusFilter = Literal["all", "active", "closed"]
+DataSource = Literal["live", "cache", "sim"]
+DashboardMode = Literal["live", "cache", "sim", "auto"]
 
 
 class DashboardFilters(BaseModel):
@@ -64,6 +74,9 @@ class DashboardResult(BaseModel):
     truncated: bool = False
     pages_read: int = 0
     filters: DashboardFilters
+    source: DataSource = "live"
+    mode: DashboardMode = "auto"
+    fallback_reason: str | None = None
 
 
 def notice_status(notice: BiddingNotice, *, today: date | None = None) -> StatusFilter:
@@ -150,31 +163,156 @@ def apply_dashboard_filters(
     return selected
 
 
+def resolve_dashboard_mode(value: str | None = None) -> DashboardMode:
+    """Resolve o modo do dashboard a partir do argumento ou de `APEX_PNCP_MODE`.
+
+    Valores: `live` | `cache` | `sim` | `auto` (padrão).
+    Atalhos: `APEX_PNCP_SIMULATE=1` força `sim`.
+    """
+    if value is not None and value.strip():
+        cleaned = value.strip().casefold()
+    else:
+        if _env_truthy("APEX_PNCP_SIMULATE"):
+            return "sim"
+        cleaned = (os.getenv("APEX_PNCP_MODE") or "auto").strip().casefold()
+    if cleaned in ("live", "cache", "sim", "auto"):
+        return cleaned  # type: ignore[return-value]
+    raise PncpError("APEX_PNCP_MODE deve ser live, cache, sim ou auto.")
+
+
 def load_dashboard(
     filters: DashboardFilters,
     *,
     pncp_client: PncpClient | None = None,
     today: date | None = None,
+    mode: DashboardMode | str | None = None,
 ) -> DashboardResult:
-    """Consulta o PNCP e devolve linhas filtradas para a UI."""
+    """Consulta o PNCP (ou cache/sim) e devolve linhas filtradas para a UI.
+
+    Em `auto`/`live`, falhas de conexão ou HTTP 429 após retries caem para
+    cache do cliente (se houver) e, por fim, para dados simulados locais.
+    """
     if filters.status not in ("all", "active", "closed"):
         raise PncpError("status deve ser all, active ou closed.")
-    client = pncp_client or PncpClient()
-    scan = client.consultar_periodo(
-        filters.data_inicial,
-        filters.data_final,
-        tamanho_pagina=filters.tamanho_pagina,
+    resolved = resolve_dashboard_mode(
+        mode if isinstance(mode, str) or mode is None else str(mode)
     )
-    matched = apply_dashboard_filters(scan.items, filters, today=today)
+    if resolved == "sim":
+        return _result_from_notices(
+            simulated_notices(today=today),
+            filters,
+            today=today,
+            source="sim",
+            mode=resolved,
+            pages_read=0,
+            truncated=False,
+        )
+
+    client = pncp_client or PncpClient(use_cache=True)
+    if resolved == "cache":
+        # Preferir respostas já cacheadas: cliente com cache ativo; se a rede
+        # falhar, PncpClient devolve cache; se nada existir, usamos sim.
+        try:
+            scan = client.consultar_periodo(
+                filters.data_inicial,
+                filters.data_final,
+                tamanho_pagina=filters.tamanho_pagina,
+            )
+        except (PncpRateLimitError, PncpConnectionError, PncpError) as exc:
+            LOGGER.warning("dashboard.cache_mode_fallback_sim error=%s", exc)
+            return _result_from_notices(
+                simulated_notices(today=today),
+                filters,
+                today=today,
+                source="sim",
+                mode=resolved,
+                pages_read=0,
+                truncated=False,
+                fallback_reason=str(exc),
+            )
+        source: DataSource = "cache" if scan.source in ("cache", "mixed") else "live"
+        return _result_from_scan(scan, filters, today=today, source=source, mode=resolved)
+
+    # live / auto
+    try:
+        scan = client.consultar_periodo(
+            filters.data_inicial,
+            filters.data_final,
+            tamanho_pagina=filters.tamanho_pagina,
+        )
+    except (PncpRateLimitError, PncpConnectionError) as exc:
+        if resolved == "live" and not _env_truthy("APEX_PNCP_FALLBACK"):
+            raise
+        LOGGER.warning("dashboard.auto_fallback_sim error=%s", exc)
+        return _result_from_notices(
+            simulated_notices(today=today),
+            filters,
+            today=today,
+            source="sim",
+            mode=resolved,
+            pages_read=0,
+            truncated=False,
+            fallback_reason=str(exc),
+        )
+    source = _map_scan_source(scan.source)
+    return _result_from_scan(scan, filters, today=today, source=source, mode=resolved)
+
+
+def _map_scan_source(raw: str) -> DataSource:
+    if raw == "cache":
+        return "cache"
+    return "live"
+
+
+def _result_from_scan(
+    scan: BiddingScan,
+    filters: DashboardFilters,
+    *,
+    today: date | None,
+    source: DataSource,
+    mode: DashboardMode,
+    fallback_reason: str | None = None,
+) -> DashboardResult:
+    return _result_from_notices(
+        scan.items,
+        filters,
+        today=today,
+        source=source,
+        mode=mode,
+        pages_read=scan.pages_read,
+        truncated=scan.truncated,
+        fallback_reason=fallback_reason,
+    )
+
+
+def _result_from_notices(
+    notices: list[BiddingNotice],
+    filters: DashboardFilters,
+    *,
+    today: date | None,
+    source: DataSource,
+    mode: DashboardMode,
+    pages_read: int,
+    truncated: bool,
+    fallback_reason: str | None = None,
+) -> DashboardResult:
+    matched = apply_dashboard_filters(notices, filters, today=today)
     rows = [serialize_notice(item, today=today) for item in matched]
     return DashboardResult(
         items=rows,
-        scanned=len(scan.items),
+        scanned=len(notices),
         matched=len(rows),
-        truncated=scan.truncated,
-        pages_read=scan.pages_read,
+        truncated=truncated,
+        pages_read=pages_read,
         filters=filters,
+        source=source,
+        mode=mode,
+        fallback_reason=fallback_reason,
     )
+
+
+def _env_truthy(name: str) -> bool:
+    return (os.getenv(name) or "").strip().casefold() in ("1", "true", "yes", "on")
 
 
 def parse_dashboard_filters(
