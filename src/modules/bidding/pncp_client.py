@@ -28,6 +28,8 @@ DEFAULT_BACKOFF_CAP_SECONDS = 30.0
 DEFAULT_CACHE_TTL_SECONDS = 300
 DEFAULT_SEARCH_STATUS = "recebendo_proposta"
 DEFAULT_SEARCH_DOC_TYPE = "edital"
+# Varredura profunda (termo e/ou UF): até 5 páginas por consulta.
+DEEP_QUERY_MAX_PAGES = 5
 
 LOGGER = logging.getLogger("src.modules.bidding.pncp_client")
 SleepFn = Callable[[float], None]
@@ -87,6 +89,7 @@ class BiddingScan(BaseModel):
     truncated: bool = False
     pages_read: int = 0
     source: str = "live"
+    total_records: int = 0
 
 
 class BiddingPage(BaseModel):
@@ -318,7 +321,7 @@ class PncpClient:
 
     def buscar(
         self,
-        q: str,
+        q: str = "",
         *,
         pagina: int = 1,
         tamanho_pagina: int = MIN_PAGE_SIZE,
@@ -327,8 +330,14 @@ class PncpClient:
         data_inicio: str | None = None,
         data_fim: str | None = None,
         uf: str | None = None,
+        somente_ativas: bool = True,
+        today: date | None = None,
     ) -> BiddingPage:
-        """Busca nativa do portal via `?q=<termo>` (sem varredura local por palavra-chave)."""
+        """Busca nativa do portal via `?q=` e/ou `&uf=` (filtro no HTTP, não só local).
+
+        Por padrão usa `status=recebendo_proposta` e mantém só editais com
+        data de encerramento de propostas >= hoje (`somente_ativas`).
+        """
         params = self._search_params(
             q,
             pagina=pagina,
@@ -354,11 +363,16 @@ class PncpClient:
             page_size=tamanho_pagina,
             query=str(params.get("q") or ""),
         )
+        if somente_ativas:
+            active_items = filter_active_notices(page.items, today=today)
+            page = page.model_copy(
+                update={"items": active_items, "empty": not active_items}
+            )
         return page.model_copy(update={"source": source})
 
     def buscar_periodo(
         self,
-        q: str,
+        q: str = "",
         *,
         tamanho_pagina: int = MIN_PAGE_SIZE,
         status: str = DEFAULT_SEARCH_STATUS,
@@ -366,8 +380,12 @@ class PncpClient:
         data_inicio: str | None = None,
         data_fim: str | None = None,
         uf: str | None = None,
+        max_pages: int | None = None,
+        somente_ativas: bool = True,
+        today: date | None = None,
     ) -> BiddingScan:
-        """Percorre páginas da busca nativa `q`, com o mesmo teto de páginas do cliente."""
+        """Percorre até `DEEP_QUERY_MAX_PAGES` (padrão) da busca nativa `q` e/ou `uf`."""
+        page_cap = DEEP_QUERY_MAX_PAGES if max_pages is None else max(1, int(max_pages))
         first = self.buscar(
             q,
             pagina=1,
@@ -377,6 +395,8 @@ class PncpClient:
             data_inicio=data_inicio,
             data_fim=data_fim,
             uf=uf,
+            somente_ativas=somente_ativas,
+            today=today,
         )
         return self._walk_pages(
             first,
@@ -389,7 +409,10 @@ class PncpClient:
                 data_inicio=data_inicio,
                 data_fim=data_fim,
                 uf=uf,
+                somente_ativas=somente_ativas,
+                today=today,
             ),
+            max_pages=page_cap,
         )
 
     def _walk_pages(
@@ -397,11 +420,13 @@ class PncpClient:
         first: BiddingPage,
         *,
         fetch_page: Callable[[int], BiddingPage],
+        max_pages: int | None = None,
     ) -> BiddingScan:
+        page_cap = self._max_pages if max_pages is None else max(1, int(max_pages))
         items = list(first.items)
         pages_read = 1
         sources = {first.source}
-        last_page = min(first.total_pages, self._max_pages) if first.total_pages else 1
+        last_page = min(first.total_pages, page_cap) if first.total_pages else 1
         for pagina in range(2, last_page + 1):
             page = fetch_page(pagina)
             items.extend(page.items)
@@ -417,6 +442,7 @@ class PncpClient:
             truncated=first.total_pages > pages_read,
             pages_read=pages_read,
             source=source,
+            total_records=first.total_records,
         )
 
     def _proposta_params(
@@ -456,14 +482,14 @@ class PncpClient:
         uf: str | None,
     ) -> dict[str, str | int]:
         query = (q or "").strip()
-        if not query:
-            raise PncpError("q (termo de busca) é obrigatório para a busca nativa do PNCP.")
+        cleaned_uf = (uf or "").strip().upper()
+        if not query and not cleaned_uf:
+            raise PncpError(
+                "Informe q (termo) e/ou uf para a busca nativa do PNCP."
+            )
         self._validate_pagination(pagina, tamanho_pagina)
-        cleaned_status = (status or DEFAULT_SEARCH_STATUS).strip()
-        if not cleaned_status:
-            raise PncpError("status da busca PNCP é obrigatório.")
+        cleaned_status = (status or DEFAULT_SEARCH_STATUS).strip() or DEFAULT_SEARCH_STATUS
         params: dict[str, str | int] = {
-            "q": query,
             "status": cleaned_status,
             "pagina": pagina,
             "tam_pagina": tamanho_pagina,
@@ -471,14 +497,17 @@ class PncpClient:
             or DEFAULT_SEARCH_DOC_TYPE,
             "ordenacao": "-data",
         }
+        if query:
+            params["q"] = query
+        if cleaned_uf:
+            # Filtro de UF no HTTP da API pública (`&uf=MG`), não só no cliente.
+            params["uf"] = cleaned_uf
         if data_inicio:
             params["data_inicio"] = format_pncp_date(data_inicio)
         if data_fim:
             params["data_fim"] = format_pncp_date(data_fim)
         if data_inicio and data_fim and params["data_inicio"] > params["data_fim"]:
             raise PncpError("data_inicio não pode ser posterior a data_fim.")
-        if uf and uf.strip():
-            params["uf"] = uf.strip().upper()
         return params
 
     @staticmethod
@@ -576,6 +605,23 @@ class PncpClient:
         if not self._use_cache or self._cache is None:
             return
         self._cache.put(url, params, payload)
+
+
+def filter_active_notices(
+    notices: list[BiddingNotice],
+    *,
+    today: date | None = None,
+) -> list[BiddingNotice]:
+    """Mantém editais com encerramento de propostas >= hoje (ativos)."""
+    current = today or datetime.now(BRASILIA).date()
+    active: list[BiddingNotice] = []
+    for notice in notices:
+        if notice.proposal_close_at is None:
+            active.append(notice)
+            continue
+        if notice.proposal_close_at.date() >= current:
+            active.append(notice)
+    return active
 
 
 def parse_bidding_page(payload: dict, *, page: int, page_size: int) -> BiddingPage:

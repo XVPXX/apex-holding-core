@@ -120,7 +120,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             data_inicial=_first(query, "data_inicial", data_inicial),
             data_final=_first(query, "data_final", data_final),
             search=_first(query, "search", ""),
-            status=_first(query, "status", "all"),
+            status=_first(query, "status", "active"),
             uf=_first(query, "uf", ""),
             it_only=_first(query, "it_only", "1"),
             tamanho_pagina=_first(query, "tamanho_pagina", "10"),

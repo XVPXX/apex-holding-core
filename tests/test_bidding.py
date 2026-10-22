@@ -25,6 +25,7 @@ from src.modules.bidding.market_matcher import (
 )
 from src.modules.bidding.pncp_client import (
     BRASILIA,
+    DEEP_QUERY_MAX_PAGES,
     PROPOSTA_URL,
     SEARCH_URL,
     BiddingNotice,
@@ -34,6 +35,7 @@ from src.modules.bidding.pncp_client import (
     PncpRateLimitError,
     PncpResponseCache,
     compute_backoff_seconds,
+    filter_active_notices,
     parse_retry_after,
     parse_search_notice,
 )
@@ -299,11 +301,134 @@ class PncpClientTests(unittest.TestCase):
             "https://pncp.gov.br/compras/123/2026/1",
         )
 
-    def test_native_search_requires_query(self) -> None:
+    def test_native_search_requires_query_or_uf(self) -> None:
         session = _Session(lambda params: _Response(200, {"items": [], "total": 0}))
         with self.assertRaises(PncpError):
             PncpClient(session, use_cache=False).buscar("  ")
         self.assertEqual(session.calls, [])
+
+    def test_native_search_sends_uf_param(self) -> None:
+        session = _Session(
+            lambda params: _Response(
+                200,
+                {
+                    "items": [
+                        {
+                            "numero_controle_pncp": "MG-1",
+                            "description": "Notebooks MG",
+                            "uf": "MG",
+                            "data_fim_vigencia": "2026-11-30T18:00:00",
+                        }
+                    ],
+                    "total": 1,
+                },
+            )
+        )
+        page = PncpClient(session, use_cache=False).buscar(
+            "notebook",
+            uf="mg",
+            pagina=1,
+            tamanho_pagina=10,
+        )
+        self.assertEqual(session.calls[0]["params"]["uf"], "MG")
+        self.assertEqual(session.calls[0]["params"]["q"], "notebook")
+        self.assertEqual(page.items[0].uf, "MG")
+
+    def test_native_search_uf_only_omits_q(self) -> None:
+        session = _Session(
+            lambda params: _Response(
+                200,
+                {
+                    "items": [
+                        {
+                            "numero_controle_pncp": "MG-2",
+                            "description": "Impressoras",
+                            "uf": "MG",
+                            "data_fim_vigencia": "2026-12-01T18:00:00",
+                        }
+                    ],
+                    "total": 1,
+                },
+            )
+        )
+        page = PncpClient(session, use_cache=False).buscar(uf="MG", pagina=1)
+        self.assertEqual(session.calls[0]["params"]["uf"], "MG")
+        self.assertNotIn("q", session.calls[0]["params"])
+        self.assertEqual(session.calls[0]["params"]["status"], "recebendo_proposta")
+        self.assertEqual(page.items[0].control_number, "MG-2")
+
+    def test_buscar_periodo_scans_up_to_five_pages(self) -> None:
+        def handler(params):
+            page = int(params["pagina"])
+            return _Response(
+                200,
+                {
+                    "items": [
+                        {
+                            "numero_controle_pncp": f"P{page}",
+                            "description": f"Notebook página {page}",
+                            "uf": "MG",
+                            "data_fim_vigencia": "2026-12-15T18:00:00",
+                        }
+                    ],
+                    "total": 80,
+                    "totalPaginas": 8,
+                },
+            )
+
+        session = _Session(handler)
+        scan = PncpClient(session, use_cache=False).buscar_periodo(
+            "notebook",
+            uf="MG",
+            tamanho_pagina=10,
+        )
+        self.assertEqual(DEEP_QUERY_MAX_PAGES, 5)
+        self.assertEqual(scan.pages_read, 5)
+        self.assertTrue(scan.truncated)
+        self.assertEqual(
+            [item.control_number for item in scan.items],
+            ["P1", "P2", "P3", "P4", "P5"],
+        )
+        self.assertEqual(len(session.calls), 5)
+        self.assertTrue(all(call["params"].get("uf") == "MG" for call in session.calls))
+        self.assertEqual(scan.total_records, 80)
+
+    def test_buscar_defaults_active_closing_on_or_after_today(self) -> None:
+        session = _Session(
+            lambda params: _Response(
+                200,
+                {
+                    "items": [
+                        {
+                            "numero_controle_pncp": "OPEN",
+                            "description": "Notebook ativo",
+                            "uf": "SP",
+                            "data_fim_vigencia": "2026-10-30T18:00:00",
+                        },
+                        {
+                            "numero_controle_pncp": "CLOSED",
+                            "description": "Notebook encerrado",
+                            "uf": "SP",
+                            "data_fim_vigencia": "2026-10-01T18:00:00",
+                        },
+                    ],
+                    "total": 2,
+                },
+            )
+        )
+        page = PncpClient(session, use_cache=False).buscar(
+            "notebook",
+            today=datetime(2026, 10, 22).date(),
+        )
+        self.assertEqual(session.calls[0]["params"]["status"], "recebendo_proposta")
+        self.assertEqual([item.control_number for item in page.items], ["OPEN"])
+
+    def test_filter_active_notices_closing_date(self) -> None:
+        today = datetime(2026, 10, 22).date()
+        open_n = _notice("A", "notebook", close_at="2026-10-22T18:00:00")
+        closed_n = _notice("B", "notebook", close_at="2026-10-21T18:00:00")
+        kept = filter_active_notices([open_n, closed_n], today=today)
+        self.assertEqual([item.control_number for item in kept], ["A"])
 
     def test_parse_search_notice_maps_fields(self) -> None:
         notice = parse_search_notice(

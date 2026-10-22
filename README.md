@@ -31,7 +31,7 @@ APEX_PNCP_SIMULATE=1 python3 -m src.core.dashboard_app 0.0.0.0 8080
 
 List rows expose `executive_summary` (not the long raw object). Summaries use a fast heuristic by default (qty + product parsing) with disk/memory cache. Optional Grok summaries: `APEX_SUMMARY_GROK=1` (still cached; list stays fast after the first fill).
 
-The list UI does **not** call `/api/bids` on open — metrics stay zeroed until Buscar, Enter, or a strategic chip. When `search` is set, `/api/bids` calls the PNCP portal search API with native `?q=<term>`. Without `search`, it uses the open-proposals period scan. `sort=close_asc` (urgent first) or `sort=value_desc`. Favorites persist in `localStorage` (`apex.dashboard.favorites`).
+The list UI does **not** call `/api/bids` on open — metrics stay zeroed until Buscar, Enter, or a strategic chip. When `search` and/or `uf` is set, `/api/bids` calls the PNCP portal search API with native `?q=<term>` and `&uf=<UF>` (server-side state filter), scanning up to **5 pages** so metric cards reflect deep-query volume. Defaults: active bids (`recebendo_proposta`) with proposal closing date ≥ today. Without search/UF, it uses the open-proposals period scan. `sort=close_asc` (urgent first) or `sort=value_desc`. Favorites persist in `localStorage` (`apex.dashboard.favorites`).
 
 ### PNCP modes
 

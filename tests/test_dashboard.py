@@ -87,14 +87,18 @@ class _Pncp:
 
     def buscar_periodo(
         self,
-        q: str,
+        q: str = "",
         *,
         tamanho_pagina: int = 10,
         data_inicio: str | None = None,
         data_fim: str | None = None,
+        uf: str | None = None,
+        max_pages: int | None = None,
         **_kwargs,
     ):
-        self.search_calls.append((q, data_inicio, data_fim, tamanho_pagina))
+        self.search_calls.append(
+            (q, data_inicio, data_fim, tamanho_pagina, uf or "", max_pages)
+        )
         return self.scan
 
 
@@ -397,6 +401,9 @@ class DashboardFilterTests(unittest.TestCase):
         )
         self.assertEqual(result.matched, 1)
         self.assertEqual(result.items[0].control_number, "RJ-1")
+        # UF vai na busca nativa; o mock ainda devolve o pool completo.
+        self.assertEqual(pncp.search_calls[0][4], "RJ")
+        self.assertEqual(pncp.calls, [])
         self.assertIn("SP", result.available_ufs)
         self.assertIn("RJ", result.available_ufs)
 
@@ -419,7 +426,72 @@ class DashboardFilterTests(unittest.TestCase):
         self.assertEqual(pncp.calls, [])
         self.assertEqual(
             pncp.search_calls,
-            [("notebook", "20261001", "20261022", 10)],
+            [("notebook", "20261001", "20261022", 10, "", 5)],
+        )
+
+    def test_load_dashboard_uf_uses_native_search_with_uf_param(self) -> None:
+        from src.modules.bidding.pncp_client import DEEP_QUERY_MAX_PAGES
+
+        notices = [
+            _notice("MG-1", "Aquisição de notebooks", uf="MG", value="10000.00"),
+            _notice("MG-2", "Aquisição de computadores", uf="MG", value="20000.00"),
+            _notice("MG-3", "Aquisição de impressoras", uf="MG", value="30000.00"),
+        ]
+        pncp = _Pncp(
+            BiddingScan(items=notices, pages_read=5, truncated=True, total_records=40)
+        )
+        result = load_dashboard(
+            DashboardFilters(
+                data_inicial="20261001",
+                data_final="20261022",
+                status="active",
+                uf="MG",
+                it_only=True,
+            ),
+            pncp_client=pncp,  # type: ignore[arg-type]
+            today=datetime(2026, 10, 22).date(),
+            mode="live",
+        )
+        self.assertEqual(pncp.calls, [])
+        self.assertEqual(
+            pncp.search_calls,
+            [("", "20261001", "20261022", 10, "MG", DEEP_QUERY_MAX_PAGES)],
+        )
+        self.assertEqual(result.matched, 3)
+        self.assertEqual(result.pages_read, 5)
+        self.assertEqual(result.metrics.matched, 3)
+        self.assertEqual(result.metrics.active, 3)
+        self.assertEqual(result.metrics.total_estimated_value, "60000.00")
+
+    def test_metrics_reflect_deep_query_volume_not_first_page(self) -> None:
+        """Cards no topo contam todas as páginas da varredura profunda."""
+        notices = [
+            _notice(f"MG-{i}", "Aquisição de notebooks", uf="MG", value="1000.00")
+            for i in range(1, 16)
+        ]
+        pncp = _Pncp(
+            BiddingScan(items=notices, pages_read=2, truncated=False, total_records=15)
+        )
+        result = load_dashboard(
+            DashboardFilters(
+                data_inicial="20261001",
+                data_final="20261022",
+                search="notebook",
+                status="active",
+                uf="MG",
+                it_only=True,
+            ),
+            pncp_client=pncp,  # type: ignore[arg-type]
+            today=datetime(2026, 10, 22).date(),
+            mode="live",
+        )
+        self.assertEqual(result.metrics.matched, 15)
+        self.assertEqual(result.metrics.active, 15)
+        self.assertEqual(result.matched, 15)
+        self.assertEqual(result.scanned, 15)
+        self.assertEqual(
+            pncp.search_calls[0],
+            ("notebook", "20261001", "20261022", 10, "MG", 5),
         )
 
     def test_default_date_window(self) -> None:
@@ -730,7 +802,7 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertEqual(pncp.calls, [])
         self.assertEqual(
             pncp.search_calls,
-            [("notebook", "20261001", "20261022", 10)],
+            [("notebook", "20261001", "20261022", 10, "", 5)],
         )
 
     def test_bids_endpoint_rejects_bad_status(self) -> None:

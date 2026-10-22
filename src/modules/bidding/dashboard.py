@@ -19,6 +19,8 @@ from src.modules.bidding.filters import (
 )
 from src.modules.bidding.pncp_client import (
     BRASILIA,
+    DEEP_QUERY_MAX_PAGES,
+    DEFAULT_SEARCH_STATUS,
     BiddingNotice,
     BiddingScan,
     PncpClient,
@@ -55,7 +57,7 @@ class DashboardFilters(BaseModel):
     data_inicial: str
     data_final: str
     search: str = ""
-    status: StatusFilter = "all"
+    status: StatusFilter = "active"
     uf: str = ""
     it_only: bool = True
     tamanho_pagina: int = 10
@@ -425,8 +427,9 @@ def load_dashboard(
 ) -> DashboardResult:
     """Consulta o PNCP (ou cache/sim) e devolve linhas filtradas para a UI.
 
-    Com `filters.search` preenchido, usa a busca nativa do portal (`?q=`).
-    Sem termo, mantém a varredura por período de propostas abertas.
+    Com `filters.search` e/ou `filters.uf`, usa a busca nativa do portal
+    (`?q=` e `&uf=`) com até `DEEP_QUERY_MAX_PAGES` páginas. Sem termo nem UF,
+    mantém a varredura por período de propostas abertas.
 
     Em `auto`/`live`, falhas de conexão ou HTTP 429 após retries caem para
     cache do cliente (se houver) e, por fim, para dados simulados locais.
@@ -436,7 +439,7 @@ def load_dashboard(
     resolved = resolve_dashboard_mode(
         mode if isinstance(mode, str) or mode is None else str(mode)
     )
-    native_query = bool((filters.search or "").strip())
+    native_query = bool((filters.search or "").strip() or (filters.uf or "").strip())
     if resolved == "sim":
         return _result_from_notices(
             simulated_notices(today=today),
@@ -453,7 +456,7 @@ def load_dashboard(
     client = pncp_client or PncpClient(use_cache=True)
     if resolved == "cache":
         try:
-            scan = _fetch_scan(client, filters)
+            scan = _fetch_scan(client, filters, today=today)
         except (PncpRateLimitError, PncpConnectionError, PncpError) as exc:
             LOGGER.warning("dashboard.cache_mode_fallback_sim error=%s", exc)
             return _result_from_notices(
@@ -481,7 +484,7 @@ def load_dashboard(
 
     # live / auto
     try:
-        scan = _fetch_scan(client, filters)
+        scan = _fetch_scan(client, filters, today=today)
     except (PncpRateLimitError, PncpConnectionError) as exc:
         if resolved == "live" and not _env_truthy("APEX_PNCP_FALLBACK"):
             raise
@@ -621,15 +624,34 @@ def load_notice_detail(
     raise PncpError(f"Edital não encontrado: {key}")
 
 
-def _fetch_scan(client: PncpClient, filters: DashboardFilters) -> BiddingScan:
-    """Busca nativa `q` quando há termo; senão varre propostas do período."""
+def _pncp_search_status(status: StatusFilter) -> str:
+    """Mapeia filtro do dashboard para o `status` da API de busca do PNCP."""
+    if status == "closed":
+        return "encerrado"
+    # active / all → propostas em recebimento (padrão operacional Apex)
+    return DEFAULT_SEARCH_STATUS
+
+
+def _fetch_scan(
+    client: PncpClient,
+    filters: DashboardFilters,
+    *,
+    today: date | None = None,
+) -> BiddingScan:
+    """Busca nativa `q` e/ou `uf` (até 5 páginas); senão varre o período."""
     query = (filters.search or "").strip()
-    if query:
+    uf = (filters.uf or "").strip().upper()
+    if query or uf:
         return client.buscar_periodo(
             query,
             tamanho_pagina=filters.tamanho_pagina,
+            status=_pncp_search_status(filters.status),
             data_inicio=filters.data_inicial,
             data_fim=filters.data_final,
+            uf=uf or None,
+            max_pages=DEEP_QUERY_MAX_PAGES,
+            somente_ativas=filters.status == "active",
+            today=today,
         )
     return client.consultar_periodo(
         filters.data_inicial,
@@ -704,6 +726,8 @@ def _result_from_notices(
         serialize_notice(item, today=today, grok_client=grok_client)
         for item in matched
     ]
+    # Métricas sobre o volume completo da varredura profunda (todas as páginas
+    # lidas), já filtrado — não só a primeira página da API.
     return DashboardResult(
         items=rows,
         scanned=len(notices),
@@ -728,7 +752,7 @@ def parse_dashboard_filters(
     data_inicial: str,
     data_final: str,
     search: str = "",
-    status: str = "all",
+    status: str = "active",
     uf: str = "",
     it_only: bool | str = True,
     tamanho_pagina: int | str = 10,
@@ -737,7 +761,7 @@ def parse_dashboard_filters(
     sort: str = "close_asc",
 ) -> DashboardFilters:
     """Normaliza query params HTTP em DashboardFilters."""
-    cleaned_status = (status or "all").strip().casefold()
+    cleaned_status = (status or "active").strip().casefold()
     if cleaned_status not in ("all", "active", "closed"):
         raise PncpError("status deve ser all, active ou closed.")
     cleaned_sort = (sort or "close_asc").strip().casefold()
