@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Literal
+from urllib.parse import unquote
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -25,12 +28,17 @@ from src.modules.bidding.pncp_client import (
     simulated_notices,
     window_bounds,
 )
+from src.modules.bidding.summary import summarize_object
+from src.modules.grok_client import GrokClient
 
 LOGGER = logging.getLogger("src.modules.bidding.dashboard")
 
 StatusFilter = Literal["all", "active", "closed"]
 DataSource = Literal["live", "cache", "sim"]
 DashboardMode = Literal["live", "cache", "sim", "auto"]
+
+_NOTICE_LOCK = threading.Lock()
+_NOTICE_BY_CONTROL: dict[str, BiddingNotice] = {}
 
 
 class DashboardFilters(BaseModel):
@@ -42,17 +50,19 @@ class DashboardFilters(BaseModel):
     data_final: str
     search: str = ""
     status: StatusFilter = "all"
+    uf: str = ""
     it_only: bool = True
     tamanho_pagina: int = 10
 
 
 class DashboardRow(BaseModel):
-    """Linha normalizada para a tabela do dashboard."""
+    """Linha normalizada para a tabela do dashboard (resumo, sem objeto longo)."""
 
     model_config = ConfigDict(frozen=True)
 
     control_number: str
-    object_text: str
+    executive_summary: str
+    summary_source: str = "heuristic"
     agency_name: str
     uf: str
     modality_name: str
@@ -63,6 +73,19 @@ class DashboardRow(BaseModel):
     proposal_close_at: str | None = None
     source_url: str = ""
     matched_terms: tuple[str, ...] = Field(default_factory=tuple)
+    detail_path: str = ""
+
+
+class DashboardMetrics(BaseModel):
+    """Indicadores rápidos da listagem filtrada."""
+
+    model_config = ConfigDict(frozen=True)
+
+    matched: int = 0
+    active: int = 0
+    closed: int = 0
+    uf_count: int = 0
+    total_estimated_value: str | None = None
 
 
 class DashboardResult(BaseModel):
@@ -77,6 +100,32 @@ class DashboardResult(BaseModel):
     source: DataSource = "live"
     mode: DashboardMode = "auto"
     fallback_reason: str | None = None
+    metrics: DashboardMetrics = Field(default_factory=DashboardMetrics)
+    available_ufs: tuple[str, ...] = Field(default_factory=tuple)
+
+
+class NoticeDetail(BaseModel):
+    """Payload completo para a página de detalhe."""
+
+    model_config = ConfigDict(frozen=True)
+
+    control_number: str
+    executive_summary: str
+    summary_source: str = "heuristic"
+    object_text: str = ""
+    complementary_info: str = ""
+    agency_name: str = ""
+    uf: str = ""
+    modality_name: str = ""
+    status_name: str = ""
+    status: StatusFilter = "all"
+    estimated_value: str | None = None
+    proposal_open_at: str | None = None
+    proposal_close_at: str | None = None
+    source_url: str = ""
+    matched_terms: tuple[str, ...] = Field(default_factory=tuple)
+    detail_path: str = ""
+    source: DataSource = "live"
 
 
 def notice_status(notice: BiddingNotice, *, today: date | None = None) -> StatusFilter:
@@ -116,18 +165,57 @@ def matches_status(
     return notice_status(notice, today=today) == status
 
 
+def matches_uf(notice: BiddingNotice, uf: str) -> bool:
+    """Filtro por UF (Estado). Vazio = todas."""
+    wanted = (uf or "").strip().casefold()
+    if not wanted or wanted in ("all", "*"):
+        return True
+    return (notice.uf or "").strip().casefold() == wanted
+
+
+def detail_path_for(control_number: str) -> str:
+    from urllib.parse import quote
+
+    return f"/bidding/{quote(control_number or '', safe='')}"
+
+
+def remember_notices(notices: list[BiddingNotice]) -> None:
+    """Indexa avisos em memória para a página de detalhe."""
+    with _NOTICE_LOCK:
+        for notice in notices:
+            if notice.control_number:
+                _NOTICE_BY_CONTROL[notice.control_number] = notice
+
+
+def clear_notice_index() -> None:
+    with _NOTICE_LOCK:
+        _NOTICE_BY_CONTROL.clear()
+
+
+def get_indexed_notice(control_number: str) -> BiddingNotice | None:
+    key = unquote((control_number or "").strip())
+    with _NOTICE_LOCK:
+        return _NOTICE_BY_CONTROL.get(key)
+
+
 def serialize_notice(
     notice: BiddingNotice,
     *,
     today: date | None = None,
+    grok_client: GrokClient | None = None,
+    include_object: bool = False,
 ) -> DashboardRow:
     status = notice_status(notice, today=today)
     value: str | None = None
     if notice.estimated_value is not None:
         value = f"{notice.estimated_value:.2f}"
+    summary = summarize_object(notice.object_text, grok_client=grok_client)
+    # Listagem não inclui object_text longo — só o resumo executivo.
+    _ = include_object  # reservado / API estável
     return DashboardRow(
         control_number=notice.control_number,
-        object_text=notice.object_text,
+        executive_summary=summary.text,
+        summary_source=summary.source,
         agency_name=notice.agency_name,
         uf=notice.uf,
         modality_name=notice.modality_name,
@@ -138,6 +226,40 @@ def serialize_notice(
         proposal_close_at=_fmt_dt(notice.proposal_close_at),
         source_url=notice.source_url,
         matched_terms=notice.matched_terms,
+        detail_path=detail_path_for(notice.control_number),
+    )
+
+
+def serialize_notice_detail(
+    notice: BiddingNotice,
+    *,
+    today: date | None = None,
+    source: DataSource = "live",
+    grok_client: GrokClient | None = None,
+) -> NoticeDetail:
+    status = notice_status(notice, today=today)
+    value: str | None = None
+    if notice.estimated_value is not None:
+        value = f"{notice.estimated_value:.2f}"
+    summary = summarize_object(notice.object_text, grok_client=grok_client)
+    return NoticeDetail(
+        control_number=notice.control_number,
+        executive_summary=summary.text,
+        summary_source=summary.source,
+        object_text=notice.object_text,
+        complementary_info=notice.complementary_info,
+        agency_name=notice.agency_name,
+        uf=notice.uf,
+        modality_name=notice.modality_name,
+        status_name=notice.status_name or status,
+        status=status,
+        estimated_value=value,
+        proposal_open_at=_fmt_dt(notice.proposal_open_at),
+        proposal_close_at=_fmt_dt(notice.proposal_close_at),
+        source_url=notice.source_url,
+        matched_terms=notice.matched_terms,
+        detail_path=detail_path_for(notice.control_number),
+        source=source,
     )
 
 
@@ -148,7 +270,7 @@ def apply_dashboard_filters(
     today: date | None = None,
     local_search: bool = True,
 ) -> list[BiddingNotice]:
-    """Aplica escopo TI (opcional), status e, se pedido, busca local.
+    """Aplica escopo TI (opcional), status, UF e, se pedido, busca local.
 
     Quando a listagem veio da busca nativa `?q=`, use `local_search=False`
     para não re-filtrar o termo no cliente.
@@ -162,10 +284,52 @@ def apply_dashboard_filters(
     for notice in pool:
         if not matches_status(notice, filters.status, today=today):
             continue
+        if not matches_uf(notice, filters.uf):
+            continue
         if local_search and not matches_search(notice, filters.search):
             continue
         selected.append(notice)
     return selected
+
+
+def build_metrics(
+    notices: list[BiddingNotice],
+    *,
+    today: date | None = None,
+) -> DashboardMetrics:
+    active = 0
+    closed = 0
+    total = Decimal("0")
+    has_value = False
+    ufs: set[str] = set()
+    for notice in notices:
+        if notice_status(notice, today=today) == "active":
+            active += 1
+        else:
+            closed += 1
+        if notice.uf:
+            ufs.add(notice.uf.strip().upper())
+        if notice.estimated_value is not None:
+            total += notice.estimated_value
+            has_value = True
+    return DashboardMetrics(
+        matched=len(notices),
+        active=active,
+        closed=closed,
+        uf_count=len(ufs),
+        total_estimated_value=f"{total:.2f}" if has_value else None,
+    )
+
+
+def available_ufs(notices: list[BiddingNotice]) -> tuple[str, ...]:
+    values = sorted(
+        {
+            (notice.uf or "").strip().upper()
+            for notice in notices
+            if (notice.uf or "").strip()
+        }
+    )
+    return tuple(values)
 
 
 def resolve_dashboard_mode(value: str | None = None) -> DashboardMode:
@@ -191,6 +355,7 @@ def load_dashboard(
     pncp_client: PncpClient | None = None,
     today: date | None = None,
     mode: DashboardMode | str | None = None,
+    grok_client: GrokClient | None = None,
 ) -> DashboardResult:
     """Consulta o PNCP (ou cache/sim) e devolve linhas filtradas para a UI.
 
@@ -215,8 +380,8 @@ def load_dashboard(
             mode=resolved,
             pages_read=0,
             truncated=False,
-            # Em sim o filtro textual continua local.
             local_search=True,
+            grok_client=grok_client,
         )
 
     client = pncp_client or PncpClient(use_cache=True)
@@ -235,6 +400,7 @@ def load_dashboard(
                 truncated=False,
                 fallback_reason=str(exc),
                 local_search=True,
+                grok_client=grok_client,
             )
         source: DataSource = "cache" if scan.source in ("cache", "mixed") else "live"
         return _result_from_scan(
@@ -244,6 +410,7 @@ def load_dashboard(
             source=source,
             mode=resolved,
             local_search=not native_query,
+            grok_client=grok_client,
         )
 
     # live / auto
@@ -263,6 +430,7 @@ def load_dashboard(
             truncated=False,
             fallback_reason=str(exc),
             local_search=True,
+            grok_client=grok_client,
         )
     source = _map_scan_source(scan.source)
     return _result_from_scan(
@@ -272,7 +440,119 @@ def load_dashboard(
         source=source,
         mode=resolved,
         local_search=not native_query,
+        grok_client=grok_client,
     )
+
+
+def load_notice_detail(
+    control_number: str,
+    *,
+    pncp_client: PncpClient | None = None,
+    today: date | None = None,
+    mode: DashboardMode | str | None = None,
+    data_inicial: str | None = None,
+    data_final: str | None = None,
+    grok_client: GrokClient | None = None,
+) -> NoticeDetail:
+    """Resolve um edital pelo número de controle para a página de detalhe."""
+    key = unquote((control_number or "").strip())
+    if not key:
+        raise PncpError("control_number é obrigatório.")
+
+    indexed = get_indexed_notice(key)
+    if indexed is not None:
+        return serialize_notice_detail(
+            indexed,
+            today=today,
+            source="cache",
+            grok_client=grok_client,
+        )
+
+    start, end = default_date_window(today=today)
+    filters = DashboardFilters(
+        data_inicial=(data_inicial or start).strip(),
+        data_final=(data_final or end).strip(),
+        search="",
+        status="all",
+        it_only=False,
+        tamanho_pagina=10,
+    )
+    resolved = resolve_dashboard_mode(
+        mode if isinstance(mode, str) or mode is None else str(mode)
+    )
+
+    if resolved == "sim" or key.startswith("SIM-"):
+        for notice in simulated_notices(today=today):
+            if notice.control_number == key:
+                remember_notices([notice])
+                return serialize_notice_detail(
+                    notice,
+                    today=today,
+                    source="sim",
+                    grok_client=grok_client,
+                )
+        if resolved == "sim":
+            raise PncpError(f"Edital não encontrado: {key}")
+
+    client = pncp_client or PncpClient(use_cache=True)
+    try:
+        # Busca nativa pelo próprio número de controle.
+        scan = client.buscar_periodo(
+            key,
+            tamanho_pagina=filters.tamanho_pagina,
+            data_inicio=filters.data_inicial,
+            data_fim=filters.data_final,
+        )
+        remember_notices(scan.items)
+        for notice in scan.items:
+            if notice.control_number == key:
+                return serialize_notice_detail(
+                    notice,
+                    today=today,
+                    source=_map_scan_source(scan.source),
+                    grok_client=grok_client,
+                )
+        # Fallback: varredura do período
+        scan = client.consultar_periodo(
+            filters.data_inicial,
+            filters.data_final,
+            tamanho_pagina=filters.tamanho_pagina,
+        )
+        remember_notices(scan.items)
+        for notice in scan.items:
+            if notice.control_number == key:
+                return serialize_notice_detail(
+                    notice,
+                    today=today,
+                    source=_map_scan_source(scan.source),
+                    grok_client=grok_client,
+                )
+    except (PncpRateLimitError, PncpConnectionError, PncpError) as exc:
+        if resolved == "live" and not _env_truthy("APEX_PNCP_FALLBACK"):
+            raise
+        LOGGER.warning("dashboard.detail_fallback_sim error=%s", exc)
+        for notice in simulated_notices(today=today):
+            if notice.control_number == key:
+                remember_notices([notice])
+                return serialize_notice_detail(
+                    notice,
+                    today=today,
+                    source="sim",
+                    grok_client=grok_client,
+                )
+        raise PncpError(f"Edital não encontrado: {key}") from exc
+
+    # Último recurso: sim
+    for notice in simulated_notices(today=today):
+        if notice.control_number == key:
+            remember_notices([notice])
+            return serialize_notice_detail(
+                notice,
+                today=today,
+                source="sim",
+                grok_client=grok_client,
+            )
+    raise PncpError(f"Edital não encontrado: {key}")
 
 
 def _fetch_scan(client: PncpClient, filters: DashboardFilters) -> BiddingScan:
@@ -307,6 +587,7 @@ def _result_from_scan(
     mode: DashboardMode,
     fallback_reason: str | None = None,
     local_search: bool = True,
+    grok_client: GrokClient | None = None,
 ) -> DashboardResult:
     return _result_from_notices(
         scan.items,
@@ -318,6 +599,7 @@ def _result_from_scan(
         truncated=scan.truncated,
         fallback_reason=fallback_reason,
         local_search=local_search,
+        grok_client=grok_client,
     )
 
 
@@ -332,14 +614,29 @@ def _result_from_notices(
     truncated: bool,
     fallback_reason: str | None = None,
     local_search: bool = True,
+    grok_client: GrokClient | None = None,
 ) -> DashboardResult:
+    remember_notices(notices)
+    # UFs disponíveis a partir do pool pré-filtro de UF (após TI/status/search)
+    pre_uf = [
+        notice
+        for notice in apply_dashboard_filters(
+            notices,
+            filters.model_copy(update={"uf": ""}),
+            today=today,
+            local_search=local_search,
+        )
+    ]
     matched = apply_dashboard_filters(
         notices,
         filters,
         today=today,
         local_search=local_search,
     )
-    rows = [serialize_notice(item, today=today) for item in matched]
+    rows = [
+        serialize_notice(item, today=today, grok_client=grok_client)
+        for item in matched
+    ]
     return DashboardResult(
         items=rows,
         scanned=len(notices),
@@ -350,6 +647,8 @@ def _result_from_notices(
         source=source,
         mode=mode,
         fallback_reason=fallback_reason,
+        metrics=build_metrics(matched, today=today),
+        available_ufs=available_ufs(pre_uf),
     )
 
 
@@ -363,6 +662,7 @@ def parse_dashboard_filters(
     data_final: str,
     search: str = "",
     status: str = "all",
+    uf: str = "",
     it_only: bool | str = True,
     tamanho_pagina: int | str = 10,
 ) -> DashboardFilters:
@@ -378,11 +678,15 @@ def parse_dashboard_filters(
         page_size = int(tamanho_pagina)
     except (TypeError, ValueError) as exc:
         raise PncpError("tamanho_pagina deve ser um inteiro.") from exc
+    cleaned_uf = (uf or "").strip().upper()
+    if cleaned_uf in ("ALL", "*"):
+        cleaned_uf = ""
     return DashboardFilters(
         data_inicial=(data_inicial or "").strip(),
         data_final=(data_final or "").strip(),
         search=(search or "").strip(),
         status=cleaned_status,  # type: ignore[arg-type]
+        uf=cleaned_uf,
         it_only=it_flag,
         tamanho_pagina=page_size,
     )

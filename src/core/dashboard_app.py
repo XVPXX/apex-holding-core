@@ -9,7 +9,7 @@ from decimal import Decimal, InvalidOperation
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from config.settings import SettingsError
 from src.modules.bidding.analyzer import audit_edital_margin
@@ -17,6 +17,7 @@ from src.modules.bidding.dashboard import (
     DashboardMode,
     default_date_window,
     load_dashboard,
+    load_notice_detail,
     parse_dashboard_filters,
     resolve_dashboard_mode,
 )
@@ -32,7 +33,7 @@ GrokFactory = Callable[[], GrokClient]
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
-    """Rotas: `/` (UI), `/api/bids`, `/api/audit`, estáticos em `/static/`."""
+    """Rotas: `/`, `/bidding/<id>`, `/api/bids`, `/api/bids/<id>`, `/api/audit`."""
 
     pncp_client: PncpClient | None = None
     dashboard_mode: DashboardMode | None = None
@@ -46,6 +47,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if path == "/":
                 self._send_file(STATIC_DIR / "dashboard.html", "text/html; charset=utf-8")
                 return
+            if path.startswith("/bidding/"):
+                # Página de detalhe — o id é resolvido no cliente via /api/bids/<id>
+                control = unquote(path[len("/bidding/") :]).strip()
+                if not control:
+                    self._send_json({"error": "control_number ausente"}, status=400)
+                    return
+                self._send_file(STATIC_DIR / "detail.html", "text/html; charset=utf-8")
+                return
             if path == "/api/health":
                 mode = self.dashboard_mode or resolve_dashboard_mode()
                 self._send_json(
@@ -58,6 +67,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/bids":
                 self._handle_bids(parse_qs(parsed.query))
+                return
+            if path.startswith("/api/bids/"):
+                control = unquote(path[len("/api/bids/") :]).strip()
+                self._handle_bid_detail(control, parse_qs(parsed.query))
                 return
             if path.startswith("/static/"):
                 self._serve_static(path[len("/static/") :])
@@ -93,6 +106,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             data_final=_first(query, "data_final", data_final),
             search=_first(query, "search", ""),
             status=_first(query, "status", "all"),
+            uf=_first(query, "uf", ""),
             it_only=_first(query, "it_only", "1"),
             tamanho_pagina=_first(query, "tamanho_pagina", "10"),
         )
@@ -104,8 +118,33 @@ class DashboardHandler(BaseHTTPRequestHandler):
             filters,
             pncp_client=self.pncp_client,
             mode=mode,
+            grok_client=self._optional_grok(),
         )
         self._send_json(result.model_dump())
+
+    def _handle_bid_detail(self, control: str, query: dict[str, list[str]]) -> None:
+        if not control:
+            self._send_json({"error": "control_number ausente"}, status=400)
+            return
+        mode_param = _first(query, "mode", "")
+        mode = self.dashboard_mode
+        if mode_param:
+            mode = resolve_dashboard_mode(mode_param)
+        try:
+            detail = load_notice_detail(
+                control,
+                pncp_client=self.pncp_client,
+                mode=mode,
+                data_inicial=_first(query, "data_inicial", "") or None,
+                data_final=_first(query, "data_final", "") or None,
+                grok_client=self._optional_grok(),
+            )
+        except PncpError as exc:
+            message = str(exc)
+            status = 404 if "não encontrado" in message.casefold() else 400
+            self._send_json({"error": message}, status=status)
+            return
+        self._send_json(detail.model_dump())
 
     def _handle_audit(self) -> None:
         payload = self._read_json_body()
@@ -138,6 +177,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
         body = audit.model_dump(mode="json")
         status = 200 if audit.ok else 502
         self._send_json(body, status=status)
+
+    def _optional_grok(self) -> GrokClient | None:
+        """Grok só para resumo se APEX_SUMMARY_GROK=1; falha de chave = None."""
+        flag = (os_env("APEX_SUMMARY_GROK") or "").strip().casefold()
+        if flag not in ("1", "true", "yes", "on"):
+            return None
+        try:
+            return self._build_grok()
+        except SettingsError:
+            return None
 
     def _build_grok(self) -> GrokClient:
         # Ler na classe: funções atribuídas na instância viram bound methods.
@@ -302,6 +351,12 @@ def _optional_decimal(value: object) -> Decimal | None:
         return Decimal(str(value))
     except (InvalidOperation, ValueError) as exc:
         raise PncpError("valor numérico inválido.") from exc
+
+
+def os_env(name: str) -> str | None:
+    import os
+
+    return os.getenv(name)
 
 
 def _guess_type(name: str) -> str:

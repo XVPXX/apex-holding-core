@@ -3,37 +3,48 @@ Central Infrastructure, Automations, MCP Servers & Integrations for Apex Holding
 
 ## Bidding dashboard
 
-Interactive PNCP licitações table (native search, date, status, audit):
+Corporate PNCP ops UI: executive list + detail page, native search, UF/status filters, Grok margin audit.
 
 ```bash
 python3 -m src.core.dashboard_app
 # open http://127.0.0.1:8080
+# detail: http://127.0.0.1:8080/bidding/<control_number>
 ```
 
-- `GET /api/bids?data_inicial=YYYYMMDD&data_final=YYYYMMDD&search=notebook&status=active|closed|all&it_only=1`  
-  When `search` is set, the backend calls the PNCP portal search API with native `?q=<term>` (no local keyword scan of generic pages). Without `search`, it falls back to the open-proposals period scan.
-- `POST /api/audit` — body JSON with the opportunity fields; Grok returns 3 critical points (Requisitos Técnicos, Prazos de Entrega, Riscos) plus estimated margin (max bid vs market). Requires `XAI_API_KEY`. Degrades with HTTP 503 and a clear error if the key is missing.
+Offline UI (recommended locally when PNCP returns 429):
 
-Optional query flag: `&mode=live|cache|sim|auto`
+```bash
+APEX_PNCP_SIMULATE=1 python3 -m src.core.dashboard_app 0.0.0.0 8080
+```
 
-### Local / unstable PNCP mode
+### Routes
 
-The PNCP public API often returns **HTTP 429**. The client retries with exponential backoff (respects `Retry-After` when present) and keeps a short-lived local disk cache under `$TMPDIR/apex-holding-pncp-cache` (override with `PNCP_CACHE_DIR`).
+| Route | Role |
+|-------|------|
+| `GET /` | List view — metrics, search, UF, status, executive summary table |
+| `GET /bidding/<id>` | Detail view — full object, deadlines, **Auditar Edital & Margem** |
+| `GET /api/bids` | Filtered list JSON (`search`, `uf`, `status`, dates, `it_only`, `mode`) |
+| `GET /api/bids/<id>` | Single notice JSON (full `object_text` + executive summary) |
+| `POST /api/audit` | Grok audit (3 points + margin %). Needs `XAI_API_KEY`; 503 if missing |
+| `GET /api/health` | Liveness + `pncp_mode` |
+
+List rows expose `executive_summary` (not the long raw object). Summaries use a fast heuristic by default (qty + product parsing) with disk/memory cache. Optional Grok summaries: `APEX_SUMMARY_GROK=1` (still cached; list stays fast after the first fill).
+
+When `search` is set, `/api/bids` calls the PNCP portal search API with native `?q=<term>`. Without `search`, it uses the open-proposals period scan.
+
+### PNCP modes
 
 | Env var | Effect |
 |---------|--------|
-| `APEX_PNCP_MODE=auto` | Default. Live PNCP with retries+cache; on connection failure or exhausted 429 retries, fall back to **simulated** local data. |
-| `APEX_PNCP_MODE=live` | Live only (cache still used by the HTTP client). Set `APEX_PNCP_FALLBACK=1` to allow sim fallback on hard failures. |
-| `APEX_PNCP_MODE=cache` | Prefer cached responses; if nothing usable, use simulated data. |
-| `APEX_PNCP_MODE=sim` | Never call PNCP — serve built-in simulated IT notices (best for offline/local UI work). |
-| `APEX_PNCP_SIMULATE=1` | Shortcut for `sim`. |
-| `PNCP_CACHE_TTL_SECONDS` | Cache TTL in seconds (default `300`). |
-| `PNCP_CACHE_DIR` | Cache directory path. |
+| `APEX_PNCP_MODE=auto` | Default. Live + retries/cache; on hard failure → simulated data |
+| `APEX_PNCP_MODE=live` | Live only. `APEX_PNCP_FALLBACK=1` allows sim fallback |
+| `APEX_PNCP_MODE=cache` | Prefer cache; else sim |
+| `APEX_PNCP_MODE=sim` / `APEX_PNCP_SIMULATE=1` | Local simulated IT notices |
+| `PNCP_CACHE_TTL_SECONDS` / `PNCP_CACHE_DIR` | HTTP response cache |
+| `APEX_SUMMARY_CACHE_DIR` / `APEX_SUMMARY_CACHE_TTL` | Executive summary cache |
 
-Example (offline UI):
+### Tests
 
 ```bash
-APEX_PNCP_SIMULATE=1 python3 -m src.core.dashboard_app
+python3 -m unittest discover -s tests -v
 ```
-
-Responses from `/api/bids` include `source` (`live` \| `cache` \| `sim`), `mode`, and optional `fallback_reason`.

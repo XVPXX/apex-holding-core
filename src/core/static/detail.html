@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Apex Holding · Detalhe do edital</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&family=Source+Serif+4:opsz,wght@8..60,500;8..60,600;8..60,700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/static/dashboard.css" />
+  </head>
+  <body class="view-detail">
+    <div class="atmosphere" aria-hidden="true"></div>
+    <div class="grain" aria-hidden="true"></div>
+
+    <nav class="detail-nav">
+      <a class="back-link" href="/">← Voltar à lista</a>
+      <p class="brand-inline">Apex Holding</p>
+    </nav>
+
+    <header class="detail-hero">
+      <p class="eyebrow" id="detail-control">—</p>
+      <h1 id="detail-summary">Carregando edital…</h1>
+      <p class="lede" id="detail-meta"></p>
+    </header>
+
+    <section class="detail-grid" aria-label="Dados do edital">
+      <article class="detail-block">
+        <h2>Prazos</h2>
+        <dl class="kv">
+          <div>
+            <dt>Abertura</dt>
+            <dd id="detail-open">—</dd>
+          </div>
+          <div>
+            <dt>Encerramento</dt>
+            <dd id="detail-close">—</dd>
+          </div>
+          <div>
+            <dt>Status</dt>
+            <dd id="detail-status">—</dd>
+          </div>
+        </dl>
+      </article>
+      <article class="detail-block">
+        <h2>Órgão &amp; modalidade</h2>
+        <dl class="kv">
+          <div>
+            <dt>Órgão</dt>
+            <dd id="detail-agency">—</dd>
+          </div>
+          <div>
+            <dt>UF</dt>
+            <dd id="detail-uf">—</dd>
+          </div>
+          <div>
+            <dt>Modalidade</dt>
+            <dd id="detail-modality">—</dd>
+          </div>
+          <div>
+            <dt>Valor estimado</dt>
+            <dd id="detail-value">—</dd>
+          </div>
+        </dl>
+      </article>
+    </section>
+
+    <section class="detail-block object-block" aria-label="Objeto completo">
+      <h2>Objeto completo</h2>
+      <p id="detail-object" class="object-full">—</p>
+      <p id="detail-complement" class="muted" hidden></p>
+    </section>
+
+    <section class="tactical" aria-label="Ações táticas">
+      <button type="button" id="audit-btn">Auditar Edital &amp; Margem</button>
+      <a id="pncp-link" class="ghost-link" href="#" target="_blank" rel="noopener noreferrer" hidden>
+        Abrir no PNCP
+      </a>
+    </section>
+
+    <section class="audit-panel-inline" id="audit-panel" hidden>
+      <header>
+        <p class="audit-kicker">Auditoria Grok</p>
+        <h2>Margem &amp; riscos</h2>
+      </header>
+      <div id="audit-body">
+        <p class="empty">Preparando análise…</p>
+      </div>
+    </section>
+
+    <p id="error" class="error" hidden></p>
+    <script src="/static/detail.js"></script>
+  </body>
+</html>

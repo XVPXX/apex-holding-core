@@ -4,22 +4,27 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 import unittest
 from datetime import datetime
 from decimal import Decimal
 from io import BytesIO
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from config.settings import SettingsError
 from src.core.dashboard_app import create_handler
 from src.modules.bidding.dashboard import (
     DashboardFilters,
     apply_dashboard_filters,
+    clear_notice_index,
     default_date_window,
     load_dashboard,
+    load_notice_detail,
     matches_search,
+    matches_uf,
     notice_status,
     parse_dashboard_filters,
+    remember_notices,
     resolve_dashboard_mode,
     serialize_notice,
 )
@@ -30,6 +35,11 @@ from src.modules.bidding.pncp_client import (
     PncpConnectionError,
     PncpError,
     PncpRateLimitError,
+)
+from src.modules.bidding.summary import (
+    clear_summary_cache,
+    summarize_object,
+    summarize_object_heuristic,
 )
 from src.modules.grok_client import GrokCompletion
 
@@ -98,7 +108,90 @@ class _BrokenPncp:
         raise self.error
 
 
+class SummaryTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmpdir = tempfile.TemporaryDirectory()
+        os.environ["APEX_SUMMARY_CACHE_DIR"] = self._tmpdir.name
+        clear_summary_cache()
+
+    def tearDown(self) -> None:
+        clear_summary_cache()
+        self._tmpdir.cleanup()
+        os.environ.pop("APEX_SUMMARY_CACHE_DIR", None)
+
+    def test_heuristic_qty_products(self) -> None:
+        text = (
+            "Aquisição de 10 Notebooks e 5 All-in-One para atendimento "
+            "das unidades escolares conforme edital anexo"
+        )
+        summary = summarize_object_heuristic(text)
+        self.assertIn("10 Notebooks", summary)
+        self.assertIn("5 All-in-One", summary)
+        self.assertNotIn("edital", summary.casefold())
+
+    def test_heuristic_without_qty(self) -> None:
+        summary = summarize_object_heuristic(
+            "Fornecimento de nobreaks e equipamentos de TI para laboratórios"
+        )
+        self.assertTrue(summary)
+        self.assertLessEqual(len(summary), 96)
+
+    def test_summarize_uses_cache(self) -> None:
+        first = summarize_object("Aquisição de 3 notebooks", use_grok=False)
+        second = summarize_object("Aquisição de 3 notebooks", use_grok=False)
+        self.assertEqual(first.text, second.text)
+        self.assertTrue(second.cache_hit)
+        self.assertEqual(second.source, "cache")
+
+    def test_summarize_grok_when_enabled(self) -> None:
+        class _Grok:
+            def complete(self, prompt, *, system=None, max_completion_tokens=256):
+                return GrokCompletion(
+                    id="sum-1",
+                    model="grok-4.7",
+                    text="Aquisição de 10 Notebooks e 5 All-in-One",
+                    raw={"id": "sum-1"},
+                )
+
+        result = summarize_object(
+            "Texto longo burocrático sobre notebooks e all in one...",
+            grok_client=_Grok(),  # type: ignore[arg-type]
+            use_grok=True,
+            use_cache=False,
+        )
+        self.assertEqual(result.source, "grok")
+        self.assertIn("Notebooks", result.text)
+
+    def test_summarize_falls_back_without_grok(self) -> None:
+        from src.modules.grok_client import GrokError
+
+        class _Fail:
+            def complete(self, *args, **kwargs):
+                raise GrokError("fail")
+
+        result = summarize_object(
+            "Aquisição de 2 impressoras multifuncionais",
+            grok_client=_Fail(),  # type: ignore[arg-type]
+            use_grok=True,
+            use_cache=False,
+        )
+        self.assertEqual(result.source, "heuristic")
+        self.assertIn("impressora", result.text.casefold())
+
+
 class DashboardFilterTests(unittest.TestCase):
+    def setUp(self) -> None:
+        clear_notice_index()
+        clear_summary_cache()
+        self._tmpdir = tempfile.TemporaryDirectory()
+        os.environ["APEX_SUMMARY_CACHE_DIR"] = self._tmpdir.name
+
+    def tearDown(self) -> None:
+        clear_notice_index()
+        clear_summary_cache()
+        self._tmpdir.cleanup()
+        os.environ.pop("APEX_SUMMARY_CACHE_DIR", None)
+
     def test_notice_status_and_search(self) -> None:
         active = _notice("A1", "Aquisição de notebooks")
         closed = _notice("C1", "Notebook", close_at="2026-09-01T10:00:00")
@@ -109,18 +202,26 @@ class DashboardFilterTests(unittest.TestCase):
         self.assertTrue(matches_search(active, "órgão"))
         self.assertFalse(matches_search(active, "impressora"))
 
-    def test_apply_filters_status_search_and_it_scope(self) -> None:
+    def test_matches_uf(self) -> None:
+        notice = _notice("x", "Notebook", uf="RJ")
+        self.assertTrue(matches_uf(notice, ""))
+        self.assertTrue(matches_uf(notice, "rj"))
+        self.assertFalse(matches_uf(notice, "SP"))
+
+    def test_apply_filters_status_search_uf_and_it_scope(self) -> None:
         notices = [
             _notice("nb", "Aquisição de notebooks"),
             _notice("old", "Notebook", close_at="2026-09-01T10:00:00"),
             _notice("chair", "Cadeiras de escritório"),
             _notice("sp", "Computadores para escola", agency="Pref. Campinas", uf="SP"),
+            _notice("rj", "Computadores para escola", agency="Pref. Niterói", uf="RJ"),
         ]
         filters = DashboardFilters(
             data_inicial="20261001",
             data_final="20261022",
             search="campinas",
             status="active",
+            uf="SP",
             it_only=True,
         )
         selected = apply_dashboard_filters(
@@ -137,6 +238,30 @@ class DashboardFilterTests(unittest.TestCase):
                 data_final="20261022",
                 status="pending",
             )
+
+    def test_parse_filters_uf(self) -> None:
+        filters = parse_dashboard_filters(
+            data_inicial="20261001",
+            data_final="20261022",
+            uf="mg",
+        )
+        self.assertEqual(filters.uf, "MG")
+
+    def test_serialize_uses_executive_summary_not_raw_object(self) -> None:
+        notice = _notice(
+            "PNCP-1",
+            "Aquisição de 10 Notebooks e 5 All-in-One para escolas municipais conforme edital",
+            value="2500.5",
+        )
+        row = serialize_notice(notice, today=datetime(2026, 10, 22).date())
+        self.assertEqual(row.status, "active")
+        self.assertEqual(row.estimated_value, "2500.50")
+        self.assertIn("10 Notebooks", row.executive_summary)
+        self.assertFalse(hasattr(row, "object_text") and getattr(row, "object_text", None))
+        self.assertTrue(row.detail_path.startswith("/bidding/"))
+        dumped = row.model_dump()
+        self.assertNotIn("object_text", dumped)
+        self.assertIn("executive_summary", dumped)
 
     def test_serialize_and_load_dashboard(self) -> None:
         notice = _notice("PNCP-1", "Fornecimento de notebook", value="2500.5")
@@ -158,8 +283,33 @@ class DashboardFilterTests(unittest.TestCase):
         self.assertEqual(result.scanned, 2)
         self.assertEqual(result.matched, 1)
         self.assertEqual(result.items[0].control_number, "PNCP-1")
+        self.assertTrue(result.items[0].executive_summary)
+        self.assertEqual(result.metrics.active, 1)
         self.assertEqual(pncp.calls, [("20261001", "20261022", 10)])
         self.assertEqual(pncp.search_calls, [])
+
+    def test_load_dashboard_filters_by_uf(self) -> None:
+        notices = [
+            _notice("SP-1", "Aquisição de notebooks", uf="SP"),
+            _notice("RJ-1", "Aquisição de notebooks", uf="RJ"),
+        ]
+        pncp = _Pncp(BiddingScan(items=notices, pages_read=1))
+        result = load_dashboard(
+            DashboardFilters(
+                data_inicial="20261001",
+                data_final="20261022",
+                status="active",
+                uf="RJ",
+                it_only=True,
+            ),
+            pncp_client=pncp,  # type: ignore[arg-type]
+            today=datetime(2026, 10, 22).date(),
+            mode="live",
+        )
+        self.assertEqual(result.matched, 1)
+        self.assertEqual(result.items[0].control_number, "RJ-1")
+        self.assertIn("SP", result.available_ufs)
+        self.assertIn("RJ", result.available_ufs)
 
     def test_load_dashboard_uses_native_search_when_query_present(self) -> None:
         notice = _notice("NB-1", "Aquisição de notebooks para escolas")
@@ -259,6 +409,22 @@ class DashboardFilterTests(unittest.TestCase):
             else:
                 os.environ["APEX_PNCP_MODE"] = mode_prev
 
+    def test_load_notice_detail_from_index_and_sim(self) -> None:
+        notice = _notice("DET-1", "Aquisição de 4 notebooks", uf="MG")
+        remember_notices([notice])
+        detail = load_notice_detail("DET-1", mode="sim")
+        self.assertEqual(detail.control_number, "DET-1")
+        self.assertIn("notebook", detail.object_text.casefold())
+        self.assertTrue(detail.executive_summary)
+
+        sim = load_notice_detail("SIM-PNCP-001", mode="sim")
+        self.assertEqual(sim.control_number, "SIM-PNCP-001")
+        self.assertEqual(sim.source, "sim")
+
+    def test_load_notice_detail_missing(self) -> None:
+        with self.assertRaises(PncpError):
+            load_notice_detail("NO-SUCH", mode="sim")
+
 
 class _FakeSocket:
     def makefile(self, *_args, **_kwargs):
@@ -282,6 +448,18 @@ class _AuditGrok:
 
 
 class DashboardHttpTests(unittest.TestCase):
+    def setUp(self) -> None:
+        clear_notice_index()
+        clear_summary_cache()
+        self._tmpdir = tempfile.TemporaryDirectory()
+        os.environ["APEX_SUMMARY_CACHE_DIR"] = self._tmpdir.name
+
+    def tearDown(self) -> None:
+        clear_notice_index()
+        clear_summary_cache()
+        self._tmpdir.cleanup()
+        os.environ.pop("APEX_SUMMARY_CACHE_DIR", None)
+
     def _request(
         self,
         path: str,
@@ -290,8 +468,14 @@ class DashboardHttpTests(unittest.TestCase):
         method: str = "GET",
         body: dict | None = None,
         grok_factory=None,
-    ) -> tuple[int, dict]:
-        handler_cls = create_handler(pncp, grok_factory=grok_factory)  # type: ignore[arg-type]
+        mode: str | None = None,
+        raw: bool = False,
+    ) -> tuple[int, dict | bytes, list[tuple[str, str]]]:
+        handler_cls = create_handler(
+            pncp,  # type: ignore[arg-type]
+            mode=mode,  # type: ignore[arg-type]
+            grok_factory=grok_factory,
+        )
         handler = handler_cls.__new__(handler_cls)
         handler.client_address = ("127.0.0.1", 0)
         handler.request = _FakeSocket()
@@ -327,23 +511,60 @@ class DashboardHttpTests(unittest.TestCase):
             handler.do_POST()
         else:
             handler.do_GET()
-        raw = handler.wfile.getvalue().decode("utf-8")
-        return status_holder["code"], json.loads(raw)
+        payload = handler.wfile.getvalue()
+        if raw:
+            return status_holder["code"], payload, headers
+        return status_holder["code"], json.loads(payload.decode("utf-8")), headers
 
     def test_health_endpoint(self) -> None:
-        status, payload = self._request("/api/health")
+        status, payload, _ = self._request("/api/health")
         self.assertEqual(status, 200)
+        assert isinstance(payload, dict)
         self.assertTrue(payload["ok"])
         self.assertIn("pncp_mode", payload)
 
+    def test_list_page_serves_html(self) -> None:
+        status, body, headers = self._request("/", raw=True)
+        self.assertEqual(status, 200)
+        assert isinstance(body, bytes)
+        html = body.decode("utf-8")
+        self.assertIn("Apex Holding", html)
+        self.assertIn("metric-matched", html)
+        ctype = dict(headers).get("Content-Type", "")
+        self.assertIn("text/html", ctype)
+
+    def test_detail_page_route(self) -> None:
+        status, body, headers = self._request("/bidding/SIM-PNCP-001", raw=True)
+        self.assertEqual(status, 200)
+        assert isinstance(body, bytes)
+        html = body.decode("utf-8")
+        self.assertIn("Auditar Edital", html)
+        self.assertIn("detail.js", html)
+        ctype = dict(headers).get("Content-Type", "")
+        self.assertIn("text/html", ctype)
+
     def test_bids_endpoint_sim_mode_query(self) -> None:
-        status, payload = self._request(
+        status, payload, _ = self._request(
             "/api/bids?data_inicial=20261001&data_final=20261022&mode=sim&status=active"
         )
         self.assertEqual(status, 200)
+        assert isinstance(payload, dict)
         self.assertEqual(payload["source"], "sim")
         self.assertEqual(payload["mode"], "sim")
         self.assertGreaterEqual(payload["matched"], 1)
+        item = payload["items"][0]
+        self.assertIn("executive_summary", item)
+        self.assertNotIn("object_text", item)
+        self.assertIn("metrics", payload)
+
+    def test_bids_endpoint_uf_filter(self) -> None:
+        status, payload, _ = self._request(
+            "/api/bids?data_inicial=20261001&data_final=20261022&mode=sim&status=all&uf=SP&it_only=1"
+        )
+        self.assertEqual(status, 200)
+        assert isinstance(payload, dict)
+        self.assertTrue(payload["items"])
+        self.assertTrue(all(row["uf"] == "SP" for row in payload["items"]))
 
     def test_bids_endpoint_uses_native_search(self) -> None:
         pncp = _Pncp(
@@ -364,8 +585,9 @@ class DashboardHttpTests(unittest.TestCase):
                 "it_only": "1",
             }
         )
-        status, payload = self._request(f"/api/bids?{query}", pncp=pncp)
+        status, payload, _ = self._request(f"/api/bids?{query}", pncp=pncp)
         self.assertEqual(status, 200)
+        assert isinstance(payload, dict)
         self.assertEqual(payload["matched"], 1)
         self.assertEqual(payload["items"][0]["control_number"], "PNCP-9")
         self.assertEqual(pncp.calls, [])
@@ -375,14 +597,32 @@ class DashboardHttpTests(unittest.TestCase):
         )
 
     def test_bids_endpoint_rejects_bad_status(self) -> None:
-        status, payload = self._request(
+        status, payload, _ = self._request(
             "/api/bids?data_inicial=20261001&data_final=20261022&status=weird"
         )
         self.assertEqual(status, 400)
+        assert isinstance(payload, dict)
         self.assertIn("status", payload["error"])
 
+    def test_bid_detail_api(self) -> None:
+        status, payload, _ = self._request(
+            f"/api/bids/{quote('SIM-PNCP-002')}",
+            mode="sim",
+        )
+        self.assertEqual(status, 200)
+        assert isinstance(payload, dict)
+        self.assertEqual(payload["control_number"], "SIM-PNCP-002")
+        self.assertIn("nobreak", payload["object_text"].casefold())
+        self.assertTrue(payload["executive_summary"])
+
+    def test_bid_detail_api_not_found(self) -> None:
+        status, payload, _ = self._request("/api/bids/MISSING-ID", mode="sim")
+        self.assertEqual(status, 404)
+        assert isinstance(payload, dict)
+        self.assertIn("não encontrado", payload["error"].casefold())
+
     def test_audit_endpoint_returns_structured_margin(self) -> None:
-        status, payload = self._request(
+        status, payload, _ = self._request(
             "/api/audit",
             method="POST",
             body={
@@ -395,6 +635,7 @@ class DashboardHttpTests(unittest.TestCase):
             grok_factory=lambda: _AuditGrok(),
         )
         self.assertEqual(status, 200)
+        assert isinstance(payload, dict)
         self.assertTrue(payload["ok"])
         self.assertEqual(payload["requisitos_tecnicos"], "Intel i5")
         self.assertEqual(payload["estimated_margin_pct"], "30.00")
@@ -404,13 +645,14 @@ class DashboardHttpTests(unittest.TestCase):
         def boom():
             raise SettingsError("XAI_API_KEY não está definida no ambiente.")
 
-        status, payload = self._request(
+        status, payload, _ = self._request(
             "/api/audit",
             method="POST",
             body={"control_number": "PNCP-9", "object_text": "notebook"},
             grok_factory=boom,
         )
         self.assertEqual(status, 503)
+        assert isinstance(payload, dict)
         self.assertFalse(payload["ok"])
         self.assertIn("XAI_API_KEY", payload["error"])
 

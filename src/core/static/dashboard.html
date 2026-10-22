@@ -3,47 +3,66 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Apex Holding · Licitações</title>
+    <title>Apex Holding · Operações PNCP</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,700&family=Manrope:wght@400;500;600;700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&family=Source+Serif+4:opsz,wght@8..60,500;8..60,600;8..60,700&display=swap"
       rel="stylesheet"
     />
     <link rel="stylesheet" href="/static/dashboard.css" />
   </head>
-  <body>
+  <body class="view-list">
     <div class="atmosphere" aria-hidden="true"></div>
-    <header class="top">
-      <div class="brand-block">
+    <div class="grain" aria-hidden="true"></div>
+
+    <header class="shell-header">
+      <div class="brand-lockup">
         <p class="brand">Apex Holding</p>
-        <h1>Licitações PNCP</h1>
+        <h1>Operações · Licitações PNCP</h1>
         <p class="lede">
-          Busca nativa no portal PNCP por produto, categoria ou termo — com
-          auditoria de edital e margem via Grok.
+          Visão executiva de oportunidades de TI — busca nativa no portal,
+          filtros por estado e status.
         </p>
       </div>
-      <p class="meta" id="summary">Carregando…</p>
+      <p class="source-pill" id="summary">Carregando…</p>
     </header>
+
+    <section class="metrics" id="metrics" aria-label="Indicadores">
+      <div class="metric">
+        <span class="metric-label">Exibidas</span>
+        <strong id="metric-matched">—</strong>
+      </div>
+      <div class="metric">
+        <span class="metric-label">Ativas</span>
+        <strong id="metric-active">—</strong>
+      </div>
+      <div class="metric">
+        <span class="metric-label">Estados</span>
+        <strong id="metric-ufs">—</strong>
+      </div>
+      <div class="metric">
+        <span class="metric-label">Valor estimado</span>
+        <strong id="metric-value">—</strong>
+      </div>
+    </section>
 
     <section class="filters" aria-label="Filtros">
       <label class="search-field">
-        Busca PNCP
+        Busca
         <input
           id="search"
           type="search"
-          placeholder="Ex.: notebook, nobreak, impressora…"
+          placeholder="notebook, nobreak, impressora…"
           autocomplete="off"
         />
-        <span class="hint">Enviado como <code>?q=</code> à API pública do PNCP</span>
+        <span class="hint">PNCP nativo <code>?q=</code></span>
       </label>
       <label>
-        Data inicial
-        <input id="data_inicial" type="date" />
-      </label>
-      <label>
-        Data final
-        <input id="data_final" type="date" />
+        UF
+        <select id="uf">
+          <option value="">Todas</option>
+        </select>
       </label>
       <label>
         Status
@@ -53,56 +72,46 @@
           <option value="closed">Encerradas</option>
         </select>
       </label>
+      <label>
+        Data inicial
+        <input id="data_inicial" type="date" />
+      </label>
+      <label>
+        Data final
+        <input id="data_final" type="date" />
+      </label>
       <label class="check">
         <input id="it_only" type="checkbox" checked />
-        Somente escopo TI
+        Somente TI
       </label>
       <div class="actions">
-        <button type="button" id="reload">Buscar</button>
+        <button type="button" id="reload">Atualizar</button>
       </div>
     </section>
 
-    <section class="table-wrap" aria-label="Tabela de licitações">
+    <section class="table-wrap" aria-label="Lista de licitações">
       <table id="bids-table">
         <thead>
           <tr>
             <th>Controle</th>
-            <th>Objeto</th>
+            <th>Resumo</th>
             <th>Órgão</th>
             <th>UF</th>
             <th>Valor</th>
             <th>Encerramento</th>
             <th>Status</th>
-            <th>Termos</th>
-            <th>Ação</th>
+            <th></th>
           </tr>
         </thead>
         <tbody id="bids-body">
           <tr>
-            <td colspan="9" class="empty">Aguardando consulta…</td>
+            <td colspan="8" class="empty">Aguardando consulta…</td>
           </tr>
         </tbody>
       </table>
     </section>
 
     <p id="error" class="error" hidden></p>
-
-    <dialog id="audit-dialog" class="audit-dialog">
-      <form method="dialog" class="audit-panel">
-        <header>
-          <p class="audit-kicker">Auditoria Grok</p>
-          <h2 id="audit-title">Edital</h2>
-          <p id="audit-subtitle" class="audit-sub"></p>
-        </header>
-        <div id="audit-body" class="audit-body">
-          <p class="empty">Preparando análise…</p>
-        </div>
-        <menu>
-          <button type="submit" value="close" class="ghost">Fechar</button>
-        </menu>
-      </form>
-    </dialog>
-
     <script src="/static/dashboard.js"></script>
   </body>
 </html>

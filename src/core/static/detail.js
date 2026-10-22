@@ -1,0 +1,206 @@
+(() => {
+  const els = {
+    control: document.getElementById("detail-control"),
+    summary: document.getElementById("detail-summary"),
+    meta: document.getElementById("detail-meta"),
+    open: document.getElementById("detail-open"),
+    close: document.getElementById("detail-close"),
+    status: document.getElementById("detail-status"),
+    agency: document.getElementById("detail-agency"),
+    uf: document.getElementById("detail-uf"),
+    modality: document.getElementById("detail-modality"),
+    value: document.getElementById("detail-value"),
+    object: document.getElementById("detail-object"),
+    complement: document.getElementById("detail-complement"),
+    auditBtn: document.getElementById("audit-btn"),
+    pncpLink: document.getElementById("pncp-link"),
+    auditPanel: document.getElementById("audit-panel"),
+    auditBody: document.getElementById("audit-body"),
+    error: document.getElementById("error"),
+  };
+
+  /** @type {object | null} */
+  let notice = null;
+
+  function escapeHtml(text) {
+    return String(text)
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;");
+  }
+
+  function money(value) {
+    if (value == null || value === "") return "—";
+    const num = Number(value);
+    if (Number.isNaN(num)) return value;
+    return num.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+  }
+
+  function pct(value) {
+    if (value == null || value === "") return "—";
+    const num = Number(value);
+    if (Number.isNaN(num)) return value;
+    return `${num.toLocaleString("pt-BR", { maximumFractionDigits: 2 })}%`;
+  }
+
+  function formatDt(value) {
+    if (!value) return "—";
+    try {
+      const d = new Date(value);
+      if (Number.isNaN(d.getTime())) return value;
+      return d.toLocaleString("pt-BR", {
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+    } catch {
+      return value;
+    }
+  }
+
+  function controlFromPath() {
+    const prefix = "/bidding/";
+    const path = decodeURIComponent(window.location.pathname || "");
+    if (!path.startsWith(prefix)) return "";
+    return path.slice(prefix.length).replace(/\/$/, "");
+  }
+
+  function renderDetail(item) {
+    notice = item;
+    document.title = `Apex Holding · ${item.control_number || "Edital"}`;
+    els.control.textContent = item.control_number || "—";
+    els.summary.textContent = item.executive_summary || item.object_text || "Edital";
+    const bits = [];
+    if (item.agency_name) bits.push(item.agency_name);
+    if (item.uf) bits.push(item.uf);
+    if (item.source) bits.push(`fonte ${item.source}`);
+    els.meta.textContent = bits.join(" · ");
+    els.open.textContent = formatDt(item.proposal_open_at);
+    els.close.textContent = formatDt(item.proposal_close_at);
+    const statusLabel = item.status === "active" ? "Ativa" : item.status === "closed" ? "Encerrada" : item.status_name || "—";
+    els.status.innerHTML = `<span class="badge ${item.status === "active" ? "active" : "closed"}">${escapeHtml(statusLabel)}</span>`;
+    els.agency.textContent = item.agency_name || "—";
+    els.uf.textContent = item.uf || "—";
+    els.modality.textContent = item.modality_name || "—";
+    els.value.textContent = money(item.estimated_value);
+    els.object.textContent = item.object_text || "—";
+    if (item.complementary_info) {
+      els.complement.hidden = false;
+      els.complement.textContent = item.complementary_info;
+    } else {
+      els.complement.hidden = true;
+    }
+    if (item.source_url) {
+      els.pncpLink.hidden = false;
+      els.pncpLink.href = item.source_url;
+    } else {
+      els.pncpLink.hidden = true;
+    }
+  }
+
+  function renderAudit(payload) {
+    els.auditPanel.hidden = false;
+    if (!payload.ok) {
+      els.auditBody.innerHTML = `<p class="audit-error">${escapeHtml(payload.error || "Falha na auditoria.")}</p>`;
+      return;
+    }
+    els.auditBody.innerHTML = `
+      <div class="audit-grid">
+        <article>
+          <h3>Requisitos Técnicos</h3>
+          <p>${escapeHtml(payload.requisitos_tecnicos || "—")}</p>
+        </article>
+        <article>
+          <h3>Prazos de Entrega</h3>
+          <p>${escapeHtml(payload.prazos_entrega || "—")}</p>
+        </article>
+        <article>
+          <h3>Riscos</h3>
+          <p>${escapeHtml(payload.riscos || "—")}</p>
+        </article>
+      </div>
+      <div class="margin-box">
+        <div>
+          <span class="label">Valor máximo do edital</span>
+          <strong>${escapeHtml(money(payload.max_bid_value))}</strong>
+        </div>
+        <div>
+          <span class="label">Estimativa de mercado</span>
+          <strong>${escapeHtml(money(payload.market_estimate))}</strong>
+        </div>
+        <div>
+          <span class="label">Margem estimada</span>
+          <strong class="margin-pct">${escapeHtml(pct(payload.estimated_margin_pct))}</strong>
+        </div>
+      </div>
+      <p class="margin-note">${escapeHtml(payload.margin_note || "")}</p>
+      ${
+        payload.model
+          ? `<p class="audit-meta"><code>${escapeHtml(payload.model)}</code> · <code>${escapeHtml(payload.completion_id || "")}</code></p>`
+          : ""
+      }
+    `;
+  }
+
+  async function runAudit() {
+    if (!notice) return;
+    els.auditPanel.hidden = false;
+    els.auditBody.innerHTML = '<p class="empty">Consultando Grok…</p>';
+    try {
+      const response = await fetch("/api/audit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          control_number: notice.control_number,
+          object_text: notice.object_text,
+          complementary_info: notice.complementary_info,
+          agency_name: notice.agency_name,
+          uf: notice.uf,
+          modality_name: notice.modality_name,
+          status_name: notice.status_name,
+          estimated_value: notice.estimated_value,
+          source_url: notice.source_url,
+          matched_terms: notice.matched_terms || [],
+        }),
+      });
+      const payload = await response.json();
+      if (!response.ok && payload.ok !== false) {
+        throw new Error(payload.error || `HTTP ${response.status}`);
+      }
+      if (payload.ok === false) {
+        renderAudit({ ok: false, error: payload.error || "Auditoria indisponível." });
+        return;
+      }
+      renderAudit({ ok: true, ...payload });
+    } catch (err) {
+      renderAudit({ ok: false, error: err.message || String(err) });
+    }
+  }
+
+  async function loadDetail() {
+    const control = controlFromPath();
+    if (!control) {
+      els.error.hidden = false;
+      els.error.textContent = "Número de controle ausente na URL.";
+      return;
+    }
+    try {
+      const response = await fetch(`/api/bids/${encodeURIComponent(control)}`);
+      const payload = await response.json();
+      if (!response.ok) {
+        throw new Error(payload.error || `HTTP ${response.status}`);
+      }
+      renderDetail(payload);
+    } catch (err) {
+      els.summary.textContent = "Edital não encontrado";
+      els.error.hidden = false;
+      els.error.textContent = err.message || String(err);
+    }
+  }
+
+  els.auditBtn.addEventListener("click", runAudit);
+  loadDetail();
+})();
