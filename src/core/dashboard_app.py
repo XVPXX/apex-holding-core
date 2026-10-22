@@ -5,11 +5,14 @@ from __future__ import annotations
 import json
 import logging
 import sys
+from decimal import Decimal, InvalidOperation
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import parse_qs, urlparse
 
+from config.settings import SettingsError
+from src.modules.bidding.analyzer import audit_edital_margin
 from src.modules.bidding.dashboard import (
     DashboardMode,
     default_date_window,
@@ -17,19 +20,23 @@ from src.modules.bidding.dashboard import (
     parse_dashboard_filters,
     resolve_dashboard_mode,
 )
-from src.modules.bidding.pncp_client import PncpClient, PncpError
+from src.modules.bidding.pncp_client import BiddingNotice, PncpClient, PncpError
+from src.modules.grok_client import GrokClient, GrokError
 
 LOGGER = logging.getLogger("src.core.dashboard_app")
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8080
 
+GrokFactory = Callable[[], GrokClient]
+
 
 class DashboardHandler(BaseHTTPRequestHandler):
-    """Rotas: `/` (UI), `/api/bids` (JSON), estáticos em `/static/`."""
+    """Rotas: `/` (UI), `/api/bids`, `/api/audit`, estáticos em `/static/`."""
 
     pncp_client: PncpClient | None = None
     dashboard_mode: DashboardMode | None = None
+    grok_factory: GrokFactory | None = None
     protocol_version = "HTTP/1.1"
 
     def do_GET(self) -> None:  # noqa: N802
@@ -62,6 +69,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
             LOGGER.exception("dashboard.request_failed path=%s", path)
             self._send_json({"error": f"falha interna: {exc}"}, status=500)
 
+    def do_POST(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        path = parsed.path or "/"
+        try:
+            if path == "/api/audit":
+                self._handle_audit()
+                return
+            self._send_json({"error": "não encontrado"}, status=404)
+        except PncpError as exc:
+            self._send_json({"ok": False, "error": str(exc)}, status=400)
+        except Exception as exc:  # pragma: no cover - guardrail
+            LOGGER.exception("dashboard.post_failed path=%s", path)
+            self._send_json({"ok": False, "error": f"falha interna: {exc}"}, status=500)
+
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A003
         LOGGER.info("%s - %s", self.address_string(), format % args)
 
@@ -85,6 +106,64 @@ class DashboardHandler(BaseHTTPRequestHandler):
             mode=mode,
         )
         self._send_json(result.model_dump())
+
+    def _handle_audit(self) -> None:
+        payload = self._read_json_body()
+        notice = notice_from_audit_payload(payload)
+        market = _optional_decimal(payload.get("market_estimate"))
+        try:
+            client = self._build_grok()
+        except SettingsError as exc:
+            self._send_json(
+                {
+                    "ok": False,
+                    "error": str(exc),
+                    "control_number": notice.control_number,
+                },
+                status=503,
+            )
+            return
+        try:
+            audit = audit_edital_margin(notice, client, market_estimate=market)
+        except GrokError as exc:
+            self._send_json(
+                {
+                    "ok": False,
+                    "error": str(exc),
+                    "control_number": notice.control_number,
+                },
+                status=502,
+            )
+            return
+        body = audit.model_dump(mode="json")
+        status = 200 if audit.ok else 502
+        self._send_json(body, status=status)
+
+    def _build_grok(self) -> GrokClient:
+        # Ler na classe: funções atribuídas na instância viram bound methods.
+        factory = type(self).grok_factory
+        if factory is not None:
+            return factory()
+        return GrokClient()
+
+    def _read_json_body(self) -> dict[str, Any]:
+        length_raw = self.headers.get("Content-Length") if self.headers else None
+        try:
+            length = int(length_raw or "0")
+        except (TypeError, ValueError) as exc:
+            raise PncpError("Content-Length inválido.") from exc
+        if length < 0 or length > 1_000_000:
+            raise PncpError("Corpo da requisição inválido.")
+        raw = self.rfile.read(length) if length else b"{}"
+        if not raw:
+            return {}
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise PncpError("JSON inválido no corpo da requisição.") from exc
+        if not isinstance(payload, dict):
+            raise PncpError("O corpo da auditoria deve ser um objeto JSON.")
+        return payload
 
     def _serve_static(self, relative: str) -> None:
         safe = Path(relative).name
@@ -111,7 +190,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _send_json(self, payload: dict[str, Any], *, status: int = 200) -> None:
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        body = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -120,18 +199,47 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
+def notice_from_audit_payload(payload: dict[str, Any]) -> BiddingNotice:
+    """Monta BiddingNotice a partir do JSON enviado pela UI."""
+    control = str(payload.get("control_number") or "").strip()
+    if not control:
+        raise PncpError("control_number é obrigatório para auditar o edital.")
+    value = _optional_decimal(payload.get("estimated_value"))
+    terms_raw = payload.get("matched_terms") or []
+    if isinstance(terms_raw, str):
+        terms = tuple(part.strip() for part in terms_raw.split(",") if part.strip())
+    elif isinstance(terms_raw, (list, tuple)):
+        terms = tuple(str(item).strip() for item in terms_raw if str(item).strip())
+    else:
+        terms = ()
+    return BiddingNotice(
+        control_number=control,
+        object_text=str(payload.get("object_text") or "").strip(),
+        complementary_info=str(payload.get("complementary_info") or "").strip(),
+        estimated_value=value,
+        status_name=str(payload.get("status_name") or "").strip(),
+        modality_name=str(payload.get("modality_name") or "").strip(),
+        agency_name=str(payload.get("agency_name") or "").strip(),
+        uf=str(payload.get("uf") or "").strip(),
+        source_url=str(payload.get("source_url") or "").strip(),
+        matched_terms=terms,
+    )
+
+
 def create_handler(
     pncp_client: PncpClient | None = None,
     *,
     mode: DashboardMode | None = None,
+    grok_factory: GrokFactory | None = None,
 ) -> type[DashboardHandler]:
-    """Factory para injetar o cliente PNCP e o modo de dados (útil em testes)."""
+    """Factory para injetar PNCP, modo e Grok (útil em testes)."""
 
     class BoundHandler(DashboardHandler):
         pass
 
     BoundHandler.pncp_client = pncp_client
     BoundHandler.dashboard_mode = mode
+    BoundHandler.grok_factory = grok_factory
     return BoundHandler
 
 
@@ -141,9 +249,10 @@ def run_server(
     *,
     pncp_client: PncpClient | None = None,
     mode: DashboardMode | None = None,
+    grok_factory: GrokFactory | None = None,
 ) -> ThreadingHTTPServer:
     resolved = mode or resolve_dashboard_mode()
-    handler = create_handler(pncp_client, mode=resolved)
+    handler = create_handler(pncp_client, mode=resolved, grok_factory=grok_factory)
     server = ThreadingHTTPServer((host, port), handler)
     LOGGER.info(
         "dashboard.listen http://%s:%s pncp_mode=%s",
@@ -184,6 +293,15 @@ def _first(query: dict[str, list[str]], key: str, default: str) -> str:
     if not values:
         return default
     return values[0]
+
+
+def _optional_decimal(value: object) -> Decimal | None:
+    if value is None or value == "":
+        return None
+    try:
+        return Decimal(str(value))
+    except (InvalidOperation, ValueError) as exc:
+        raise PncpError("valor numérico inválido.") from exc
 
 
 def _guess_type(name: str) -> str:

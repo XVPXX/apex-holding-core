@@ -19,22 +19,23 @@
         <p class="brand">Apex Holding</p>
         <h1>Licitações PNCP</h1>
         <p class="lede">
-          Oportunidades de TI consultadas na API pública do PNCP, com filtros
-          operacionais.
+          Busca nativa no portal PNCP por produto, categoria ou termo — com
+          auditoria de edital e margem via Grok.
         </p>
       </div>
       <p class="meta" id="summary">Carregando…</p>
     </header>
 
     <section class="filters" aria-label="Filtros">
-      <label>
-        Busca
+      <label class="search-field">
+        Busca PNCP
         <input
           id="search"
           type="search"
-          placeholder="Objeto, órgão, controle…"
+          placeholder="Ex.: notebook, nobreak, impressora…"
           autocomplete="off"
         />
+        <span class="hint">Enviado como <code>?q=</code> à API pública do PNCP</span>
       </label>
       <label>
         Data inicial
@@ -57,7 +58,7 @@
         Somente escopo TI
       </label>
       <div class="actions">
-        <button type="button" id="reload">Atualizar</button>
+        <button type="button" id="reload">Buscar</button>
       </div>
     </section>
 
@@ -73,17 +74,35 @@
             <th>Encerramento</th>
             <th>Status</th>
             <th>Termos</th>
+            <th>Ação</th>
           </tr>
         </thead>
         <tbody id="bids-body">
           <tr>
-            <td colspan="8" class="empty">Aguardando consulta…</td>
+            <td colspan="9" class="empty">Aguardando consulta…</td>
           </tr>
         </tbody>
       </table>
     </section>
 
     <p id="error" class="error" hidden></p>
+
+    <dialog id="audit-dialog" class="audit-dialog">
+      <form method="dialog" class="audit-panel">
+        <header>
+          <p class="audit-kicker">Auditoria Grok</p>
+          <h2 id="audit-title">Edital</h2>
+          <p id="audit-subtitle" class="audit-sub"></p>
+        </header>
+        <div id="audit-body" class="audit-body">
+          <p class="empty">Preparando análise…</p>
+        </div>
+        <menu>
+          <button type="submit" value="close" class="ghost">Fechar</button>
+        </menu>
+      </form>
+    </dialog>
+
     <script src="/static/dashboard.js"></script>
   </body>
 </html>

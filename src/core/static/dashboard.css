@@ -163,6 +163,23 @@ input[type="checkbox"] {
   align-items: end;
 }
 
+.search-field {
+  grid-column: span 2;
+}
+
+.search-field .hint {
+  margin-top: 0.25rem;
+  font-size: 0.72rem;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--muted);
+}
+
+.search-field code {
+  font-size: 0.78rem;
+  color: var(--accent);
+}
+
 button {
   cursor: pointer;
   background: linear-gradient(180deg, var(--accent), var(--accent-dim));
@@ -182,6 +199,22 @@ button:active {
   transform: translateY(0);
 }
 
+button.row-action {
+  width: auto;
+  white-space: nowrap;
+  font-size: 0.78rem;
+  padding: 0.45rem 0.65rem;
+  border-radius: 8px;
+}
+
+button.ghost {
+  width: auto;
+  background: transparent;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  font-weight: 600;
+}
+
 .table-wrap {
   overflow: auto;
   border: 1px solid var(--line);
@@ -194,7 +227,7 @@ button:active {
 table {
   width: 100%;
   border-collapse: collapse;
-  min-width: 920px;
+  min-width: 1080px;
 }
 
 th,
@@ -272,6 +305,132 @@ a {
   color: var(--accent);
 }
 
+.audit-dialog {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 0;
+  max-width: min(720px, calc(100vw - 2rem));
+  width: 100%;
+  background: linear-gradient(165deg, #10241c, #0a1612 70%);
+  color: var(--ink);
+  box-shadow: var(--shadow);
+}
+
+.audit-dialog::backdrop {
+  background: rgba(2, 8, 6, 0.72);
+  backdrop-filter: blur(4px);
+}
+
+.audit-panel {
+  margin: 0;
+  padding: 1.25rem 1.35rem 1.1rem;
+}
+
+.audit-kicker {
+  margin: 0;
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.audit-panel h2 {
+  margin: 0.35rem 0 0.2rem;
+  font-family: var(--font-display);
+  font-size: 1.35rem;
+}
+
+.audit-sub {
+  margin: 0 0 1rem;
+  color: var(--muted);
+  line-height: 1.4;
+  font-size: 0.92rem;
+}
+
+.audit-grid {
+  display: grid;
+  gap: 0.85rem;
+}
+
+.audit-grid article {
+  padding: 0.85rem 0.95rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.22);
+  animation: rise 0.45s ease-out both;
+}
+
+.audit-grid article:nth-child(2) {
+  animation-delay: 0.06s;
+}
+
+.audit-grid article:nth-child(3) {
+  animation-delay: 0.12s;
+}
+
+.audit-grid h3 {
+  margin: 0 0 0.4rem;
+  font-size: 0.78rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.audit-grid p {
+  margin: 0;
+  line-height: 1.45;
+}
+
+.margin-box {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin-top: 1rem;
+  padding: 0.9rem;
+  border-radius: 10px;
+  border: 1px solid rgba(61, 207, 154, 0.35);
+  background: rgba(61, 207, 154, 0.08);
+}
+
+.margin-box .label {
+  display: block;
+  font-size: 0.7rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 0.25rem;
+}
+
+.margin-pct {
+  color: var(--accent);
+}
+
+.margin-note {
+  margin: 0.75rem 0 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+  line-height: 1.4;
+}
+
+.audit-meta {
+  margin: 0.75rem 0 0;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.audit-error {
+  margin: 0;
+  color: var(--danger);
+  line-height: 1.45;
+}
+
+.audit-panel menu {
+  display: flex;
+  justify-content: flex-end;
+  margin: 1rem 0 0;
+  padding: 0;
+}
+
 @media (max-width: 720px) {
   body {
     padding: 1.25rem 0.85rem 2rem;
@@ -279,5 +438,13 @@ a {
 
   label.check {
     margin-top: 0.4rem;
+  }
+
+  .search-field {
+    grid-column: span 1;
+  }
+
+  .margin-box {
+    grid-template-columns: 1fr;
   }
 }

@@ -8,11 +8,17 @@ from decimal import Decimal
 
 import requests
 
-from src.modules.bidding.analyzer import analyze_opportunities
+from src.modules.bidding.analyzer import (
+    analyze_opportunities,
+    audit_edital_margin,
+    compute_margin_pct,
+    parse_audit_response,
+)
 from src.modules.bidding.filters import filter_it_opportunities, select_best_opportunities
 from src.modules.bidding.pncp_client import (
     BRASILIA,
     PROPOSTA_URL,
+    SEARCH_URL,
     BiddingNotice,
     PncpClient,
     PncpConnectionError,
@@ -21,6 +27,7 @@ from src.modules.bidding.pncp_client import (
     PncpResponseCache,
     compute_backoff_seconds,
     parse_retry_after,
+    parse_search_notice,
 )
 from src.modules.grok_client import GrokCompletion
 from src.modules.orchestrator import Orchestrator
@@ -239,6 +246,71 @@ class PncpClientTests(unittest.TestCase):
         self.assertTrue(scan.truncated)
         self.assertEqual(scan.pages_read, 2)
 
+    def test_native_search_sends_q_param(self) -> None:
+        session = _Session(
+            lambda params: _Response(
+                200,
+                {
+                    "items": [
+                        {
+                            "numero_controle_pncp": "NB-1",
+                            "description": "Aquisição de notebooks",
+                            "orgao_nome": "Pref. Teste",
+                            "uf": "SP",
+                            "valor_total_estimado": 12000,
+                            "modalidade_licitacao_nome": "Pregão",
+                            "situacao_nome": "Divulgada no PNCP",
+                            "item_url": "/compras/123/2026/1",
+                        }
+                    ],
+                    "total": 1,
+                },
+            )
+        )
+        page = PncpClient(session, use_cache=False).buscar(
+            "notebook",
+            pagina=1,
+            tamanho_pagina=10,
+            data_inicio="20261001",
+            data_fim="20261022",
+        )
+        self.assertEqual(session.calls[0]["url"], SEARCH_URL)
+        self.assertEqual(session.calls[0]["params"]["q"], "notebook")
+        self.assertEqual(session.calls[0]["params"]["status"], "recebendo_proposta")
+        self.assertEqual(session.calls[0]["params"]["tam_pagina"], 10)
+        self.assertEqual(session.calls[0]["params"]["data_inicio"], "20261001")
+        self.assertNotIn("tamanhoPagina", session.calls[0]["params"])
+        self.assertEqual(page.items[0].control_number, "NB-1")
+        self.assertEqual(page.items[0].matched_terms, ("notebook",))
+        self.assertEqual(
+            page.items[0].source_url,
+            "https://pncp.gov.br/compras/123/2026/1",
+        )
+
+    def test_native_search_requires_query(self) -> None:
+        session = _Session(lambda params: _Response(200, {"items": [], "total": 0}))
+        with self.assertRaises(PncpError):
+            PncpClient(session, use_cache=False).buscar("  ")
+        self.assertEqual(session.calls, [])
+
+    def test_parse_search_notice_maps_fields(self) -> None:
+        notice = parse_search_notice(
+            {
+                "numero_controle_pncp": "X-9",
+                "description": "Nobreaks",
+                "orgao_nome": "Órgão",
+                "uf": "RJ",
+                "valor_total_estimado": "99.5",
+                "data_inicio_vigencia": "2026-10-01T08:00",
+                "data_fim_vigencia": "2026-10-30T18:00",
+            },
+            query="nobreak",
+        )
+        self.assertEqual(notice.control_number, "X-9")
+        self.assertEqual(notice.estimated_value, Decimal("99.5"))
+        self.assertEqual(notice.matched_terms, ("nobreak",))
+        self.assertIsNotNone(notice.proposal_close_at)
+
 
 class RateLimitAndCacheTests(unittest.TestCase):
     def test_parse_retry_after_seconds_and_http_date(self) -> None:
@@ -362,12 +434,12 @@ class RateLimitAndCacheTests(unittest.TestCase):
                 "pagina": 1,
                 "tamanhoPagina": 10,
             }
-            cache.put(params, {"data": []})
-            path = cache._path_for(params)
+            cache.put(PROPOSTA_URL, params, {"data": []})
+            path = cache._path_for(PROPOSTA_URL, params)
             older = time.time() - 10
             os_utime = __import__("os").utime
             os_utime(path, (older, older))
-            self.assertIsNone(cache.get(params))
+            self.assertIsNone(cache.get(PROPOSTA_URL, params))
 
 
 class FilterTests(unittest.TestCase):
@@ -416,6 +488,45 @@ class FlowTests(unittest.TestCase):
         self.assertIn("margem", client.prompts[0].casefold())
         self.assertGreater(client.tokens[0], 256)
         self.assertIn("Viabilidade alta", analysis.text)
+
+    def test_audit_edital_margin_parses_json_and_computes_margin(self) -> None:
+        class AuditXai:
+            def complete(self, prompt, *, system=None, max_completion_tokens=256):
+                return GrokCompletion(
+                    id="aud-1",
+                    model="grok-4.7",
+                    text=(
+                        '{"requisitos_tecnicos":"SSD NVMe",'
+                        '"prazos_entrega":"30 dias",'
+                        '"riscos":"Penalidade por atraso",'
+                        '"market_estimate_brl":80000,'
+                        '"margin_note":"ok"}'
+                    ),
+                    raw={"id": "aud-1"},
+                )
+
+        audit = audit_edital_margin(
+            _notice("PNCP-A", "Notebooks corporativos", value="100000"),
+            AuditXai(),  # type: ignore[arg-type]
+        )
+        self.assertTrue(audit.ok)
+        self.assertEqual(audit.requisitos_tecnicos, "SSD NVMe")
+        self.assertEqual(audit.prazos_entrega, "30 dias")
+        self.assertEqual(audit.riscos, "Penalidade por atraso")
+        self.assertEqual(audit.market_estimate, Decimal("80000"))
+        self.assertEqual(audit.estimated_margin_pct, Decimal("20.00"))
+        self.assertEqual(audit.completion_id, "aud-1")
+
+    def test_compute_margin_and_parse_fallback(self) -> None:
+        self.assertEqual(
+            compute_margin_pct(Decimal("100"), Decimal("75")),
+            Decimal("25.00"),
+        )
+        self.assertIsNone(compute_margin_pct(None, Decimal("10")))
+        notice = _notice("Z", "item", value="50")
+        fallback = parse_audit_response("texto livre sem json", notice=notice)
+        self.assertEqual(fallback.riscos, "texto livre sem json")
+        self.assertIn("não estruturado", fallback.requisitos_tecnicos)
 
     def test_orchestrator_dispatches_consolidated_report(self) -> None:
         from src.modules.bidding.pncp_client import BiddingScan

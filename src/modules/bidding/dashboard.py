@@ -146,8 +146,13 @@ def apply_dashboard_filters(
     filters: DashboardFilters,
     *,
     today: date | None = None,
+    local_search: bool = True,
 ) -> list[BiddingNotice]:
-    """Aplica escopo TI (opcional), status e busca sobre a lista já lida do PNCP."""
+    """Aplica escopo TI (opcional), status e, se pedido, busca local.
+
+    Quando a listagem veio da busca nativa `?q=`, use `local_search=False`
+    para não re-filtrar o termo no cliente.
+    """
     start, end = window_bounds(filters.data_inicial, filters.data_final)
     if filters.it_only:
         pool = filter_it_opportunities(notices, start=start, end=end, today=today)
@@ -157,7 +162,7 @@ def apply_dashboard_filters(
     for notice in pool:
         if not matches_status(notice, filters.status, today=today):
             continue
-        if not matches_search(notice, filters.search):
+        if local_search and not matches_search(notice, filters.search):
             continue
         selected.append(notice)
     return selected
@@ -189,6 +194,9 @@ def load_dashboard(
 ) -> DashboardResult:
     """Consulta o PNCP (ou cache/sim) e devolve linhas filtradas para a UI.
 
+    Com `filters.search` preenchido, usa a busca nativa do portal (`?q=`).
+    Sem termo, mantém a varredura por período de propostas abertas.
+
     Em `auto`/`live`, falhas de conexão ou HTTP 429 após retries caem para
     cache do cliente (se houver) e, por fim, para dados simulados locais.
     """
@@ -197,6 +205,7 @@ def load_dashboard(
     resolved = resolve_dashboard_mode(
         mode if isinstance(mode, str) or mode is None else str(mode)
     )
+    native_query = bool((filters.search or "").strip())
     if resolved == "sim":
         return _result_from_notices(
             simulated_notices(today=today),
@@ -206,18 +215,14 @@ def load_dashboard(
             mode=resolved,
             pages_read=0,
             truncated=False,
+            # Em sim o filtro textual continua local.
+            local_search=True,
         )
 
     client = pncp_client or PncpClient(use_cache=True)
     if resolved == "cache":
-        # Preferir respostas já cacheadas: cliente com cache ativo; se a rede
-        # falhar, PncpClient devolve cache; se nada existir, usamos sim.
         try:
-            scan = client.consultar_periodo(
-                filters.data_inicial,
-                filters.data_final,
-                tamanho_pagina=filters.tamanho_pagina,
-            )
+            scan = _fetch_scan(client, filters)
         except (PncpRateLimitError, PncpConnectionError, PncpError) as exc:
             LOGGER.warning("dashboard.cache_mode_fallback_sim error=%s", exc)
             return _result_from_notices(
@@ -229,17 +234,21 @@ def load_dashboard(
                 pages_read=0,
                 truncated=False,
                 fallback_reason=str(exc),
+                local_search=True,
             )
         source: DataSource = "cache" if scan.source in ("cache", "mixed") else "live"
-        return _result_from_scan(scan, filters, today=today, source=source, mode=resolved)
+        return _result_from_scan(
+            scan,
+            filters,
+            today=today,
+            source=source,
+            mode=resolved,
+            local_search=not native_query,
+        )
 
     # live / auto
     try:
-        scan = client.consultar_periodo(
-            filters.data_inicial,
-            filters.data_final,
-            tamanho_pagina=filters.tamanho_pagina,
-        )
+        scan = _fetch_scan(client, filters)
     except (PncpRateLimitError, PncpConnectionError) as exc:
         if resolved == "live" and not _env_truthy("APEX_PNCP_FALLBACK"):
             raise
@@ -253,9 +262,34 @@ def load_dashboard(
             pages_read=0,
             truncated=False,
             fallback_reason=str(exc),
+            local_search=True,
         )
     source = _map_scan_source(scan.source)
-    return _result_from_scan(scan, filters, today=today, source=source, mode=resolved)
+    return _result_from_scan(
+        scan,
+        filters,
+        today=today,
+        source=source,
+        mode=resolved,
+        local_search=not native_query,
+    )
+
+
+def _fetch_scan(client: PncpClient, filters: DashboardFilters) -> BiddingScan:
+    """Busca nativa `q` quando há termo; senão varre propostas do período."""
+    query = (filters.search or "").strip()
+    if query:
+        return client.buscar_periodo(
+            query,
+            tamanho_pagina=filters.tamanho_pagina,
+            data_inicio=filters.data_inicial,
+            data_fim=filters.data_final,
+        )
+    return client.consultar_periodo(
+        filters.data_inicial,
+        filters.data_final,
+        tamanho_pagina=filters.tamanho_pagina,
+    )
 
 
 def _map_scan_source(raw: str) -> DataSource:
@@ -272,6 +306,7 @@ def _result_from_scan(
     source: DataSource,
     mode: DashboardMode,
     fallback_reason: str | None = None,
+    local_search: bool = True,
 ) -> DashboardResult:
     return _result_from_notices(
         scan.items,
@@ -282,6 +317,7 @@ def _result_from_scan(
         pages_read=scan.pages_read,
         truncated=scan.truncated,
         fallback_reason=fallback_reason,
+        local_search=local_search,
     )
 
 
@@ -295,8 +331,14 @@ def _result_from_notices(
     pages_read: int,
     truncated: bool,
     fallback_reason: str | None = None,
+    local_search: bool = True,
 ) -> DashboardResult:
-    matched = apply_dashboard_filters(notices, filters, today=today)
+    matched = apply_dashboard_filters(
+        notices,
+        filters,
+        today=today,
+        local_search=local_search,
+    )
     rows = [serialize_notice(item, today=today) for item in matched]
     return DashboardResult(
         items=rows,

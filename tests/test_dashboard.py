@@ -10,6 +10,7 @@ from decimal import Decimal
 from io import BytesIO
 from urllib.parse import urlencode
 
+from config.settings import SettingsError
 from src.core.dashboard_app import create_handler
 from src.modules.bidding.dashboard import (
     DashboardFilters,
@@ -30,6 +31,7 @@ from src.modules.bidding.pncp_client import (
     PncpError,
     PncpRateLimitError,
 )
+from src.modules.grok_client import GrokCompletion
 
 
 def _at(value: str) -> datetime:
@@ -63,9 +65,22 @@ class _Pncp:
     def __init__(self, scan: BiddingScan) -> None:
         self.scan = scan
         self.calls: list[tuple] = []
+        self.search_calls: list[tuple] = []
 
     def consultar_periodo(self, data_inicial: str, data_final: str, *, tamanho_pagina: int = 10):
         self.calls.append((data_inicial, data_final, tamanho_pagina))
+        return self.scan
+
+    def buscar_periodo(
+        self,
+        q: str,
+        *,
+        tamanho_pagina: int = 10,
+        data_inicio: str | None = None,
+        data_fim: str | None = None,
+        **_kwargs,
+    ):
+        self.search_calls.append((q, data_inicio, data_fim, tamanho_pagina))
         return self.scan
 
 
@@ -75,6 +90,10 @@ class _BrokenPncp:
         self.calls = 0
 
     def consultar_periodo(self, *args, **kwargs):
+        self.calls += 1
+        raise self.error
+
+    def buscar_periodo(self, *args, **kwargs):
         self.calls += 1
         raise self.error
 
@@ -140,6 +159,29 @@ class DashboardFilterTests(unittest.TestCase):
         self.assertEqual(result.matched, 1)
         self.assertEqual(result.items[0].control_number, "PNCP-1")
         self.assertEqual(pncp.calls, [("20261001", "20261022", 10)])
+        self.assertEqual(pncp.search_calls, [])
+
+    def test_load_dashboard_uses_native_search_when_query_present(self) -> None:
+        notice = _notice("NB-1", "Aquisição de notebooks para escolas")
+        pncp = _Pncp(BiddingScan(items=[notice], pages_read=1))
+        result = load_dashboard(
+            DashboardFilters(
+                data_inicial="20261001",
+                data_final="20261022",
+                search="notebook",
+                status="active",
+                it_only=True,
+            ),
+            pncp_client=pncp,  # type: ignore[arg-type]
+            today=datetime(2026, 10, 22).date(),
+            mode="live",
+        )
+        self.assertEqual(result.matched, 1)
+        self.assertEqual(pncp.calls, [])
+        self.assertEqual(
+            pncp.search_calls,
+            [("notebook", "20261001", "20261022", 10)],
+        )
 
     def test_default_date_window(self) -> None:
         start, end = default_date_window(today=datetime(2026, 10, 22).date())
@@ -223,20 +265,47 @@ class _FakeSocket:
         return BytesIO()
 
 
+class _AuditGrok:
+    def complete(self, prompt, *, system=None, max_completion_tokens=256):
+        return GrokCompletion(
+            id="cmp-audit",
+            model="grok-4.7",
+            text=(
+                '{"requisitos_tecnicos":"Intel i5",'
+                '"prazos_entrega":"45 dias",'
+                '"riscos":"Garantia curta",'
+                '"market_estimate_brl":70000,'
+                '"margin_note":"margem confortável"}'
+            ),
+            raw={"id": "cmp-audit"},
+        )
+
+
 class DashboardHttpTests(unittest.TestCase):
-    def _request(self, path: str, pncp: _Pncp | None = None) -> tuple[int, dict]:
-        handler_cls = create_handler(pncp)  # type: ignore[arg-type]
+    def _request(
+        self,
+        path: str,
+        pncp: _Pncp | None = None,
+        *,
+        method: str = "GET",
+        body: dict | None = None,
+        grok_factory=None,
+    ) -> tuple[int, dict]:
+        handler_cls = create_handler(pncp, grok_factory=grok_factory)  # type: ignore[arg-type]
         handler = handler_cls.__new__(handler_cls)
         handler.client_address = ("127.0.0.1", 0)
         handler.request = _FakeSocket()
         handler.server = None
-        handler.headers = {}  # type: ignore[assignment]
+        raw_body = b""
+        if body is not None:
+            raw_body = json.dumps(body).encode("utf-8")
+        handler.headers = {"Content-Length": str(len(raw_body))}  # type: ignore[assignment]
         handler.wfile = BytesIO()
-        handler.rfile = BytesIO()
-        handler.command = "GET"
+        handler.rfile = BytesIO(raw_body)
+        handler.command = method
         handler.path = path
         handler.request_version = "HTTP/1.1"
-        handler.requestline = f"GET {path} HTTP/1.1"
+        handler.requestline = f"{method} {path} HTTP/1.1"
         handler.close_connection = True
 
         status_holder: dict[str, int] = {}
@@ -254,7 +323,10 @@ class DashboardHttpTests(unittest.TestCase):
         handler.send_response = send_response  # type: ignore[method-assign]
         handler.send_header = send_header  # type: ignore[method-assign]
         handler.end_headers = end_headers  # type: ignore[method-assign]
-        handler.do_GET()
+        if method == "POST":
+            handler.do_POST()
+        else:
+            handler.do_GET()
         raw = handler.wfile.getvalue().decode("utf-8")
         return status_holder["code"], json.loads(raw)
 
@@ -273,7 +345,7 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertEqual(payload["mode"], "sim")
         self.assertGreaterEqual(payload["matched"], 1)
 
-    def test_bids_endpoint_uses_filters(self) -> None:
+    def test_bids_endpoint_uses_native_search(self) -> None:
         pncp = _Pncp(
             BiddingScan(
                 items=[
@@ -296,7 +368,11 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(payload["matched"], 1)
         self.assertEqual(payload["items"][0]["control_number"], "PNCP-9")
-        self.assertEqual(pncp.calls, [("20261001", "20261022", 10)])
+        self.assertEqual(pncp.calls, [])
+        self.assertEqual(
+            pncp.search_calls,
+            [("notebook", "20261001", "20261022", 10)],
+        )
 
     def test_bids_endpoint_rejects_bad_status(self) -> None:
         status, payload = self._request(
@@ -304,6 +380,39 @@ class DashboardHttpTests(unittest.TestCase):
         )
         self.assertEqual(status, 400)
         self.assertIn("status", payload["error"])
+
+    def test_audit_endpoint_returns_structured_margin(self) -> None:
+        status, payload = self._request(
+            "/api/audit",
+            method="POST",
+            body={
+                "control_number": "PNCP-9",
+                "object_text": "Fornecimento de notebook",
+                "estimated_value": "100000",
+                "agency_name": "Órgão",
+                "uf": "SP",
+            },
+            grok_factory=lambda: _AuditGrok(),
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["requisitos_tecnicos"], "Intel i5")
+        self.assertEqual(payload["estimated_margin_pct"], "30.00")
+        self.assertEqual(payload["completion_id"], "cmp-audit")
+
+    def test_audit_endpoint_degrades_without_api_key(self) -> None:
+        def boom():
+            raise SettingsError("XAI_API_KEY não está definida no ambiente.")
+
+        status, payload = self._request(
+            "/api/audit",
+            method="POST",
+            body={"control_number": "PNCP-9", "object_text": "notebook"},
+            grok_factory=boom,
+        )
+        self.assertEqual(status, 503)
+        self.assertFalse(payload["ok"])
+        self.assertIn("XAI_API_KEY", payload["error"])
 
 
 if __name__ == "__main__":

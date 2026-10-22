@@ -3,14 +3,16 @@ Central Infrastructure, Automations, MCP Servers & Integrations for Apex Holding
 
 ## Bidding dashboard
 
-Interactive PNCP licitações table (search, date, status):
+Interactive PNCP licitações table (native search, date, status, audit):
 
 ```bash
 python3 -m src.core.dashboard_app
 # open http://127.0.0.1:8080
 ```
 
-API: `GET /api/bids?data_inicial=YYYYMMDD&data_final=YYYYMMDD&search=&status=active|closed|all&it_only=1`
+- `GET /api/bids?data_inicial=YYYYMMDD&data_final=YYYYMMDD&search=notebook&status=active|closed|all&it_only=1`  
+  When `search` is set, the backend calls the PNCP portal search API with native `?q=<term>` (no local keyword scan of generic pages). Without `search`, it falls back to the open-proposals period scan.
+- `POST /api/audit` — body JSON with the opportunity fields; Grok returns 3 critical points (Requisitos Técnicos, Prazos de Entrega, Riscos) plus estimated margin (max bid vs market). Requires `XAI_API_KEY`. Degrades with HTTP 503 and a clear error if the key is missing.
 
 Optional query flag: `&mode=live|cache|sim|auto`
 

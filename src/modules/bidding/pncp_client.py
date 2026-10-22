@@ -17,6 +17,7 @@ import requests
 from pydantic import BaseModel, ConfigDict, Field
 
 PROPOSTA_URL = "https://pncp.gov.br/api/consulta/v1/contratacoes/proposta"
+SEARCH_URL = "https://pncp.gov.br/api/search/"
 MIN_PAGE_SIZE = 10
 MAX_PAGE_SIZE = 50
 BRASILIA = timezone(timedelta(hours=-3))
@@ -25,6 +26,8 @@ DEFAULT_MAX_RETRIES = 4
 DEFAULT_BACKOFF_BASE_SECONDS = 1.0
 DEFAULT_BACKOFF_CAP_SECONDS = 30.0
 DEFAULT_CACHE_TTL_SECONDS = 300
+DEFAULT_SEARCH_STATUS = "recebendo_proposta"
+DEFAULT_SEARCH_DOC_TYPE = "edital"
 
 LOGGER = logging.getLogger("src.modules.bidding.pncp_client")
 SleepFn = Callable[[float], None]
@@ -116,8 +119,8 @@ class PncpResponseCache:
         )
         self.cache_dir.mkdir(parents=True, exist_ok=True)
 
-    def get(self, params: dict[str, str | int]) -> dict | None:
-        path = self._path_for(params)
+    def get(self, url: str, params: dict[str, str | int]) -> dict | None:
+        path = self._path_for(url, params)
         if not path.is_file():
             return None
         try:
@@ -131,8 +134,8 @@ class PncpResponseCache:
             return None
         return payload
 
-    def put(self, params: dict[str, str | int], payload: dict) -> None:
-        path = self._path_for(params)
+    def put(self, url: str, params: dict[str, str | int], payload: dict) -> None:
+        path = self._path_for(url, params)
         try:
             path.write_text(
                 json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
@@ -148,9 +151,13 @@ class PncpResponseCache:
             except OSError:
                 continue
 
-    def _path_for(self, params: dict[str, str | int]) -> Path:
+    def _path_for(self, url: str, params: dict[str, str | int]) -> Path:
         digest = hashlib.sha256(
-            json.dumps(params, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            json.dumps(
+                {"url": url, "params": params},
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
         ).hexdigest()
         return self.cache_dir / f"{digest}.json"
 
@@ -262,15 +269,15 @@ class PncpClient:
         tamanho_pagina: int = MIN_PAGE_SIZE,
         codigo_modalidade: int | None = None,
     ) -> BiddingPage:
-        """Busca uma página. Datas seguem YYYYMMDD; página começa em 1."""
-        params = self._params(
+        """Busca uma página na API de propostas. Datas seguem YYYYMMDD; página começa em 1."""
+        params = self._proposta_params(
             data_inicial,
             data_final,
             pagina=pagina,
             tamanho_pagina=tamanho_pagina,
             codigo_modalidade=codigo_modalidade,
         )
-        payload, source = self._get(params)
+        payload, source = self._get(PROPOSTA_URL, params)
         if payload is None:
             return BiddingPage(
                 items=[],
@@ -298,18 +305,105 @@ class PncpClient:
             tamanho_pagina=tamanho_pagina,
             codigo_modalidade=codigo_modalidade,
         )
-        items = list(first.items)
-        pages_read = 1
-        sources = {first.source}
-        last_page = min(first.total_pages, self._max_pages) if first.total_pages else 1
-        for pagina in range(2, last_page + 1):
-            page = self.consultar_propostas(
+        return self._walk_pages(
+            first,
+            fetch_page=lambda pagina: self.consultar_propostas(
                 data_inicial,
                 data_final,
                 pagina=pagina,
                 tamanho_pagina=tamanho_pagina,
                 codigo_modalidade=codigo_modalidade,
+            ),
+        )
+
+    def buscar(
+        self,
+        q: str,
+        *,
+        pagina: int = 1,
+        tamanho_pagina: int = MIN_PAGE_SIZE,
+        status: str = DEFAULT_SEARCH_STATUS,
+        tipos_documento: str = DEFAULT_SEARCH_DOC_TYPE,
+        data_inicio: str | None = None,
+        data_fim: str | None = None,
+        uf: str | None = None,
+    ) -> BiddingPage:
+        """Busca nativa do portal via `?q=<termo>` (sem varredura local por palavra-chave)."""
+        params = self._search_params(
+            q,
+            pagina=pagina,
+            tamanho_pagina=tamanho_pagina,
+            status=status,
+            tipos_documento=tipos_documento,
+            data_inicio=data_inicio,
+            data_fim=data_fim,
+            uf=uf,
+        )
+        payload, source = self._get(SEARCH_URL, params)
+        if payload is None:
+            return BiddingPage(
+                items=[],
+                page=pagina,
+                page_size=tamanho_pagina,
+                empty=True,
+                source=source,
             )
+        page = parse_search_page(
+            payload,
+            page=pagina,
+            page_size=tamanho_pagina,
+            query=str(params.get("q") or ""),
+        )
+        return page.model_copy(update={"source": source})
+
+    def buscar_periodo(
+        self,
+        q: str,
+        *,
+        tamanho_pagina: int = MIN_PAGE_SIZE,
+        status: str = DEFAULT_SEARCH_STATUS,
+        tipos_documento: str = DEFAULT_SEARCH_DOC_TYPE,
+        data_inicio: str | None = None,
+        data_fim: str | None = None,
+        uf: str | None = None,
+    ) -> BiddingScan:
+        """Percorre páginas da busca nativa `q`, com o mesmo teto de páginas do cliente."""
+        first = self.buscar(
+            q,
+            pagina=1,
+            tamanho_pagina=tamanho_pagina,
+            status=status,
+            tipos_documento=tipos_documento,
+            data_inicio=data_inicio,
+            data_fim=data_fim,
+            uf=uf,
+        )
+        return self._walk_pages(
+            first,
+            fetch_page=lambda pagina: self.buscar(
+                q,
+                pagina=pagina,
+                tamanho_pagina=tamanho_pagina,
+                status=status,
+                tipos_documento=tipos_documento,
+                data_inicio=data_inicio,
+                data_fim=data_fim,
+                uf=uf,
+            ),
+        )
+
+    def _walk_pages(
+        self,
+        first: BiddingPage,
+        *,
+        fetch_page: Callable[[int], BiddingPage],
+    ) -> BiddingScan:
+        items = list(first.items)
+        pages_read = 1
+        sources = {first.source}
+        last_page = min(first.total_pages, self._max_pages) if first.total_pages else 1
+        for pagina in range(2, last_page + 1):
+            page = fetch_page(pagina)
             items.extend(page.items)
             pages_read += 1
             sources.add(page.source)
@@ -325,7 +419,7 @@ class PncpClient:
             source=source,
         )
 
-    def _params(
+    def _proposta_params(
         self,
         data_inicial: str,
         data_final: str,
@@ -338,12 +432,7 @@ class PncpClient:
         final = format_pncp_date(data_final)
         if inicial > final:
             raise PncpError("dataInicial não pode ser posterior a dataFinal.")
-        if pagina < 1:
-            raise PncpError("pagina deve ser um inteiro maior ou igual a 1.")
-        if not MIN_PAGE_SIZE <= tamanho_pagina <= MAX_PAGE_SIZE:
-            raise PncpError(
-                f"tamanhoPagina deve estar entre {MIN_PAGE_SIZE} e {MAX_PAGE_SIZE}."
-            )
+        self._validate_pagination(pagina, tamanho_pagina)
         params: dict[str, str | int] = {
             "dataInicial": inicial,
             "dataFinal": final,
@@ -354,14 +443,61 @@ class PncpClient:
             params["codigoModalidadeContratacao"] = codigo_modalidade
         return params
 
-    def _get(self, params: dict[str, str | int]) -> tuple[dict | None, str]:
+    def _search_params(
+        self,
+        q: str,
+        *,
+        pagina: int,
+        tamanho_pagina: int,
+        status: str,
+        tipos_documento: str,
+        data_inicio: str | None,
+        data_fim: str | None,
+        uf: str | None,
+    ) -> dict[str, str | int]:
+        query = (q or "").strip()
+        if not query:
+            raise PncpError("q (termo de busca) é obrigatório para a busca nativa do PNCP.")
+        self._validate_pagination(pagina, tamanho_pagina)
+        cleaned_status = (status or DEFAULT_SEARCH_STATUS).strip()
+        if not cleaned_status:
+            raise PncpError("status da busca PNCP é obrigatório.")
+        params: dict[str, str | int] = {
+            "q": query,
+            "status": cleaned_status,
+            "pagina": pagina,
+            "tam_pagina": tamanho_pagina,
+            "tipos_documento": (tipos_documento or DEFAULT_SEARCH_DOC_TYPE).strip()
+            or DEFAULT_SEARCH_DOC_TYPE,
+            "ordenacao": "-data",
+        }
+        if data_inicio:
+            params["data_inicio"] = format_pncp_date(data_inicio)
+        if data_fim:
+            params["data_fim"] = format_pncp_date(data_fim)
+        if data_inicio and data_fim and params["data_inicio"] > params["data_fim"]:
+            raise PncpError("data_inicio não pode ser posterior a data_fim.")
+        if uf and uf.strip():
+            params["uf"] = uf.strip().upper()
+        return params
+
+    @staticmethod
+    def _validate_pagination(pagina: int, tamanho_pagina: int) -> None:
+        if pagina < 1:
+            raise PncpError("pagina deve ser um inteiro maior ou igual a 1.")
+        if not MIN_PAGE_SIZE <= tamanho_pagina <= MAX_PAGE_SIZE:
+            raise PncpError(
+                f"tamanhoPagina deve estar entre {MIN_PAGE_SIZE} e {MAX_PAGE_SIZE}."
+            )
+
+    def _get(self, url: str, params: dict[str, str | int]) -> tuple[dict | None, str]:
         """GET com cache read-through, retries e backoff em HTTP 429."""
         last_retry_after: float | None = None
         attempts = self._max_retries + 1
         for attempt in range(attempts):
             try:
                 response = self._session.get(
-                    PROPOSTA_URL,
+                    url,
                     params=params,
                     timeout=self._timeout,
                     headers={"Accept": "application/json"},
@@ -369,9 +505,9 @@ class PncpClient:
             except requests.Timeout as exc:
                 raise PncpConnectionError("Tempo esgotado ao consultar o PNCP.") from exc
             except requests.ConnectionError as exc:
-                cached = self._cached_payload(params)
+                cached = self._cached_payload(url, params)
                 if cached is not None:
-                    LOGGER.warning("pncp.connection_fallback_cache params=%s", params)
+                    LOGGER.warning("pncp.connection_fallback_cache url=%s params=%s", url, params)
                     return cached, "cache"
                 raise PncpConnectionError(
                     "Falha de conexão com o servidor público do PNCP."
@@ -419,27 +555,27 @@ class PncpClient:
                 ) from exc
             if not isinstance(body, dict):
                 raise PncpError("PNCP devolveu um JSON inesperado.")
-            self._store_cache(params, body)
+            self._store_cache(url, params, body)
             return body, "live"
 
-        cached = self._cached_payload(params)
+        cached = self._cached_payload(url, params)
         if cached is not None:
-            LOGGER.warning("pncp.rate_limit_fallback_cache params=%s", params)
+            LOGGER.warning("pncp.rate_limit_fallback_cache url=%s params=%s", url, params)
             return cached, "cache"
         raise PncpRateLimitError(
             "PNCP limitou a taxa de consultas (HTTP 429).",
             retry_after=last_retry_after,
         )
 
-    def _cached_payload(self, params: dict[str, str | int]) -> dict | None:
+    def _cached_payload(self, url: str, params: dict[str, str | int]) -> dict | None:
         if not self._use_cache or self._cache is None:
             return None
-        return self._cache.get(params)
+        return self._cache.get(url, params)
 
-    def _store_cache(self, params: dict[str, str | int], payload: dict) -> None:
+    def _store_cache(self, url: str, params: dict[str, str | int], payload: dict) -> None:
         if not self._use_cache or self._cache is None:
             return
-        self._cache.put(params, payload)
+        self._cache.put(url, params, payload)
 
 
 def parse_bidding_page(payload: dict, *, page: int, page_size: int) -> BiddingPage:
@@ -475,6 +611,95 @@ def parse_notice(item: dict) -> BiddingNotice:
         agency_name=str(agency.get("razaoSocial") or "").strip(),
         uf=str(unit.get("ufSigla") or "").strip(),
         source_url=str(item.get("linkSistemaOrigem") or "").strip(),
+    )
+
+
+def parse_search_page(
+    payload: dict,
+    *,
+    page: int,
+    page_size: int,
+    query: str = "",
+) -> BiddingPage:
+    """Normaliza o JSON de `api/search` (items/total) para BiddingPage."""
+    raw_items = payload.get("items")
+    if raw_items is None:
+        raw_items = payload.get("data")
+    if raw_items is None:
+        raw_items = []
+    if not isinstance(raw_items, list):
+        raise PncpError("PNCP search devolveu a lista de contratações em formato inválido.")
+    items = [
+        parse_search_notice(item, query=query)
+        for item in raw_items
+        if isinstance(item, dict)
+    ]
+    total_records = _as_int(payload.get("total"), default=_as_int(payload.get("totalRegistros")))
+    total_pages = _as_int(payload.get("totalPaginas"))
+    if total_pages <= 0 and page_size > 0 and total_records > 0:
+        total_pages = max(1, (total_records + page_size - 1) // page_size)
+    elif total_pages <= 0:
+        total_pages = 1 if items else 0
+    remaining = max(0, total_pages - page) if total_pages else 0
+    return BiddingPage(
+        items=items,
+        page=page,
+        page_size=page_size,
+        total_records=total_records,
+        total_pages=total_pages,
+        remaining_pages=remaining,
+        empty=not items,
+    )
+
+
+def parse_search_notice(item: dict, *, query: str = "") -> BiddingNotice:
+    """Converte um hit da API de busca do portal em BiddingNotice."""
+    object_text = str(
+        item.get("description")
+        or item.get("objetoCompra")
+        or item.get("title")
+        or ""
+    ).strip()
+    complementary = str(item.get("informacao_complementar") or item.get("informacaoComplementar") or "").strip()
+    open_raw = (
+        item.get("data_inicio_recebimento_propostas")
+        or item.get("data_inicio_vigencia")
+        or item.get("dataAberturaProposta")
+    )
+    close_raw = (
+        item.get("data_fim_recebimento_propostas")
+        or item.get("data_fim_vigencia")
+        or item.get("dataEncerramentoProposta")
+    )
+    source_url = str(item.get("link_sistema_origem") or item.get("linkSistemaOrigem") or "").strip()
+    if not source_url:
+        item_url = str(item.get("item_url") or "").strip()
+        if item_url.startswith("http"):
+            source_url = item_url
+        elif item_url.startswith("/"):
+            source_url = f"https://pncp.gov.br{item_url}"
+    matched = (query.strip(),) if query.strip() else ()
+    return BiddingNotice(
+        control_number=str(
+            item.get("numero_controle_pncp") or item.get("numeroControlePNCP") or ""
+        ).strip(),
+        object_text=object_text,
+        complementary_info=complementary,
+        estimated_value=_as_decimal(
+            item.get("valor_total_estimado")
+            if item.get("valor_total_estimado") is not None
+            else item.get("valorTotalEstimado")
+        ),
+        proposal_open_at=_as_datetime(open_raw if open_raw else None),
+        proposal_close_at=_as_datetime(close_raw if close_raw else None),
+        status_name=str(item.get("situacao_nome") or item.get("situacaoCompraNome") or "").strip(),
+        modality_name=str(
+            item.get("modalidade_licitacao_nome") or item.get("modalidadeNome") or ""
+        ).strip(),
+        agency_name=str(item.get("orgao_nome") or "").strip(),
+        uf=str(item.get("uf") or "").strip(),
+        source_url=source_url,
+        matched_terms=matched,
     )
 
 
