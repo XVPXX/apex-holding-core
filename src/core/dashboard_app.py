@@ -109,6 +109,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             uf=_first(query, "uf", ""),
             it_only=_first(query, "it_only", "1"),
             tamanho_pagina=_first(query, "tamanho_pagina", "10"),
+            min_value=_first(query, "min_value", ""),
+            max_value=_first(query, "max_value", ""),
+            sort=_first(query, "sort", "close_asc"),
         )
         mode_param = _first(query, "mode", "")
         mode = self.dashboard_mode

@@ -170,7 +170,7 @@ h1 {
 
 .filters {
   display: grid;
-  grid-template-columns: 1.6fr repeat(4, minmax(110px, 1fr)) auto auto;
+  grid-template-columns: 1.5fr repeat(3, minmax(100px, 1fr)) minmax(120px, 1fr) minmax(120px, 1fr);
   gap: 0.75rem 0.85rem;
   align-items: end;
   padding: 0.95rem 1.05rem;
@@ -179,8 +179,16 @@ h1 {
   border-radius: var(--radius);
   box-shadow: var(--shadow);
   backdrop-filter: blur(12px);
-  margin-bottom: 1rem;
+  margin-bottom: 0.75rem;
   animation: rise 0.85s ease-out 0.1s both;
+}
+
+.filters .sort-field {
+  grid-column: span 2;
+}
+
+.filters .actions {
+  grid-column: span 1;
 }
 
 label {
@@ -370,6 +378,111 @@ a.control-link:hover {
   text-align: center;
   color: var(--muted);
   padding: 2rem 1rem;
+}
+
+.empty-invite {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 2.4rem 1.25rem;
+}
+
+.empty-invite strong {
+  display: block;
+  font-family: var(--font-display);
+  font-size: 1.2rem;
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.empty-invite span {
+  max-width: 32rem;
+  line-height: 1.5;
+}
+
+.empty-cta {
+  margin-top: 0.35rem;
+  cursor: pointer;
+}
+
+.quick-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem 0.75rem;
+  align-items: center;
+  margin-bottom: 1rem;
+  animation: rise 0.9s ease-out 0.12s both;
+}
+
+.chips-label {
+  margin: 0;
+  font-size: 0.68rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.chip {
+  width: auto;
+  min-width: 0;
+  padding: 0.42rem 0.78rem;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: rgba(0, 0, 0, 0.28);
+  color: var(--ink);
+  font-size: 0.82rem;
+  font-weight: 560;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.chip:hover {
+  border-color: rgba(196, 168, 110, 0.45);
+  color: var(--accent-bright);
+  filter: none;
+  transform: none;
+}
+
+.chip.is-active {
+  border-color: rgba(196, 168, 110, 0.55);
+  background: rgba(196, 168, 110, 0.12);
+  color: var(--accent-bright);
+}
+
+.fav-col {
+  width: 2.4rem;
+  text-align: center;
+}
+
+.fav-btn {
+  width: 2rem;
+  min-width: 0;
+  padding: 0.25rem 0;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 1.05rem;
+  line-height: 1;
+  cursor: pointer;
+  transition: color 0.15s ease, transform 0.15s ease;
+}
+
+.fav-btn:hover {
+  color: var(--accent-bright);
+  filter: none;
+  transform: scale(1.08);
+}
+
+.fav-btn.is-on {
+  color: var(--accent-bright);
 }
 
 .error {

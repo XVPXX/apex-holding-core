@@ -9,6 +9,7 @@ import unittest
 from datetime import datetime
 from decimal import Decimal
 from io import BytesIO
+from pathlib import Path
 from urllib.parse import quote, urlencode
 
 from config.settings import SettingsError
@@ -22,11 +23,13 @@ from src.modules.bidding.dashboard import (
     load_notice_detail,
     matches_search,
     matches_uf,
+    matches_value_range,
     notice_status,
     parse_dashboard_filters,
     remember_notices,
     resolve_dashboard_mode,
     serialize_notice,
+    sort_notices,
 )
 from src.modules.bidding.pncp_client import (
     BRASILIA,
@@ -246,6 +249,91 @@ class DashboardFilterTests(unittest.TestCase):
             uf="mg",
         )
         self.assertEqual(filters.uf, "MG")
+
+    def test_parse_filters_value_and_sort(self) -> None:
+        filters = parse_dashboard_filters(
+            data_inicial="20261001",
+            data_final="20261022",
+            min_value="1.000,50",
+            max_value="50000",
+            sort="value_desc",
+        )
+        self.assertEqual(filters.min_value, Decimal("1000.50"))
+        self.assertEqual(filters.max_value, Decimal("50000"))
+        self.assertEqual(filters.sort, "value_desc")
+
+    def test_parse_filters_rejects_bad_sort_and_range(self) -> None:
+        with self.assertRaises(PncpError):
+            parse_dashboard_filters(
+                data_inicial="20261001",
+                data_final="20261022",
+                sort="random",
+            )
+        with self.assertRaises(PncpError):
+            parse_dashboard_filters(
+                data_inicial="20261001",
+                data_final="20261022",
+                min_value="100",
+                max_value="50",
+            )
+
+    def test_matches_value_range_and_sort(self) -> None:
+        low = _notice("L", "Notebook", value="1000.00", close_at="2026-10-28T18:00:00")
+        mid = _notice("M", "Notebook", value="5000.00", close_at="2026-10-25T18:00:00")
+        high = _notice("H", "Notebook", value="9000.00", close_at="2026-10-30T18:00:00")
+        bare = _notice("B", "Notebook", value=None)
+        self.assertTrue(matches_value_range(mid, min_value=Decimal("2000"), max_value=Decimal("8000")))
+        self.assertFalse(matches_value_range(low, min_value=Decimal("2000")))
+        self.assertFalse(matches_value_range(bare, min_value=Decimal("1")))
+        by_close = sort_notices([high, low, mid], "close_asc")
+        self.assertEqual([n.control_number for n in by_close], ["M", "L", "H"])
+        by_value = sort_notices([low, mid, high, bare], "value_desc")
+        self.assertEqual([n.control_number for n in by_value], ["H", "M", "L", "B"])
+
+    def test_apply_filters_value_range(self) -> None:
+        notices = [
+            _notice("cheap", "Aquisição de notebooks", value="500.00"),
+            _notice("mid", "Aquisição de notebooks", value="5000.00"),
+            _notice("rich", "Aquisição de notebooks", value="50000.00"),
+        ]
+        filters = DashboardFilters(
+            data_inicial="20261001",
+            data_final="20261022",
+            status="active",
+            it_only=True,
+            min_value=Decimal("1000"),
+            max_value=Decimal("10000"),
+        )
+        selected = apply_dashboard_filters(
+            notices,
+            filters,
+            today=datetime(2026, 10, 22).date(),
+        )
+        self.assertEqual([item.control_number for item in selected], ["mid"])
+
+    def test_load_dashboard_sorts_by_value(self) -> None:
+        notices = [
+            _notice("A", "Aquisição de notebooks", value="1000.00"),
+            _notice("B", "Aquisição de notebooks", value="9000.00"),
+            _notice("C", "Aquisição de notebooks", value="4000.00"),
+        ]
+        pncp = _Pncp(BiddingScan(items=notices, pages_read=1))
+        result = load_dashboard(
+            DashboardFilters(
+                data_inicial="20261001",
+                data_final="20261022",
+                status="active",
+                it_only=True,
+                sort="value_desc",
+            ),
+            pncp_client=pncp,  # type: ignore[arg-type]
+            today=datetime(2026, 10, 22).date(),
+            mode="live",
+        )
+        self.assertEqual(
+            [row.control_number for row in result.items],
+            ["B", "C", "A"],
+        )
 
     def test_serialize_uses_executive_summary_not_raw_object(self) -> None:
         notice = _notice(
@@ -530,8 +618,26 @@ class DashboardHttpTests(unittest.TestCase):
         html = body.decode("utf-8")
         self.assertIn("Apex Holding", html)
         self.assertIn("metric-matched", html)
+        self.assertIn("search-chips", html)
+        self.assertIn("Dashboard vazio", html)
+        self.assertIn("min_value", html)
+        self.assertIn("favorites_only", html)
         ctype = dict(headers).get("Content-Type", "")
         self.assertIn("text/html", ctype)
+
+    def test_list_js_has_clean_initial_load(self) -> None:
+        status, body, _ = self._request("/static/dashboard.js", raw=True)
+        self.assertEqual(status, 200)
+        assert isinstance(body, bytes)
+        js = body.decode("utf-8")
+        self.assertIn("showIdleState()", js)
+        self.assertIn("apex.dashboard.favorites", js)
+        self.assertNotIn("\n  loadBids();\n})();", js)
+        # Sem fetch automático no boot — só após Buscar / chip / Enter.
+        static_js = (Path(__file__).resolve().parents[1] / "src/core/static/dashboard.js").read_text(
+            encoding="utf-8"
+        )
+        self.assertTrue(static_js.rstrip().endswith("showIdleState();\n})();"))
 
     def test_detail_page_route(self) -> None:
         status, body, headers = self._request("/bidding/SIM-PNCP-001", raw=True)
@@ -565,6 +671,32 @@ class DashboardHttpTests(unittest.TestCase):
         assert isinstance(payload, dict)
         self.assertTrue(payload["items"])
         self.assertTrue(all(row["uf"] == "SP" for row in payload["items"]))
+
+    def test_bids_endpoint_value_filter_and_sort(self) -> None:
+        notices = [
+            _notice("V1", "Aquisição de notebooks", value="1000.00", close_at="2026-10-28T12:00:00"),
+            _notice("V2", "Aquisição de notebooks", value="8000.00", close_at="2026-10-26T12:00:00"),
+            _notice("V3", "Aquisição de notebooks", value="3000.00", close_at="2026-10-29T12:00:00"),
+        ]
+        pncp = _Pncp(BiddingScan(items=notices, pages_read=1))
+        query = urlencode(
+            {
+                "data_inicial": "20261001",
+                "data_final": "20261022",
+                "status": "active",
+                "it_only": "1",
+                "min_value": "2000",
+                "max_value": "9000",
+                "sort": "value_desc",
+            }
+        )
+        status, payload, _ = self._request(f"/api/bids?{query}", pncp=pncp)
+        self.assertEqual(status, 200)
+        assert isinstance(payload, dict)
+        controls = [row["control_number"] for row in payload["items"]]
+        self.assertEqual(controls, ["V2", "V3"])
+        self.assertEqual(payload["filters"]["sort"], "value_desc")
+        self.assertEqual(payload["filters"]["min_value"], "2000")
 
     def test_bids_endpoint_uses_native_search(self) -> None:
         pncp = _Pncp(

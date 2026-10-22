@@ -6,7 +6,7 @@ import logging
 import os
 import threading
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Literal
 from urllib.parse import unquote
 
@@ -34,6 +34,7 @@ from src.modules.grok_client import GrokClient
 LOGGER = logging.getLogger("src.modules.bidding.dashboard")
 
 StatusFilter = Literal["all", "active", "closed"]
+SortMode = Literal["close_asc", "value_desc"]
 DataSource = Literal["live", "cache", "sim"]
 DashboardMode = Literal["live", "cache", "sim", "auto"]
 
@@ -53,6 +54,9 @@ class DashboardFilters(BaseModel):
     uf: str = ""
     it_only: bool = True
     tamanho_pagina: int = 10
+    min_value: Decimal | None = None
+    max_value: Decimal | None = None
+    sort: SortMode = "close_asc"
 
 
 class DashboardRow(BaseModel):
@@ -173,6 +177,53 @@ def matches_uf(notice: BiddingNotice, uf: str) -> bool:
     return (notice.uf or "").strip().casefold() == wanted
 
 
+def matches_value_range(
+    notice: BiddingNotice,
+    *,
+    min_value: Decimal | None = None,
+    max_value: Decimal | None = None,
+) -> bool:
+    """Filtro por faixa de valor estimado (R$). Sem valor no edital = fora da faixa."""
+    if min_value is None and max_value is None:
+        return True
+    value = notice.estimated_value
+    if value is None:
+        return False
+    if min_value is not None and value < min_value:
+        return False
+    if max_value is not None and value > max_value:
+        return False
+    return True
+
+
+def sort_notices(
+    notices: list[BiddingNotice],
+    sort: SortMode,
+) -> list[BiddingNotice]:
+    """Ordena por encerramento (urgentes primeiro) ou valor estimado (maior primeiro)."""
+    items = list(notices)
+    if sort == "value_desc":
+
+        def value_key(notice: BiddingNotice) -> tuple:
+            value = notice.estimated_value
+            if value is None:
+                return (1, Decimal("0"))
+            return (0, -value)
+
+        items.sort(key=value_key)
+        return items
+
+    # close_asc — mais urgentes (menor data de encerramento) primeiro
+    def close_key(notice: BiddingNotice) -> tuple:
+        close_at = notice.proposal_close_at
+        if close_at is None:
+            return (1, datetime.max.replace(tzinfo=BRASILIA))
+        return (0, close_at)
+
+    items.sort(key=close_key)
+    return items
+
+
 def detail_path_for(control_number: str) -> str:
     from urllib.parse import quote
 
@@ -287,6 +338,12 @@ def apply_dashboard_filters(
         if not matches_uf(notice, filters.uf):
             continue
         if local_search and not matches_search(notice, filters.search):
+            continue
+        if not matches_value_range(
+            notice,
+            min_value=filters.min_value,
+            max_value=filters.max_value,
+        ):
             continue
         selected.append(notice)
     return selected
@@ -633,6 +690,7 @@ def _result_from_notices(
         today=today,
         local_search=local_search,
     )
+    matched = sort_notices(matched, filters.sort)
     rows = [
         serialize_notice(item, today=today, grok_client=grok_client)
         for item in matched
@@ -665,11 +723,19 @@ def parse_dashboard_filters(
     uf: str = "",
     it_only: bool | str = True,
     tamanho_pagina: int | str = 10,
+    min_value: str | Decimal | None = None,
+    max_value: str | Decimal | None = None,
+    sort: str = "close_asc",
 ) -> DashboardFilters:
     """Normaliza query params HTTP em DashboardFilters."""
     cleaned_status = (status or "all").strip().casefold()
     if cleaned_status not in ("all", "active", "closed"):
         raise PncpError("status deve ser all, active ou closed.")
+    cleaned_sort = (sort or "close_asc").strip().casefold()
+    if cleaned_sort not in ("close_asc", "value_desc"):
+        raise PncpError(
+            "sort deve ser close_asc (encerramento) ou value_desc (valor)."
+        )
     if isinstance(it_only, str):
         it_flag = it_only.strip().casefold() not in ("0", "false", "no", "off")
     else:
@@ -681,6 +747,14 @@ def parse_dashboard_filters(
     cleaned_uf = (uf or "").strip().upper()
     if cleaned_uf in ("ALL", "*"):
         cleaned_uf = ""
+    parsed_min = _optional_money(min_value, field="min_value")
+    parsed_max = _optional_money(max_value, field="max_value")
+    if (
+        parsed_min is not None
+        and parsed_max is not None
+        and parsed_min > parsed_max
+    ):
+        raise PncpError("min_value não pode ser maior que max_value.")
     return DashboardFilters(
         data_inicial=(data_inicial or "").strip(),
         data_final=(data_final or "").strip(),
@@ -689,7 +763,34 @@ def parse_dashboard_filters(
         uf=cleaned_uf,
         it_only=it_flag,
         tamanho_pagina=page_size,
+        min_value=parsed_min,
+        max_value=parsed_max,
+        sort=cleaned_sort,  # type: ignore[arg-type]
     )
+
+
+def _optional_money(value: str | Decimal | None, *, field: str) -> Decimal | None:
+    if value is None:
+        return None
+    if isinstance(value, Decimal):
+        return value
+    cleaned = str(value).strip().replace("R$", "").replace(" ", "")
+    if not cleaned:
+        return None
+    # Aceita "1.234,56" (pt-BR), "1234,56" ou "1234.56"
+    if "," in cleaned and "." in cleaned:
+        normalized = cleaned.replace(".", "").replace(",", ".")
+    elif "," in cleaned:
+        normalized = cleaned.replace(",", ".")
+    else:
+        normalized = cleaned
+    try:
+        amount = Decimal(normalized)
+    except (InvalidOperation, ValueError) as exc:
+        raise PncpError(f"{field} deve ser um valor monetário válido.") from exc
+    if amount < 0:
+        raise PncpError(f"{field} não pode ser negativo.")
+    return amount
 
 
 def default_date_window(*, today: date | None = None) -> tuple[str, str]:

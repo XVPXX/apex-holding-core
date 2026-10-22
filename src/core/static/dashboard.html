@@ -21,29 +21,29 @@
         <p class="brand">Apex Holding</p>
         <h1>Operações · Licitações PNCP</h1>
         <p class="lede">
-          Visão executiva de oportunidades de TI — busca nativa no portal,
-          filtros por estado e status.
+          Visão executiva de oportunidades de TI — busca sob demanda no portal,
+          filtros financeiros e favoritos locais.
         </p>
       </div>
-      <p class="source-pill" id="summary">Carregando…</p>
+      <p class="source-pill" id="summary">Pronto para buscar</p>
     </header>
 
     <section class="metrics" id="metrics" aria-label="Indicadores">
       <div class="metric">
         <span class="metric-label">Exibidas</span>
-        <strong id="metric-matched">—</strong>
+        <strong id="metric-matched">0</strong>
       </div>
       <div class="metric">
         <span class="metric-label">Ativas</span>
-        <strong id="metric-active">—</strong>
+        <strong id="metric-active">0</strong>
       </div>
       <div class="metric">
         <span class="metric-label">Estados</span>
-        <strong id="metric-ufs">—</strong>
+        <strong id="metric-ufs">0</strong>
       </div>
       <div class="metric">
         <span class="metric-label">Valor estimado</span>
-        <strong id="metric-value">—</strong>
+        <strong id="metric-value">R$&nbsp;0,00</strong>
       </div>
     </section>
 
@@ -56,7 +56,7 @@
           placeholder="notebook, nobreak, impressora…"
           autocomplete="off"
         />
-        <span class="hint">PNCP nativo <code>?q=</code></span>
+        <span class="hint">PNCP nativo <code>?q=</code> — sem carga automática</span>
       </label>
       <label>
         UF
@@ -73,6 +73,23 @@
         </select>
       </label>
       <label>
+        Valor mín. (R$)
+        <input id="min_value" type="number" min="0" step="0.01" placeholder="0" inputmode="decimal" />
+      </label>
+      <label>
+        Valor máx. (R$)
+        <input id="max_value" type="number" min="0" step="0.01" placeholder="—" inputmode="decimal" />
+      </label>
+      <label class="sort-field">
+        Ordenar
+        <select id="sort">
+          <option value="close_asc" selected>
+            Data de Encerramento (Mais Urgentes First)
+          </option>
+          <option value="value_desc">Valor Estimado (Maior Primeiro)</option>
+        </select>
+      </label>
+      <label>
         Data inicial
         <input id="data_inicial" type="date" />
       </label>
@@ -84,8 +101,31 @@
         <input id="it_only" type="checkbox" checked />
         Somente TI
       </label>
+      <label class="check">
+        <input id="favorites_only" type="checkbox" />
+        Somente favoritos
+      </label>
       <div class="actions">
-        <button type="button" id="reload">Atualizar</button>
+        <button type="button" id="reload">Buscar</button>
+      </div>
+    </section>
+
+    <section class="quick-chips" aria-label="Atalhos estratégicos de TI">
+      <p class="chips-label">Atalhos</p>
+      <div class="chips" id="search-chips">
+        <button type="button" class="chip" data-q="notebooks">Notebooks</button>
+        <button type="button" class="chip" data-q="servidores redes">
+          Servidores &amp; Redes
+        </button>
+        <button type="button" class="chip" data-q="nobreaks energia">
+          Nobreaks &amp; Energia
+        </button>
+        <button type="button" class="chip" data-q="impressoras toner">
+          Impressoras/Toner
+        </button>
+        <button type="button" class="chip" data-q="licenciamento software">
+          Licenciamento Software
+        </button>
       </div>
     </section>
 
@@ -93,6 +133,7 @@
       <table id="bids-table">
         <thead>
           <tr>
+            <th class="fav-col" title="Favoritos">★</th>
             <th>Controle</th>
             <th>Resumo</th>
             <th>Órgão</th>
@@ -105,7 +146,16 @@
         </thead>
         <tbody id="bids-body">
           <tr>
-            <td colspan="8" class="empty">Aguardando consulta…</td>
+            <td colspan="9" class="empty empty-invite">
+              <strong>Dashboard vazio</strong>
+              <span>
+                Nenhuma consulta foi disparada. Use a busca, um atalho estratégico
+                ou o botão Buscar para carregar oportunidades no PNCP.
+              </span>
+              <button type="button" class="ghost empty-cta" id="empty-cta">
+                Começar pela busca
+              </button>
+            </td>
           </tr>
         </tbody>
       </table>
