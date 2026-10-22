@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Apex Holding · Licitações</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,700&family=Manrope:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/static/dashboard.css" />
+  </head>
+  <body>
+    <div class="atmosphere" aria-hidden="true"></div>
+    <header class="top">
+      <div class="brand-block">
+        <p class="brand">Apex Holding</p>
+        <h1>Licitações PNCP</h1>
+        <p class="lede">
+          Oportunidades de TI consultadas na API pública do PNCP, com filtros
+          operacionais.
+        </p>
+      </div>
+      <p class="meta" id="summary">Carregando…</p>
+    </header>
+
+    <section class="filters" aria-label="Filtros">
+      <label>
+        Busca
+        <input
+          id="search"
+          type="search"
+          placeholder="Objeto, órgão, controle…"
+          autocomplete="off"
+        />
+      </label>
+      <label>
+        Data inicial
+        <input id="data_inicial" type="date" />
+      </label>
+      <label>
+        Data final
+        <input id="data_final" type="date" />
+      </label>
+      <label>
+        Status
+        <select id="status">
+          <option value="all">Todos</option>
+          <option value="active" selected>Ativas</option>
+          <option value="closed">Encerradas</option>
+        </select>
+      </label>
+      <label class="check">
+        <input id="it_only" type="checkbox" checked />
+        Somente escopo TI
+      </label>
+      <div class="actions">
+        <button type="button" id="reload">Atualizar</button>
+      </div>
+    </section>
+
+    <section class="table-wrap" aria-label="Tabela de licitações">
+      <table id="bids-table">
+        <thead>
+          <tr>
+            <th>Controle</th>
+            <th>Objeto</th>
+            <th>Órgão</th>
+            <th>UF</th>
+            <th>Valor</th>
+            <th>Encerramento</th>
+            <th>Status</th>
+            <th>Termos</th>
+          </tr>
+        </thead>
+        <tbody id="bids-body">
+          <tr>
+            <td colspan="8" class="empty">Aguardando consulta…</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <p id="error" class="error" hidden></p>
+    <script src="/static/dashboard.js"></script>
+  </body>
+</html>
