@@ -266,6 +266,11 @@ def format_pncp_date(value: str) -> str:
     return parsed.strftime("%Y%m%d")
 
 
+def sanitize_search_term(q: str) -> str:
+    """Normaliza termo de busca nativa: strip, lower, colapsa espaços."""
+    return " ".join((q or "").strip().lower().split())
+
+
 def normalize_uf(uf: str | None) -> str:
     """Normaliza sigla de UF; rejeita valores fora das 27 UFs quando informados."""
     cleaned = (uf or "").strip().upper()
@@ -387,6 +392,10 @@ class PncpClient:
         today: date | None = None,
     ) -> BiddingPage:
         """Busca nativa do portal via `?q=` e/ou `&uf=` (filtro no HTTP, não só local).
+
+        Com termo (`q`), a URL leva **somente** `q` + `uf` opcional (+ paginação/
+        status). Datas **não** vão ao PNCP nesse modo — filtro de datas é
+        secundário no cliente após o retorno (evita 400 / vazio por formato).
 
         Por padrão usa `status=recebendo_proposta` e mantém só editais com
         data de encerramento de propostas >= hoje (`somente_ativas`).
@@ -541,7 +550,7 @@ class PncpClient:
         data_fim: str | None,
         uf: str | None,
     ) -> dict[str, str | int]:
-        query = (q or "").strip()
+        query = sanitize_search_term(q)
         cleaned_uf = normalize_uf(uf) if (uf or "").strip() else ""
         if not query and not cleaned_uf:
             raise PncpError(
@@ -562,12 +571,19 @@ class PncpClient:
         if cleaned_uf:
             # Filtro de UF no HTTP da API pública (`&uf=MG`), não só no cliente.
             params["uf"] = cleaned_uf
-        if data_inicio:
-            params["data_inicio"] = format_pncp_date(data_inicio)
-        if data_fim:
-            params["data_fim"] = format_pncp_date(data_fim)
-        if data_inicio and data_fim and params["data_inicio"] > params["data_fim"]:
-            raise PncpError("data_inicio não pode ser posterior a data_fim.")
+        # Com termo de busca: NUNCA enviar datas (clash de formato → 400/vazio).
+        # Sem termo (UF-only): datas opcionais, estritamente YYYYMMDD se presentes.
+        if not query:
+            if data_inicio:
+                params["data_inicio"] = format_pncp_date(data_inicio)
+            if data_fim:
+                params["data_fim"] = format_pncp_date(data_fim)
+            if (
+                "data_inicio" in params
+                and "data_fim" in params
+                and params["data_inicio"] > params["data_fim"]
+            ):
+                raise PncpError("data_inicio não pode ser posterior a data_fim.")
         return params
 
     @staticmethod

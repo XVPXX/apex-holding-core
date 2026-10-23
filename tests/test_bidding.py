@@ -292,6 +292,7 @@ class PncpClientTests(unittest.TestCase):
                             "modalidade_licitacao_nome": "Pregão",
                             "situacao_nome": "Divulgada no PNCP",
                             "item_url": "/compras/123/2026/1",
+                            "data_fim_vigencia": "2026-11-30T18:00:00",
                         }
                     ],
                     "total": 1,
@@ -302,6 +303,7 @@ class PncpClientTests(unittest.TestCase):
             "notebook",
             pagina=1,
             tamanho_pagina=10,
+            # Datas passadas pelo caller são IGNORADAS quando há termo.
             data_inicio="20261001",
             data_fim="20261022",
         )
@@ -309,7 +311,8 @@ class PncpClientTests(unittest.TestCase):
         self.assertEqual(session.calls[0]["params"]["q"], "notebook")
         self.assertEqual(session.calls[0]["params"]["status"], "recebendo_proposta")
         self.assertEqual(session.calls[0]["params"]["tam_pagina"], 10)
-        self.assertEqual(session.calls[0]["params"]["data_inicio"], "20261001")
+        self.assertNotIn("data_inicio", session.calls[0]["params"])
+        self.assertNotIn("data_fim", session.calls[0]["params"])
         self.assertNotIn("tamanhoPagina", session.calls[0]["params"])
         self.assertEqual(page.items[0].control_number, "NB-1")
         self.assertEqual(page.items[0].matched_terms, ("notebook",))
@@ -317,6 +320,67 @@ class PncpClientTests(unittest.TestCase):
             page.items[0].source_url,
             "https://pncp.gov.br/compras/123/2026/1",
         )
+
+    def test_term_search_params_ssd_notebook_impressora_no_dates(self) -> None:
+        """Contrato: termo → só q (+ uf); sem datas no HTTP; sanitize lower/strip."""
+        from src.modules.bidding.pncp_client import sanitize_search_term
+
+        cases = (
+            ("ssd", None),
+            ("notebook", None),
+            ("impressora", None),
+            ("SSD", "MG"),
+            ("  Notebook ", "mg"),
+            ("IMPRESSORA", "MG"),
+        )
+        for raw_term, uf in cases:
+            with self.subTest(term=raw_term, uf=uf):
+                expected_q = sanitize_search_term(raw_term)
+                session = _Session(
+                    lambda params, eq=expected_q, euf=(uf or "").upper(): _Response(
+                        200,
+                        {
+                            "items": [
+                                {
+                                    "numero_controle_pncp": f"{eq.upper()}-1",
+                                    "description": f"Aquisição de {eq}",
+                                    "uf": euf or "SP",
+                                    "data_fim_vigencia": "2026-12-15T18:00:00",
+                                    "valor_total_estimado": 15000,
+                                }
+                            ],
+                            "total": 1,
+                        },
+                    )
+                )
+                page = PncpClient(session, use_cache=False).buscar(
+                    raw_term,
+                    uf=uf,
+                    pagina=1,
+                    tamanho_pagina=10,
+                    data_inicio="20261001",
+                    data_fim="20261022",
+                    today=datetime(2026, 10, 22).date(),
+                )
+                params = session.calls[0]["params"]
+                self.assertEqual(params["q"], expected_q)
+                self.assertNotIn("data_inicio", params)
+                self.assertNotIn("data_fim", params)
+                self.assertEqual(params["status"], "recebendo_proposta")
+                if uf:
+                    self.assertEqual(params["uf"], uf.upper())
+                else:
+                    self.assertNotIn("uf", params)
+                self.assertEqual(len(page.items), 1)
+                self.assertTrue(page.items[0].control_number)
+
+    def test_sanitize_search_term(self) -> None:
+        from src.modules.bidding.pncp_client import sanitize_search_term
+
+        self.assertEqual(sanitize_search_term("  SSD  "), "ssd")
+        self.assertEqual(sanitize_search_term("NoteBook"), "notebook")
+        self.assertEqual(sanitize_search_term("  impressora   laser "), "impressora laser")
+        self.assertEqual(sanitize_search_term(""), "")
 
     def test_native_search_requires_query_or_uf(self) -> None:
         session = _Session(lambda params: _Response(200, {"items": [], "total": 0}))

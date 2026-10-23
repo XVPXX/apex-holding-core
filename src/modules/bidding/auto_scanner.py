@@ -10,7 +10,6 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Callable, Sequence
 
-from src.modules.bidding.dashboard import default_date_window
 from src.modules.bidding.market_matcher import (
     ArbitrationPanel,
     VIABILITY_HIGH_PCT,
@@ -107,16 +106,17 @@ def scan_and_alert(
     client = pncp_client or PncpClient()
     send = dispatcher or dispatch_opportunity_to_slack
     base = (public_base_url or os.getenv("APEX_PUBLIC_BASE_URL") or "").strip() or None
-    _, data_final = default_date_window()
     report = ScanReport(keywords=terms)
     seen: set[str] = set()
 
     for keyword in terms:
         try:
+            # Termo nativo: só q (+ uf). Sem datas no HTTP do PNCP.
             scan = client.buscar_periodo(
                 keyword,
                 uf=uf or None,
-                data_fim=data_final,
+                data_inicio=None,
+                data_fim=None,
                 max_pages=max_pages,
                 somente_ativas=True,
             )

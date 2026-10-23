@@ -53,13 +53,37 @@
   let hasLoaded = false;
   let activeView = "radar";
 
-  function ymdToInput(ymd) {
+  /** YYYYMMDD → DD/MM/AAAA (exibição BR na UI). */
+  function ymdToBr(ymd) {
     if (!ymd || ymd.length !== 8) return "";
-    return `${ymd.slice(0, 4)}-${ymd.slice(4, 6)}-${ymd.slice(6, 8)}`;
+    return `${ymd.slice(6, 8)}/${ymd.slice(4, 6)}/${ymd.slice(0, 4)}`;
   }
 
+  /**
+   * Converte valor do campo de data (DD/MM/AAAA, D/M/AAAA, YYYY-MM-DD ou YYYYMMDD)
+   * para YYYYMMDD canônico enviado à API. Vazio → "".
+   */
   function inputToYmd(value) {
-    return (value || "").replaceAll("-", "");
+    const text = (value || "").trim();
+    if (!text) return "";
+    if (/^\d{8}$/.test(text)) return text;
+    const iso = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (iso) return `${iso[1]}${iso[2]}${iso[3]}`;
+    const br = text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    if (br) {
+      const day = br[1].padStart(2, "0");
+      const month = br[2].padStart(2, "0");
+      return `${br[3]}${month}${day}`;
+    }
+    return text.replaceAll(/[^\d]/g, "").slice(0, 8);
+  }
+
+  /** Máscara leve DD/MM/AAAA enquanto digita. */
+  function maskBrDate(raw) {
+    const digits = String(raw || "").replaceAll(/\D/g, "").slice(0, 8);
+    if (digits.length <= 2) return digits;
+    if (digits.length <= 4) return `${digits.slice(0, 2)}/${digits.slice(2)}`;
+    return `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4)}`;
   }
 
   /** Data final padrão = hoje + 60 dias (PNCP YYYYMMDD). */
@@ -571,10 +595,22 @@
     if (activeView === "pipeline") renderPipeline();
   }
 
-  // DATA INICIAL vazia; DATA FINAL = hoje + 60 dias.
+  // DATA INICIAL vazia; DATA FINAL = hoje + 60 dias (exibida DD/MM/AAAA).
   els.dataInicial.value = "";
-  els.dataFinal.value = ymdToInput(defaultEndYmd());
+  els.dataFinal.value = ymdToBr(defaultEndYmd());
   ensureUfSelect();
+
+  function onDateInput(event) {
+    const el = event.target;
+    const start = el.selectionStart;
+    const before = el.value;
+    el.value = maskBrDate(el.value);
+    if (typeof start === "number" && el.value.length >= before.length) {
+      el.setSelectionRange(el.value.length, el.value.length);
+    }
+  }
+  els.dataInicial.addEventListener("input", onDateInput);
+  els.dataFinal.addEventListener("input", onDateInput);
 
   if (els.heroSearch) {
     els.heroSearch.addEventListener("submit", (event) => {

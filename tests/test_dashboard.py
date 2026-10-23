@@ -25,6 +25,7 @@ from src.modules.bidding.dashboard import (
     matches_uf,
     matches_value_range,
     notice_status,
+    parse_dashboard_date,
     parse_dashboard_filters,
     remember_notices,
     resolve_dashboard_mode,
@@ -264,6 +265,57 @@ class DashboardFilterTests(unittest.TestCase):
         )
         self.assertEqual(filters.uf, "MG")
 
+    def test_parse_dashboard_date_accepts_br_and_ymd(self) -> None:
+        self.assertEqual(parse_dashboard_date(""), "")
+        self.assertEqual(parse_dashboard_date("20261022"), "20261022")
+        self.assertEqual(parse_dashboard_date("22/10/2026"), "20261022")
+        self.assertEqual(parse_dashboard_date("1/2/2026"), "20260201")
+        filters = parse_dashboard_filters(
+            data_inicial="01/10/2026",
+            data_final="22/10/2026",
+            search="  SSD ",
+        )
+        self.assertEqual(filters.data_inicial, "20261001")
+        self.assertEqual(filters.data_final, "20261022")
+        self.assertEqual(filters.search, "ssd")
+        with self.assertRaises(PncpError):
+            parse_dashboard_date("2026-13-99")
+
+    def test_secondary_date_and_value_filters_in_memory(self) -> None:
+        """Datas/valores filtrados em memória — não dependem do HTTP PNCP."""
+        notices = [
+            _notice(
+                "in",
+                "SSD",
+                value="5000.00",
+                open_at="2026-10-05T08:00:00",
+                close_at="2026-10-20T18:00:00",
+            ),
+            _notice(
+                "out-date",
+                "SSD",
+                value="5000.00",
+                open_at="2026-11-01T08:00:00",
+                close_at="2026-11-20T18:00:00",
+            ),
+            _notice(
+                "out-value",
+                "SSD",
+                value="50.00",
+                open_at="2026-10-05T08:00:00",
+                close_at="2026-10-20T18:00:00",
+            ),
+        ]
+        filters = DashboardFilters(
+            data_inicial="20261001",
+            data_final="20261022",
+            status="all",
+            it_only=False,
+            min_value=Decimal("1000"),
+        )
+        selected = apply_dashboard_filters(notices, filters)
+        self.assertEqual([n.control_number for n in selected], ["in"])
+
     def test_parse_filters_value_and_sort(self) -> None:
         filters = parse_dashboard_filters(
             data_inicial="20261001",
@@ -433,9 +485,10 @@ class DashboardFilterTests(unittest.TestCase):
         )
         self.assertEqual(result.matched, 1)
         self.assertEqual(pncp.calls, [])
+        # Term search: datas NÃO vão ao PNCP (filtro secundário em memória).
         self.assertEqual(
             pncp.search_calls,
-            [("notebook", "20261001", "20261022", 10, "", 5)],
+            [("notebook", None, None, 10, "", 5)],
         )
 
     def test_load_dashboard_uf_uses_native_search_with_uf_param(self) -> None:
@@ -464,7 +517,7 @@ class DashboardFilterTests(unittest.TestCase):
         self.assertEqual(pncp.calls, [])
         self.assertEqual(
             pncp.search_calls,
-            [("", "20261001", "20261022", 10, "MG", DEEP_QUERY_MAX_PAGES)],
+            [("", None, None, 10, "MG", DEEP_QUERY_MAX_PAGES)],
         )
         self.assertEqual(result.matched, 3)
         self.assertEqual(result.pages_read, 5)
@@ -500,7 +553,7 @@ class DashboardFilterTests(unittest.TestCase):
         self.assertEqual(result.scanned, 15)
         self.assertEqual(
             pncp.search_calls[0],
-            ("notebook", "20261001", "20261022", 10, "MG", 5),
+            ("notebook", None, None, 10, "MG", 5),
         )
 
     def test_default_date_window(self) -> None:
@@ -810,12 +863,19 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertNotIn("itOnly", js)
         self.assertNotIn("it_only", js)
         self.assertIn('els.dataInicial.value = ""', js)
+        self.assertIn("ymdToBr", js)
+        self.assertIn("maskBrDate", js)
+        self.assertIn("DD/MM/AAAA", js)
         # Sem fetch automático no boot — só após Buscar / chip / Enter.
         static_js = (Path(__file__).resolve().parents[1] / "src/core/static/dashboard.js").read_text(
             encoding="utf-8"
         )
         self.assertTrue(static_js.rstrip().endswith("showIdleState();\n})();"))
         self.assertNotIn("Dashboard vazio", static_js)
+        html_path = Path(__file__).resolve().parents[1] / "src/core/static/dashboard.html"
+        html = html_path.read_text(encoding="utf-8")
+        self.assertIn('placeholder="DD/MM/AAAA"', html)
+        self.assertNotIn('id="data_inicial" type="date"', html)
 
     def test_list_css_uf_select_arrow_spacing(self) -> None:
         status, body, _ = self._request("/static/dashboard.css", raw=True)
@@ -954,7 +1014,7 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertEqual(pncp.calls, [])
         self.assertEqual(
             pncp.search_calls,
-            [("notebook", "20261001", "20261022", 10, "", 5)],
+            [("notebook", None, None, 10, "", 5)],
         )
 
     def test_bids_endpoint_rejects_bad_status(self) -> None:

@@ -16,6 +16,7 @@ from src.modules.bidding.filters import (
     filter_it_opportunities,
     fold_text,
     is_active,
+    overlaps_window,
 )
 from src.modules.bidding.pncp_client import (
     BRASILIA,
@@ -28,6 +29,7 @@ from src.modules.bidding.pncp_client import (
     PncpConnectionError,
     PncpError,
     PncpRateLimitError,
+    sanitize_search_term,
     simulated_notices,
     window_bounds,
 )
@@ -338,14 +340,22 @@ def apply_dashboard_filters(
     `it_only` é opcional (análise); a lista/busca do dashboard não força TI.
     Quando a listagem veio da busca nativa `?q=`, use `local_search=False`
     para não re-filtrar o termo no cliente.
+
+    Datas e faixa de valor são **filtros secundários em memória** — aplicados
+    depois do retorno da API, nunca como params HTTP na busca por termo.
     """
+    start, end = window_bounds(filters.data_inicial, filters.data_final)
     if filters.it_only:
-        start, end = window_bounds(filters.data_inicial, filters.data_final)
         pool = filter_it_opportunities(notices, start=start, end=end, today=today)
+        # filter_it_opportunities já aplica overlaps_window
+        apply_date = False
     else:
         pool = list(notices)
+        apply_date = True
     selected: list[BiddingNotice] = []
     for notice in pool:
+        if apply_date and not overlaps_window(notice, start=start, end=end):
+            continue
         if not matches_status(notice, filters.status, today=today):
             continue
         if not matches_uf(notice, filters.uf):
@@ -436,8 +446,9 @@ def load_dashboard(
     """Consulta o PNCP (ou cache/sim) e devolve linhas filtradas para a UI.
 
     Com `filters.search` e/ou `filters.uf`, usa a busca nativa do portal
-    (`?q=` e `&uf=`) com até `DEEP_QUERY_MAX_PAGES` páginas. Sem termo nem UF,
-    mantém a varredura por período de propostas abertas.
+    (`?q=` e `&uf=`, **sem datas no HTTP**) com até `DEEP_QUERY_MAX_PAGES`
+    páginas. Datas e faixa de valor são filtros secundários em memória.
+    Sem termo nem UF, mantém a varredura por período de propostas abertas.
 
     Em `auto`/`live`, falhas de conexão ou HTTP 429 após retries caem para
     cache do cliente (se houver) e, por fim, para dados simulados locais.
@@ -573,12 +584,12 @@ def load_notice_detail(
 
     client = pncp_client or PncpClient(use_cache=True)
     try:
-        # Busca nativa pelo próprio número de controle.
+        # Busca nativa pelo próprio número de controle (só q — sem datas no HTTP).
         scan = client.buscar_periodo(
-            key,
+            sanitize_search_term(key),
             tamanho_pagina=filters.tamanho_pagina,
-            data_inicio=filters.data_inicial,
-            data_fim=filters.data_final,
+            data_inicio=None,
+            data_fim=None,
         )
         remember_notices(scan.items)
         for notice in scan.items:
@@ -646,16 +657,21 @@ def _fetch_scan(
     *,
     today: date | None = None,
 ) -> BiddingScan:
-    """Busca nativa `q` e/ou `uf` (até 5 páginas); senão varre o período."""
-    query = (filters.search or "").strip()
+    """Busca nativa `q` e/ou `uf` (até 5 páginas); senão varre o período.
+
+    Com termo de busca: HTTP leva só `q` (+ `uf` se houver). Datas e valores
+    ficam como filtro secundário em `apply_dashboard_filters`.
+    """
+    query = sanitize_search_term(filters.search)
     uf = (filters.uf or "").strip().upper()
     if query or uf:
         return client.buscar_periodo(
             query,
             tamanho_pagina=filters.tamanho_pagina,
             status=_pncp_search_status(filters.status),
-            data_inicio=filters.data_inicial,
-            data_fim=filters.data_final,
+            # Sem datas no HTTP da busca por termo/UF — evita 400/vazio no PNCP.
+            data_inicio=None,
+            data_fim=None,
             uf=uf or None,
             max_pages=DEEP_QUERY_MAX_PAGES,
             somente_ativas=filters.status == "active",
@@ -757,6 +773,46 @@ def _env_truthy(name: str) -> bool:
     return (os.getenv(name) or "").strip().casefold() in ("1", "true", "yes", "on")
 
 
+def parse_dashboard_date(value: str | None) -> str:
+    """Aceita YYYYMMDD, YYYY-MM-DD ou DD/MM/AAAA (UI BR) → YYYYMMDD (ou "")."""
+    from src.modules.bidding.pncp_client import format_pncp_date
+
+    text = (value or "").strip()
+    if not text:
+        return ""
+    if len(text) == 8 and text.isdigit():
+        return format_pncp_date(text)
+    # ISO YYYY-MM-DD (não confundir com DD/MM/AAAA)
+    if len(text) == 10 and text[4] == "-" and text[7] == "-":
+        year_s, month_s, day_s = text.split("-")
+        if year_s.isdigit() and month_s.isdigit() and day_s.isdigit():
+            try:
+                parsed = date(int(year_s), int(month_s), int(day_s))
+            except ValueError as exc:
+                raise PncpError(
+                    "Datas devem estar no formato DD/MM/AAAA ou YYYYMMDD."
+                ) from exc
+            return parsed.strftime("%Y%m%d")
+    # DD/MM/AAAA ou D/M/AAAA
+    parts = text.split("/")
+    if len(parts) == 3:
+        day_s, month_s, year_s = (p.strip() for p in parts)
+        if (
+            day_s.isdigit()
+            and month_s.isdigit()
+            and year_s.isdigit()
+            and len(year_s) == 4
+        ):
+            try:
+                parsed = date(int(year_s), int(month_s), int(day_s))
+            except ValueError as exc:
+                raise PncpError(
+                    "Datas devem estar no formato DD/MM/AAAA ou YYYYMMDD."
+                ) from exc
+            return parsed.strftime("%Y%m%d")
+    raise PncpError("Datas devem estar no formato DD/MM/AAAA ou YYYYMMDD.")
+
+
 def parse_dashboard_filters(
     *,
     data_inicial: str,
@@ -805,9 +861,9 @@ def parse_dashboard_filters(
     ):
         raise PncpError("min_value não pode ser maior que max_value.")
     return DashboardFilters(
-        data_inicial=(data_inicial or "").strip(),
-        data_final=(data_final or "").strip(),
-        search=(search or "").strip(),
+        data_inicial=parse_dashboard_date(data_inicial),
+        data_final=parse_dashboard_date(data_final),
+        search=sanitize_search_term(search),
         status=cleaned_status,  # type: ignore[arg-type]
         uf=cleaned_uf,
         it_only=it_flag,
