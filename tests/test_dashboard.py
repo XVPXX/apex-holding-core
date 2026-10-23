@@ -557,10 +557,105 @@ class DashboardFilterTests(unittest.TestCase):
         )
 
     def test_default_date_window(self) -> None:
-        # DATA FINAL padrão = hoje + 60 dias (YYYYMMDD); DATA INICIAL vazia.
+        # UI/API: ambas as datas vazias (sem inventar +60d).
         start, end = default_date_window(today=datetime(2026, 10, 22).date())
-        self.assertEqual(end, "20261221")
         self.assertEqual(start, "")
+        self.assertEqual(end, "")
+
+    def test_empty_dates_skip_in_memory_date_filter(self) -> None:
+        """Datas vazias → sem overlaps_window; resultados de termo passam inteiros."""
+        from src.modules.bidding.dashboard import optional_date_window
+
+        self.assertIsNone(optional_date_window("", ""))
+        self.assertIsNone(optional_date_window("  ", ""))
+        # Fora da janela “hoje+60d” antiga — ainda deve passar sem datas preenchidas.
+        far = _notice(
+            "far-hd",
+            "Aquisição de HD externo",
+            open_at="2027-06-01T08:00:00",
+            close_at="2027-06-30T18:00:00",
+        )
+        near = _notice(
+            "near-ssd",
+            "Aquisição de SSD NVMe",
+            open_at="2026-10-05T08:00:00",
+            close_at="2026-10-20T18:00:00",
+        )
+        notebook = _notice("nb", "notebook corporativo")
+        impressora = _notice("imp", "impressora laser")
+        filters = DashboardFilters(
+            data_inicial="",
+            data_final="",
+            search="hd",
+            status="all",
+            it_only=False,
+        )
+        selected = apply_dashboard_filters(
+            [far, near, notebook, impressora],
+            filters,
+            today=datetime(2026, 10, 22).date(),
+            local_search=False,
+        )
+        self.assertEqual(
+            {n.control_number for n in selected},
+            {"far-hd", "near-ssd", "nb", "imp"},
+        )
+
+    def test_explicit_dates_still_filter_in_memory(self) -> None:
+        in_window = _notice(
+            "in",
+            "SSD",
+            open_at="2026-10-05T08:00:00",
+            close_at="2026-10-20T18:00:00",
+        )
+        out_window = _notice(
+            "out",
+            "SSD",
+            open_at="2027-06-01T08:00:00",
+            close_at="2027-06-30T18:00:00",
+        )
+        filters = DashboardFilters(
+            data_inicial="20261001",
+            data_final="20261022",
+            status="all",
+            it_only=False,
+        )
+        selected = apply_dashboard_filters([in_window, out_window], filters)
+        self.assertEqual([n.control_number for n in selected], ["in"])
+
+    def test_term_search_empty_dates_passthrough(self) -> None:
+        """Busca q=hd com datas vazias: API results não são cortados por data."""
+        items = [
+            _notice(
+                "hd-far",
+                "HD 2TB",
+                open_at="2028-01-01T08:00:00",
+                close_at="2028-01-31T18:00:00",
+            ),
+            _notice("hd-near", "HD externo USB"),
+        ]
+        pncp = _Pncp(BiddingScan(items=items, pages_read=1))
+        result = load_dashboard(
+            DashboardFilters(
+                data_inicial="",
+                data_final="",
+                search="hd",
+                status="all",
+                it_only=False,
+            ),
+            pncp_client=pncp,  # type: ignore[arg-type]
+            today=datetime(2026, 10, 22).date(),
+            mode="live",
+        )
+        self.assertEqual(result.matched, 2)
+        self.assertEqual(
+            {row.control_number for row in result.items},
+            {"hd-far", "hd-near"},
+        )
+        self.assertEqual(
+            pncp.search_calls[0],
+            ("hd", None, None, 10, "", 5),
+        )
 
     def test_parse_filters_defaults_multisector_empty_start(self) -> None:
         filters = parse_dashboard_filters(
@@ -855,7 +950,8 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("showIdleState()", js)
         self.assertIn("apex.dashboard.favorites", js)
         self.assertIn("apex.dashboard.pipeline", js)
-        self.assertIn("DEFAULT_END_HORIZON_DAYS = 60", js)
+        self.assertNotIn("DEFAULT_END_HORIZON_DAYS", js)
+        self.assertNotIn("defaultEndYmd", js)
         self.assertIn("setView(", js)
         self.assertIn("renderPipeline", js)
         self.assertIn("BRAZIL_UFS", js)
@@ -863,6 +959,7 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertNotIn("itOnly", js)
         self.assertNotIn("it_only", js)
         self.assertIn('els.dataInicial.value = ""', js)
+        self.assertIn('els.dataFinal.value = ""', js)
         self.assertIn("ymdToBr", js)
         self.assertIn("maskBrDate", js)
         self.assertIn("DD/MM/AAAA", js)
@@ -920,11 +1017,11 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertEqual(status, 200)
         assert isinstance(payload, dict)
         self.assertEqual(payload["filters"]["data_inicial"], "")
+        self.assertEqual(payload["filters"]["data_final"], "")
         self.assertFalse(payload["filters"]["it_only"])
-        # data_final default = hoje + 60 dias (não "hoje")
-        self.assertTrue(payload["filters"]["data_final"])
-        _, expected_end = default_date_window()
-        self.assertEqual(payload["filters"]["data_final"], expected_end)
+        start, end = default_date_window()
+        self.assertEqual(start, "")
+        self.assertEqual(end, "")
 
     def test_integrations_endpoint_masks_webhook(self) -> None:
         previous = os.environ.get("SLACK_WEBHOOK_URL")

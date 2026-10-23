@@ -15,7 +15,6 @@ from config.settings import SettingsError
 from src.modules.bidding.analyzer import audit_edital_margin
 from src.modules.bidding.dashboard import (
     DashboardMode,
-    default_date_window,
     load_dashboard,
     load_notice_detail,
     parse_dashboard_filters,
@@ -122,14 +121,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self._send_json(integrations_status())
 
     def _handle_bids(self, query: dict[str, list[str]]) -> None:
-        # data_inicial padrão vazio; data_final padrão = hoje + 60 dias (YYYYMMDD).
-        _, data_final_default = default_date_window()
-        data_final = (_first(query, "data_final", data_final_default) or "").strip()
-        if not data_final:
-            data_final = data_final_default
+        # Data Inicial / Data Final vazias por padrão — filtro em memória só se
+        # o usuário enviar datas explícitas (sem forçar +60d).
         filters = parse_dashboard_filters(
             data_inicial=_first(query, "data_inicial", ""),
-            data_final=data_final,
+            data_final=_first(query, "data_final", ""),
             search=_first(query, "search", ""),
             status=_first(query, "status", "active"),
             uf=_first(query, "uf", ""),

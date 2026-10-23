@@ -920,23 +920,20 @@ def _as_datetime(value: object) -> datetime | None:
     return parsed.astimezone(BRASILIA)
 
 
-# Alinhado a `default_date_window`: vazio ≠ hoje (hoje esvazia resultados).
-_EMPTY_DATA_FINAL_HORIZON_DAYS = 60
-
-
 def window_bounds(data_inicial: str, data_final: str) -> tuple[date, date]:
     """Janela local (filtros / orquestrador). Independente dos params HTTP da proposta.
 
-    `data_inicial` vazia = sem limite inferior (não estrangula a busca).
-    `data_final` vazia = hoje + 60 dias (Brasília) — não aplica filtro retroativo.
+    `data_inicial` vazia = sem limite inferior (âncora 2000-01-01).
+    `data_final` vazia = sem limite superior (`date.max`) — **não** inventa +60d.
+    Para filtro opcional do dashboard (ambos vazios = sem filtro), use
+    `optional_date_window` em `dashboard.py`.
     """
     end_raw = (data_final or "").strip()
     start_raw = (data_inicial or "").strip()
-    current = datetime.now(BRASILIA).date()
     end = (
         datetime.strptime(format_pncp_date(end_raw), "%Y%m%d").date()
         if end_raw
-        else current + timedelta(days=_EMPTY_DATA_FINAL_HORIZON_DAYS)
+        else date.max
     )
     if start_raw:
         start = datetime.strptime(format_pncp_date(start_raw), "%Y%m%d").date()

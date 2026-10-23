@@ -343,18 +343,38 @@ def apply_dashboard_filters(
 
     Datas e faixa de valor são **filtros secundários em memória** — aplicados
     depois do retorno da API, nunca como params HTTP na busca por termo.
+    Janela de datas só entra se o usuário preencheu Data Inicial e/ou Data Final;
+    campos vazios (default da UI) **não** descartam resultados da API.
     """
-    start, end = window_bounds(filters.data_inicial, filters.data_final)
+    date_window = optional_date_window(filters.data_inicial, filters.data_final)
     if filters.it_only:
-        pool = filter_it_opportunities(notices, start=start, end=end, today=today)
-        # filter_it_opportunities já aplica overlaps_window
-        apply_date = False
+        if date_window is None:
+            pool = _filter_it_without_date_window(notices, today=today)
+            apply_date = False
+            start = end = None
+        else:
+            start, end = date_window
+            pool = filter_it_opportunities(
+                notices, start=start, end=end, today=today
+            )
+            # filter_it_opportunities já aplica overlaps_window
+            apply_date = False
     else:
         pool = list(notices)
-        apply_date = True
+        if date_window is None:
+            apply_date = False
+            start = end = None
+        else:
+            start, end = date_window
+            apply_date = True
     selected: list[BiddingNotice] = []
     for notice in pool:
-        if apply_date and not overlaps_window(notice, start=start, end=end):
+        if (
+            apply_date
+            and start is not None
+            and end is not None
+            and not overlaps_window(notice, start=start, end=end)
+        ):
             continue
         if not matches_status(notice, filters.status, today=today):
             continue
@@ -369,6 +389,25 @@ def apply_dashboard_filters(
         ):
             continue
         selected.append(notice)
+    return selected
+
+
+def _filter_it_without_date_window(
+    notices: list[BiddingNotice],
+    *,
+    today: date | None = None,
+) -> list[BiddingNotice]:
+    """Escopo TI + ativas, sem filtro de janela de datas (datas vazias na UI)."""
+    from src.modules.bidding.filters import is_active, matched_it_terms
+
+    selected: list[BiddingNotice] = []
+    for notice in notices:
+        if not is_active(notice, today=today):
+            continue
+        terms = matched_it_terms(notice.object_text, notice.complementary_info)
+        if not terms:
+            continue
+        selected.append(notice.model_copy(update={"matched_terms": terms}))
     return selected
 
 
@@ -556,10 +595,9 @@ def load_notice_detail(
             grok_client=grok_client,
         )
 
-    start, end = default_date_window(today=today)
     filters = DashboardFilters(
-        data_inicial=(data_inicial or start).strip(),
-        data_final=(data_final or end).strip(),
+        data_inicial=(data_inicial or "").strip(),
+        data_final=(data_final or "").strip(),
         search="",
         status="all",
         it_only=False,
@@ -600,11 +638,12 @@ def load_notice_detail(
                     source=_map_scan_source(scan.source),
                     grok_client=grok_client,
                 )
-        # Fallback: consulta proposta (somente dataFinal no HTTP; sem dataInicial)
+        # Fallback: consulta proposta (somente dataFinal no HTTP; sem dataInicial).
+        # Horizonte sintético só no HTTP quando o usuário não informou data.
         scan = client.consultar_periodo(
-            filters.data_final,
+            filters.data_final or proposta_http_data_final(today=today),
             tamanho_pagina=filters.tamanho_pagina,
-            data_inicial=filters.data_inicial,
+            data_inicial=filters.data_inicial or None,
         )
         remember_notices(scan.items)
         for notice in scan.items:
@@ -677,12 +716,14 @@ def _fetch_scan(
             somente_ativas=filters.status == "active",
             today=today,
         )
+    # Sem q/uf: PNCP /proposta exige dataFinal no HTTP. Horizonte sintético
+    # só para essa chamada — NÃO vira filtro em memória se o user deixou vazio.
     return client.consultar_periodo(
-        filters.data_final,
+        filters.data_final or proposta_http_data_final(today=today),
         q=query,
         uf=uf or None,
         tamanho_pagina=filters.tamanho_pagina,
-        data_inicial=filters.data_inicial,
+        data_inicial=filters.data_inicial or None,
     )
 
 
@@ -898,19 +939,54 @@ def _optional_money(value: str | Decimal | None, *, field: str) -> Decimal | Non
     return amount
 
 
-# Horizonte padrão da DATA FINAL na UI/API (não usar "hoje" — esvazia resultados).
-DEFAULT_DATA_FINAL_HORIZON_DAYS = 60
+# Horizonte só para HTTP `/contratacoes/proposta` quando o user não digitou data.
+# NÃO pré-preenche a UI nem força filtro em memória.
+PROPOSTA_HTTP_HORIZON_DAYS = 60
 
 
 def default_date_window(*, today: date | None = None) -> tuple[str, str]:
-    """Janela padrão da UI/API: data inicial vazia; data final = hoje + 60 dias.
+    """Janela padrão da UI/API: Data Inicial e Data Final **vazias**.
 
-    Formato PNCP `YYYYMMDD` (Brasília). Não pré-preenche data inicial (evita
-    estrangular resultados). Lista ativa ainda usa status/`somente_ativas`.
+    Datas só entram no filtro em memória se o usuário digitar. Lista ativa
+    ainda usa status/`somente_ativas`. `today` mantido por compat de call sites.
     """
+    _ = today
+    return "", ""
+
+
+def proposta_http_data_final(*, today: date | None = None) -> str:
+    """dataFinal sintético (hoje+60d) só para a rota PNCP de propostas sem q."""
     current = today or datetime.now(BRASILIA).date()
-    end = current + timedelta(days=DEFAULT_DATA_FINAL_HORIZON_DAYS)
-    return "", end.strftime("%Y%m%d")
+    end = current + timedelta(days=PROPOSTA_HTTP_HORIZON_DAYS)
+    return end.strftime("%Y%m%d")
+
+
+def optional_date_window(
+    data_inicial: str,
+    data_final: str,
+) -> tuple[date, date] | None:
+    """Resolve janela local só quando há data explícita do usuário.
+
+    Retorna ``None`` se ambos vazios → caller **não** aplica overlaps_window.
+    Um lado vazio = sem limite naquele extremo (não inventa +60d).
+    """
+    from src.modules.bidding.pncp_client import format_pncp_date
+
+    start_raw = (data_inicial or "").strip()
+    end_raw = (data_final or "").strip()
+    if not start_raw and not end_raw:
+        return None
+    if start_raw and end_raw:
+        return window_bounds(start_raw, end_raw)
+    if start_raw:
+        start = datetime.strptime(format_pncp_date(start_raw), "%Y%m%d").date()
+        end = date.max
+    else:
+        start = date(2000, 1, 1)
+        end = datetime.strptime(format_pncp_date(end_raw), "%Y%m%d").date()
+    if start > end:
+        raise PncpError("dataInicial não pode ser posterior a dataFinal.")
+    return start, end
 
 
 def _fmt_dt(value: datetime | None) -> str | None:

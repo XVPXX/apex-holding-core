@@ -2,7 +2,6 @@
   const FAVORITES_KEY = "apex.dashboard.favorites";
   const FAVORITES_META_KEY = "apex.dashboard.favorites.meta";
   const PIPELINE_KEY = "apex.dashboard.pipeline";
-  const DEFAULT_END_HORIZON_DAYS = 60;
 
   /** 27 UFs — espelho canônico do select (mantido se o HTML for alterado). */
   const BRAZIL_UFS = [
@@ -84,13 +83,6 @@
     if (digits.length <= 2) return digits;
     if (digits.length <= 4) return `${digits.slice(0, 2)}/${digits.slice(2)}`;
     return `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4)}`;
-  }
-
-  /** Data final padrão = hoje + 60 dias (PNCP YYYYMMDD). */
-  function defaultEndYmd() {
-    const end = new Date();
-    end.setDate(end.getDate() + DEFAULT_END_HORIZON_DAYS);
-    return `${end.getFullYear()}${String(end.getMonth() + 1).padStart(2, "0")}${String(end.getDate()).padStart(2, "0")}`;
   }
 
   function money(value) {
@@ -517,11 +509,9 @@
     els.body.innerHTML =
       '<tr><td colspan="9" class="empty">Carregando…</td></tr>';
 
-    const dataFinal =
-      inputToYmd(els.dataFinal.value) || defaultEndYmd();
     const params = new URLSearchParams({
       data_inicial: inputToYmd(els.dataInicial.value),
-      data_final: dataFinal,
+      data_final: inputToYmd(els.dataFinal.value),
       search: els.search.value.trim(),
       status: els.status.value,
       uf: els.uf.value.trim(),
@@ -595,9 +585,9 @@
     if (activeView === "pipeline") renderPipeline();
   }
 
-  // DATA INICIAL vazia; DATA FINAL = hoje + 60 dias (exibida DD/MM/AAAA).
+  // Data Inicial e Data Final vazias — filtro de data só se o usuário digitar.
   els.dataInicial.value = "";
-  els.dataFinal.value = ymdToBr(defaultEndYmd());
+  els.dataFinal.value = "";
   ensureUfSelect();
 
   function onDateInput(event) {
