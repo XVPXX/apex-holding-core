@@ -33,7 +33,7 @@ from src.modules.bidding.market_pricing import (
     resolve_market_quote,
     unit_cost_for_family,
 )
-from src.modules.bidding.pncp_client import BiddingNotice
+from src.modules.bidding.pncp_client import BiddingNotice, PncpLotItem
 
 ViabilityCode = Literal["alta", "media", "risco"]
 ArbitrationSource = Literal["catalog", "grok", "manual"]
@@ -66,11 +66,14 @@ class MarketLineItem(BaseModel):
 
     product_key: str
     quantity: int
-    unit_cost: Decimal
-    line_total: Decimal
+    unit_cost: Decimal | None = None
+    line_total: Decimal | None = None
+    estimated_unit_value: Decimal | None = None
     estimated_line_value: Decimal | None = None
     margin_pct: Decimal | None = None
     query_string: str = ""
+    organ_unit_estimate: Decimal | None = None
+    organ_line_total: Decimal | None = None
 
 
 class MarketSourceRef(BaseModel):
@@ -168,14 +171,17 @@ def build_arbitration_panel(
     *,
     market_estimate: Decimal | None = None,
     source: ArbitrationSource | None = None,
+    official_items: list[PncpLotItem] | tuple[PncpLotItem, ...] | None = None,
 ) -> ArbitrationPanel:
     """Monta o painel com margem **item-a-item** (arbitrage_engine).
 
     Não compara o valor total do lote ao custo de um único item de mercado.
+    Com ``official_items`` (API PNCP), usa qty / unitário / total do órgão.
     """
     result = evaluate_lot_arbitrage(
         notice,
         market_estimate_override=market_estimate,
+        official_items=official_items,
     )
     resolved_source: ArbitrationSource
     if market_estimate is not None:
@@ -262,7 +268,18 @@ def panel_to_dict(panel: ArbitrationPanel) -> dict:
                 "quantity": item.quantity,
                 "unit_cost": _dec_str(item.unit_cost),
                 "line_total": _dec_str(item.line_total),
+                "estimated_unit_value": _dec_str(item.estimated_unit_value),
                 "estimated_line_value": _dec_str(item.estimated_line_value),
+                "organ_unit_estimate": _dec_str(
+                    item.organ_unit_estimate
+                    if item.organ_unit_estimate is not None
+                    else item.estimated_unit_value
+                ),
+                "organ_line_total": _dec_str(
+                    item.organ_line_total
+                    if item.organ_line_total is not None
+                    else item.estimated_line_value
+                ),
                 "margin_pct": _dec_str(item.margin_pct),
                 "query_string": item.query_string,
             }
@@ -302,23 +319,20 @@ def _estimate_from_result(result: ArbitrageResult) -> MarketEstimate:
 
 
 def _lines_from_result(result: ArbitrageResult) -> tuple[MarketLineItem, ...]:
-    out: list[MarketLineItem] = []
-    for line in result.line_items:
-        if line.market_unit_cost is None or line.market_line_cost is None:
-            continue
-        out.append(_arb_line_to_market(line))
-    return tuple(out)
+    """Inclui todas as linhas isoladas (mesmo sem cotação de mercado)."""
+    return tuple(_arb_line_to_market(line) for line in result.line_items)
 
 
 def _arb_line_to_market(line: ArbitrageLineItem) -> MarketLineItem:
-    assert line.market_unit_cost is not None
-    assert line.market_line_cost is not None
     return MarketLineItem(
         product_key=line.product_key,
         quantity=line.quantity,
         unit_cost=line.market_unit_cost,
         line_total=line.market_line_cost,
+        estimated_unit_value=line.estimated_unit_value,
         estimated_line_value=line.estimated_line_value,
+        organ_unit_estimate=line.estimated_unit_value,
+        organ_line_total=line.estimated_line_value,
         margin_pct=line.margin_pct,
         query_string=line.query_string or line.product_key,
     )

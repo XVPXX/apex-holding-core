@@ -6,9 +6,10 @@ import hashlib
 import json
 import logging
 import os
+import re
 import time
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Callable
@@ -18,6 +19,23 @@ from pydantic import BaseModel, ConfigDict, Field
 
 PROPOSTA_URL = "https://pncp.gov.br/api/consulta/v1/contratacoes/proposta"
 SEARCH_URL = "https://pncp.gov.br/api/search/"
+# Manual PNCP §11.13 — itens oficiais da contratação (lista JSON).
+# Nota: `/api/pncp/v1/contratacoespublicas/{cnpj}/{ano}/{sequencial}/itens` retorna 404;
+# o contrato vivo é `/orgaos/{cnpj}/compras/{ano}/{sequencial}/itens`.
+ITENS_URL_TEMPLATE = (
+    "https://pncp.gov.br/api/pncp/v1/orgaos/{cnpj}/compras/{ano}/{sequencial}/itens"
+)
+# Alias documentado em handoffs (não funcional no portal atual).
+ITENS_URL_ALIAS_TEMPLATE = (
+    "https://pncp.gov.br/api/pncp/v1/contratacoespublicas/{cnpj}/{ano}/{sequencial}/itens"
+)
+EDITAL_PUBLIC_URL_TEMPLATE = (
+    "https://pncp.gov.br/app/editais/{cnpj}/{ano}/{sequencial}"
+)
+# numeroControlePNCP: {cnpj}-{modalidade}-{sequencial}/{ano}
+CONTROL_NUMBER_RE = re.compile(
+    r"^(?P<cnpj>\d{14})-(?P<modality>\d+)-(?P<sequencial>\d{1,6})/(?P<ano>\d{4})$"
+)
 MIN_PAGE_SIZE = 10
 MAX_PAGE_SIZE = 50
 BRASILIA = timezone(timedelta(hours=-3))
@@ -94,6 +112,33 @@ class PncpRateLimitError(PncpError):
     ) -> None:
         super().__init__(message, status_code=status_code)
         self.retry_after = retry_after
+
+
+class ControlNumberParts(BaseModel):
+    """Partes do número de controle PNCP (`cnpj-modalidade-sequencial/ano`)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    cnpj: str
+    ano: int
+    sequencial: int
+    modality: int | None = None
+
+
+class PncpLotItem(BaseModel):
+    """Item oficial da contratação (API de itens PNCP)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    item_number: int
+    description: str
+    quantity: Decimal
+    unit_measure: str = ""
+    unit_estimate: Decimal | None = None
+    line_total: Decimal | None = None
+    material_or_service: str = ""
+    complementary_info: str = ""
+    short_label: str = ""
 
 
 class BiddingNotice(BaseModel):
@@ -274,6 +319,135 @@ def format_pncp_date(value: str) -> str:
 def sanitize_search_term(q: str) -> str:
     """Normaliza termo de busca nativa: strip, lower, colapsa espaços."""
     return " ".join((q or "").strip().lower().split())
+
+
+def parse_control_number(control_number: str) -> ControlNumberParts | None:
+    """Extrai CNPJ / ano / sequencial de ``16695025000197-1-001135/2026``."""
+    text = (control_number or "").strip()
+    match = CONTROL_NUMBER_RE.match(text)
+    if not match:
+        return None
+    try:
+        sequencial = int(match.group("sequencial"))
+        ano = int(match.group("ano"))
+        modality = int(match.group("modality"))
+    except ValueError:
+        return None
+    if sequencial <= 0 or ano < 2000:
+        return None
+    return ControlNumberParts(
+        cnpj=match.group("cnpj"),
+        ano=ano,
+        sequencial=sequencial,
+        modality=modality,
+    )
+
+
+def edital_public_url(
+    cnpj: str,
+    ano: int,
+    sequencial: int,
+) -> str:
+    """URL pública do edital: ``/app/editais/{cnpj}/{ano}/{sequencial}``."""
+    return EDITAL_PUBLIC_URL_TEMPLATE.format(
+        cnpj=str(cnpj).strip(),
+        ano=int(ano),
+        sequencial=int(sequencial),
+    )
+
+
+def edital_public_url_for_control(control_number: str) -> str:
+    """Resolve o link «Abrir no PNCP» a partir do número de controle."""
+    parts = parse_control_number(control_number)
+    if parts is None:
+        return ""
+    return edital_public_url(parts.cnpj, parts.ano, parts.sequencial)
+
+
+def itens_api_url(cnpj: str, ano: int, sequencial: int) -> str:
+    """URL oficial dos itens da contratação (Manual PNCP §11.13)."""
+    return ITENS_URL_TEMPLATE.format(
+        cnpj=str(cnpj).strip(),
+        ano=int(ano),
+        sequencial=int(sequencial),
+    )
+
+
+def short_item_label(description: str) -> str:
+    """Rótulo curto para painel (Bolsa, Câmera, Cartão 128GB, …)."""
+    text = re.sub(r"\s+", " ", (description or "").strip())
+    if not text:
+        return ""
+    upper = text.upper()
+    # Ordem: mais específico primeiro (leitor antes de cartão).
+    if "LEITOR DE CARTAO" in upper or "LEITOR DE CARTÃO" in upper:
+        return "Leitor"
+    if "CARTAO DE MEMORIA" in upper or "CARTÃO DE MEMÓRIA" in upper:
+        cap = re.search(r"(\d+)\s*GB", text, re.IGNORECASE)
+        return f"Cartão {cap.group(1)}GB" if cap else "Cartão de Memória"
+    if "LENTE OBJETIVA" in upper or upper.startswith("LENTE "):
+        focal = re.search(r"(\d+)\s*MM", text, re.IGNORECASE)
+        return f"Lente {focal.group(1)}mm" if focal else "Lente"
+    if "MICROFONE" in upper:
+        return "Microfone"
+    if "BATERIA" in upper:
+        return "Bateria"
+    if "CAMERA" in upper or "CÂMERA" in upper:
+        return "Câmera"
+    if "BOLSA" in upper:
+        return "Bolsa"
+    # Fallback: trecho antes do primeiro separador técnico.
+    head = re.split(r"\s*[-–;:]\s*", text, maxsplit=1)[0].strip()
+    return head[:48] if head else text[:48]
+
+
+def parse_lot_item(raw: dict) -> PncpLotItem:
+    """Normaliza um item da API oficial de itens."""
+    description = str(raw.get("descricao") or "").strip()
+    qty = _as_decimal(raw.get("quantidade")) or Decimal("0")
+    unit_est = _as_decimal(raw.get("valorUnitarioEstimado"))
+    line_total = _as_decimal(raw.get("valorTotal"))
+    if line_total is None and unit_est is not None and qty > 0:
+        line_total = (unit_est * qty).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if unit_est is not None:
+        unit_est = unit_est.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+    if line_total is not None:
+        line_total = line_total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return PncpLotItem(
+        item_number=_as_int(raw.get("numeroItem"), default=0),
+        description=description,
+        quantity=qty,
+        unit_measure=str(raw.get("unidadeMedida") or "").strip(),
+        unit_estimate=unit_est,
+        line_total=line_total,
+        material_or_service=str(
+            raw.get("materialOuServicoNome") or raw.get("materialOuServico") or ""
+        ).strip(),
+        complementary_info=str(raw.get("informacaoComplementar") or "").strip(),
+        short_label=short_item_label(description),
+    )
+
+
+def parse_lot_items(payload: object) -> list[PncpLotItem]:
+    """Aceita lista pura ou envelope ``{data|itens: [...]}`` da API de itens."""
+    raw_items: list = []
+    if isinstance(payload, list):
+        raw_items = payload
+    elif isinstance(payload, dict):
+        candidate = payload.get("itens")
+        if candidate is None:
+            candidate = payload.get("data")
+        if candidate is None:
+            candidate = payload.get("items")
+        if isinstance(candidate, list):
+            raw_items = candidate
+    items = [
+        parse_lot_item(item)
+        for item in raw_items
+        if isinstance(item, dict) and str(item.get("descricao") or "").strip()
+    ]
+    items.sort(key=lambda row: row.item_number)
+    return items
 
 
 def normalize_uf(uf: str | None) -> str:
@@ -489,6 +663,45 @@ class PncpClient:
             max_pages=page_cap,
         )
 
+    def consultar_itens(
+        self,
+        control_number: str = "",
+        *,
+        cnpj: str | None = None,
+        ano: int | None = None,
+        sequencial: int | None = None,
+    ) -> list[PncpLotItem]:
+        """Lista **todos** os itens oficiais da contratação.
+
+        Endpoint vivo (Manual §11.13)::
+
+            GET /api/pncp/v1/orgaos/{cnpj}/compras/{ano}/{sequencial}/itens
+
+        Aceita ``control_number`` (ex. ``16695025000197-1-001135/2026``) ou
+        ``cnpj`` + ``ano`` + ``sequencial`` explícitos.
+        """
+        parts = None
+        if (control_number or "").strip():
+            parts = parse_control_number(control_number)
+            if parts is None:
+                raise PncpError(
+                    f"Número de controle PNCP inválido: {control_number!r}."
+                )
+        if parts is not None:
+            cnpj = parts.cnpj
+            ano = parts.ano
+            sequencial = parts.sequencial
+        if not cnpj or ano is None or sequencial is None:
+            raise PncpError(
+                "Informe control_number ou cnpj + ano + sequencial para itens."
+            )
+        url = itens_api_url(str(cnpj), int(ano), int(sequencial))
+        # Itens: resposta é lista JSON (sem query params obrigatórios).
+        payload, _source = self._get_json(url, {})
+        if payload is None:
+            return []
+        return parse_lot_items(payload)
+
     def _walk_pages(
         self,
         first: BiddingPage,
@@ -608,21 +821,32 @@ class PncpClient:
             )
 
     def _get(self, url: str, params: dict[str, str | int]) -> tuple[dict | None, str]:
-        """GET com cache read-through, retries e backoff em HTTP 429."""
+        """GET com cache read-through, retries e backoff em HTTP 429 (corpo dict)."""
+        body, source = self._get_json(url, params)
+        if body is None:
+            return None, source
+        if isinstance(body, dict):
+            return body, source
+        raise PncpError("PNCP devolveu um JSON inesperado.")
+
+    def _get_json(
+        self, url: str, params: dict[str, str | int]
+    ) -> tuple[dict | list | None, str]:
+        """GET JSON (dict **ou** list) com cache, retries e backoff em 429."""
         last_retry_after: float | None = None
         attempts = self._max_retries + 1
         for attempt in range(attempts):
             try:
                 response = self._session.get(
                     url,
-                    params=params,
+                    params=params or None,
                     timeout=self._timeout,
                     headers={"Accept": "application/json"},
                 )
             except requests.Timeout as exc:
                 raise PncpConnectionError("Tempo esgotado ao consultar o PNCP.") from exc
             except requests.ConnectionError as exc:
-                cached = self._cached_payload(url, params)
+                cached = self._cached_json_payload(url, params)
                 if cached is not None:
                     LOGGER.warning("pncp.connection_fallback_cache url=%s params=%s", url, params)
                     return cached, "cache"
@@ -670,12 +894,12 @@ class PncpClient:
                     f"PNCP devolveu um corpo inválido (HTTP {response.status_code}).",
                     status_code=response.status_code,
                 ) from exc
-            if not isinstance(body, dict):
+            if not isinstance(body, (dict, list)):
                 raise PncpError("PNCP devolveu um JSON inesperado.")
-            self._store_cache(url, params, body)
+            self._store_json_cache(url, params, body)
             return body, "live"
 
-        cached = self._cached_payload(url, params)
+        cached = self._cached_json_payload(url, params)
         if cached is not None:
             LOGGER.warning("pncp.rate_limit_fallback_cache url=%s params=%s", url, params)
             return cached, "cache"
@@ -685,14 +909,34 @@ class PncpClient:
         )
 
     def _cached_payload(self, url: str, params: dict[str, str | int]) -> dict | None:
+        cached = self._cached_json_payload(url, params)
+        return cached if isinstance(cached, dict) else None
+
+    def _cached_json_payload(
+        self, url: str, params: dict[str, str | int]
+    ) -> dict | list | None:
         if not self._use_cache or self._cache is None:
             return None
-        return self._cache.get(url, params)
+        envelope = self._cache.get(url, params)
+        if envelope is None:
+            return None
+        if isinstance(envelope, dict) and envelope.get("__apex_list__") is True:
+            data = envelope.get("data")
+            return data if isinstance(data, list) else None
+        return envelope
 
     def _store_cache(self, url: str, params: dict[str, str | int], payload: dict) -> None:
+        self._store_json_cache(url, params, payload)
+
+    def _store_json_cache(
+        self, url: str, params: dict[str, str | int], payload: dict | list
+    ) -> None:
         if not self._use_cache or self._cache is None:
             return
-        self._cache.put(url, params, payload)
+        if isinstance(payload, list):
+            self._cache.put(url, params, {"__apex_list__": True, "data": payload})
+        else:
+            self._cache.put(url, params, payload)
 
 
 def filter_active_notices(
@@ -750,8 +994,12 @@ def _municipality_from_payload(item: dict, unit: dict | None = None) -> str:
 def parse_notice(item: dict) -> BiddingNotice:
     agency = item.get("orgaoEntidade") if isinstance(item.get("orgaoEntidade"), dict) else {}
     unit = item.get("unidadeOrgao") if isinstance(item.get("unidadeOrgao"), dict) else {}
+    control = str(item.get("numeroControlePNCP") or "").strip()
+    source_url = str(item.get("linkSistemaOrigem") or "").strip()
+    if not source_url:
+        source_url = edital_public_url_for_control(control)
     return BiddingNotice(
-        control_number=str(item.get("numeroControlePNCP") or "").strip(),
+        control_number=control,
         object_text=str(item.get("objetoCompra") or "").strip(),
         complementary_info=str(item.get("informacaoComplementar") or "").strip(),
         estimated_value=_as_decimal(item.get("valorTotalEstimado")),
@@ -762,7 +1010,7 @@ def parse_notice(item: dict) -> BiddingNotice:
         agency_name=str(agency.get("razaoSocial") or "").strip(),
         uf=str(unit.get("ufSigla") or "").strip(),
         municipality=_municipality_from_payload(item, unit),
-        source_url=str(item.get("linkSistemaOrigem") or "").strip(),
+        source_url=source_url,
     )
 
 
@@ -830,11 +1078,14 @@ def parse_search_notice(item: dict, *, query: str = "") -> BiddingNotice:
             source_url = item_url
         elif item_url.startswith("/"):
             source_url = f"https://pncp.gov.br{item_url}"
+    control = str(
+        item.get("numero_controle_pncp") or item.get("numeroControlePNCP") or ""
+    ).strip()
+    if not source_url:
+        source_url = edital_public_url_for_control(control)
     matched = (query.strip(),) if query.strip() else ()
     return BiddingNotice(
-        control_number=str(
-            item.get("numero_controle_pncp") or item.get("numeroControlePNCP") or ""
-        ).strip(),
+        control_number=control,
         object_text=object_text,
         complementary_info=complementary,
         estimated_value=_as_decimal(

@@ -21,10 +21,11 @@ from src.modules.bidding.market_pricing import (
     ProductAttributes,
     StoreSearchLink,
     extract_product_attributes,
+    product_search_query,
     resolve_market_quote,
     unit_cost_for_family,
 )
-from src.modules.bidding.pncp_client import BiddingNotice
+from src.modules.bidding.pncp_client import BiddingNotice, PncpLotItem
 
 ViabilityCode = Literal["alta", "media", "risco"]
 
@@ -142,21 +143,97 @@ def classify_viability(margin_pct: Decimal | None) -> tuple[ViabilityCode, str]:
     return "risco", VIABILITY_LABELS["risco"]
 
 
+def isolate_official_items(
+    official_items: list[PncpLotItem] | tuple[PncpLotItem, ...],
+    *,
+    grok_client: Any | None = None,
+) -> list[ArbitrageLineItem]:
+    """Arbitragem a partir dos itens oficiais PNCP (qty, unitário, total).
+
+    Cada linha usa a **descrição oficial** para cotação KaBuM!/ML/Amazon
+    (query de produto específica — nunca URL de categoria).
+    """
+    lines: list[ArbitrageLineItem] = []
+    for item in official_items:
+        qty_dec = item.quantity if item.quantity > 0 else Decimal("1")
+        # Quantidade inteira para painel; preserva fracionária no custo.
+        qty = int(qty_dec) if qty_dec == qty_dec.to_integral_value() else max(1, int(qty_dec))
+        body = item.description or item.short_label
+        quote = resolve_market_quote(body, grok_client=grok_client)
+        attrs = extract_product_attributes(body)
+        market_unit = quote.unit_price if quote else None
+        if market_unit is None and attrs is not None:
+            market_unit = unit_cost_for_family(attrs.product_family)
+        market_line = None
+        if market_unit is not None and qty_dec > 0:
+            market_line = (market_unit * qty_dec).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+        est_unit = item.unit_estimate
+        est_line = item.line_total
+        if est_line is None and est_unit is not None and qty_dec > 0:
+            est_line = (est_unit * qty_dec).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+        if est_unit is None and est_line is not None and qty_dec > 0:
+            est_unit = (est_line / qty_dec).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+        margin = compute_item_margin_pct(est_line, market_line)
+        query = (
+            (quote.query_string if quote else "")
+            or product_search_query(body)
+            or item.short_label
+            or body[:80]
+        )
+        key = fold_text(item.short_label or (attrs.product_family if attrs else query))
+        note = ""
+        if market_line is None:
+            note = "Sem custo de mercado para este item; excluído da margem agregada."
+        elif est_line is not None:
+            note = (
+                f"Margem item = ((R$ {_fmt(est_line)} − R$ {_fmt(market_line)})"
+                f" / R$ {_fmt(est_line)}) × 100"
+            )
+        lines.append(
+            ArbitrageLineItem(
+                product_key=key or f"item-{item.item_number}",
+                quantity=qty,
+                estimated_unit_value=est_unit,
+                estimated_line_value=est_line,
+                market_unit_cost=market_unit,
+                market_line_cost=market_line,
+                margin_pct=margin,
+                attributes=attrs,
+                query_string=query,
+                sources=tuple(quote.sources if quote else ()),
+                note=note,
+            )
+        )
+    return lines
+
+
 def isolate_lot_items(
     object_text: str,
     *,
     lot_estimated_value: Decimal | None = None,
     matched_terms: tuple[str, ...] = (),
     grok_client: Any | None = None,
+    official_items: list[PncpLotItem] | tuple[PncpLotItem, ...] | None = None,
 ) -> list[ArbitrageLineItem]:
     """Isola cada item do lote com valor estimado de linha + custo de mercado.
 
-    1. Parse qty + atributos técnicos.
+    Preferência: itens oficiais PNCP (qty / unitário / total). Sem eles:
+
+    1. Parse qty + atributos técnicos no objeto.
     2. Lookup de mercado **por item** (nunca lote × SKU único).
     3. Aloca valor estimado do lote entre **todos** os itens detectados
        (proporcional ao peso de mercado ou quantidade), para não inflar
        margem atribuindo o total do lote a um único SSD.
     """
+    if official_items:
+        return isolate_official_items(official_items, grok_client=grok_client)
+
     text = _WS.sub(" ", (object_text or "").strip())
     drafts = _parse_item_drafts(text, matched_terms=matched_terms)
     if not drafts:
@@ -267,18 +344,27 @@ def evaluate_lot_arbitrage(
     *,
     grok_client: Any | None = None,
     market_estimate_override: Decimal | None = None,
+    official_items: list[PncpLotItem] | tuple[PncpLotItem, ...] | None = None,
 ) -> ArbitrageResult:
     """Avalia o edital com margem item-a-item e agrega para o painel.
 
     CRITICAL: não compara ``notice.estimated_value`` (lote) a um único
-    ``Custo_Mercado_Item``. A margem agregada é a média ponderada das
-    margens dos itens com preço, pelo valor estimado de cada linha.
+    ``Custo_Mercado_Item``.
+
+    Com itens oficiais PNCP, a margem ponderada do lote é::
+
+        Margem % = ((Valor Total Edital − Custo Total de Todos os Itens)
+                    / Valor Total Edital) × 100
+
+    Sem itens oficiais, a agregada é a média ponderada das margens das
+    linhas cotadas (pelo valor estimado de cada linha).
     """
     lines = isolate_lot_items(
         notice.object_text,
         lot_estimated_value=notice.estimated_value,
         matched_terms=notice.matched_terms,
         grok_client=grok_client,
+        official_items=official_items,
     )
 
     priced = [
@@ -288,14 +374,16 @@ def evaluate_lot_arbitrage(
         and line.estimated_line_value is not None
         and line.market_line_cost is not None
     ]
+    # Custo total = Σ mercado de **todos** os itens com cotação (oficial ou parse).
+    costed = [line for line in lines if line.market_line_cost is not None]
     acquisition = None
     if market_estimate_override is not None:
         acquisition = market_estimate_override.quantize(
             Decimal("0.01"), rounding=ROUND_HALF_UP
         )
-    elif priced:
+    elif costed:
         acquisition = sum(
-            (line.market_line_cost for line in priced if line.market_line_cost),
+            (line.market_line_cost for line in costed if line.market_line_cost),
             Decimal("0"),
         ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
@@ -306,12 +394,32 @@ def evaluate_lot_arbitrage(
             Decimal("0"),
         ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
-    # Margem agregada = média ponderada por valor estimado do item (nunca lote÷SKU).
+    # Valor total do edital para margem ponderada do lote.
+    edital_total = notice.estimated_value
+    if edital_total is None or edital_total <= 0:
+        # Fallback: soma dos totais oficiais / estimados das linhas.
+        line_sum = sum(
+            (
+                line.estimated_line_value
+                for line in lines
+                if line.estimated_line_value is not None
+            ),
+            Decimal("0"),
+        )
+        if line_sum > 0:
+            edital_total = line_sum.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+    # Margem agregada.
     margin: Decimal | None = None
+    used_lot_formula = False
     if market_estimate_override is not None and priced_est and priced_est > 0:
         # Override externo: margem sobre o total estimado dos itens isolados,
         # não sobre o valor bruto do lote (evita inflar se override = 1 SKU).
         margin = compute_item_margin_pct(priced_est, acquisition)
+    elif official_items and edital_total and edital_total > 0 and acquisition is not None:
+        # Fórmula canônica do lote com itens oficiais.
+        margin = compute_item_margin_pct(edital_total, acquisition)
+        used_lot_formula = True
     elif priced and priced_est and priced_est > 0:
         weighted = sum(
             (
@@ -326,10 +434,19 @@ def evaluate_lot_arbitrage(
     sources = _dedupe_sources(lines)
 
     note_bits: list[str] = []
-    if margin is not None:
+    if margin is not None and used_lot_formula:
+        note_bits.append(
+            f"Margem % lote = ((Valor Total Edital R$ {_fmt(edital_total)} − "
+            f"Custo Total R$ {_fmt(acquisition)}) / Valor Total Edital) × 100 = {margin}%."
+        )
+    elif margin is not None:
         note_bits.append(
             f"Margem Bruta agregada {margin}% = média ponderada item-a-item "
             f"((Valor_Estimado_Item − Custo_Mercado_Item) / Valor_Estimado_Item) × 100."
+        )
+    if official_items:
+        note_bits.append(
+            f"{len(official_items)} itens oficiais PNCP — qty, unitário e total do órgão."
         )
     if len(lines) > 1:
         note_bits.append(
@@ -349,7 +466,7 @@ def evaluate_lot_arbitrage(
         line_items=tuple(lines),
         estimated_gross_margin_pct=margin,
         estimated_acquisition_cost=acquisition,
-        max_bid_value=notice.estimated_value,
+        max_bid_value=notice.estimated_value if notice.estimated_value is not None else edital_total,
         priced_estimated_total=priced_est,
         viability=code,
         viability_label=label,

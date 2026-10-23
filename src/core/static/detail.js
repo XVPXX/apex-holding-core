@@ -102,17 +102,26 @@
       els.arbLines.innerHTML = lines
         .map((item) => {
           const qty = item.quantity != null ? item.quantity : "—";
-          const unit = money(item.unit_cost);
-          const total = money(item.line_total);
-          const est = money(item.estimated_line_value);
+          const organUnit = money(
+            item.organ_unit_estimate != null
+              ? item.organ_unit_estimate
+              : item.estimated_unit_value
+          );
+          const organTotal = money(
+            item.organ_line_total != null
+              ? item.organ_line_total
+              : item.estimated_line_value
+          );
+          const marketUnit = money(item.unit_cost);
+          const marketTotal = money(item.line_total);
           const mPct = pct(item.margin_pct);
           const label = item.query_string || item.product_key || "item";
           return `<li>
             <span>
-              ${escapeHtml(label)} · ${escapeHtml(String(qty))} × ${escapeHtml(unit)}
-              <span class="src-meta">est. linha ${escapeHtml(est)} · margem ${escapeHtml(mPct)}</span>
+              ${escapeHtml(label)} · qtd ${escapeHtml(String(qty))}
+              <span class="src-meta">órgão ${escapeHtml(organUnit)}/un · total ${escapeHtml(organTotal)} · mercado ${escapeHtml(marketUnit)} · margem ${escapeHtml(mPct)}</span>
             </span>
-            <strong>${escapeHtml(total)}</strong>
+            <strong>${escapeHtml(marketTotal)}</strong>
           </li>`;
         })
         .join("");

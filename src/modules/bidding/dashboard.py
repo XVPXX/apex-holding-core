@@ -30,8 +30,11 @@ from src.modules.bidding.pncp_client import (
     PncpClient,
     PncpConnectionError,
     PncpError,
+    PncpLotItem,
     PncpRateLimitError,
+    edital_public_url_for_control,
     filter_active_notices,
+    parse_control_number,
     sanitize_search_term,
     simulated_notices,
     window_bounds,
@@ -343,19 +346,32 @@ def serialize_notice_detail(
     source: DataSource = "live",
     grok_client: GrokClient | None = None,
     arbitration: ArbitrationPanel | None = None,
+    official_items: list[PncpLotItem] | tuple[PncpLotItem, ...] | None = None,
+    pncp_client: PncpClient | None = None,
 ) -> NoticeDetail:
     status = notice_status(notice, today=today)
     value: str | None = None
     if notice.estimated_value is not None:
         value = f"{notice.estimated_value:.2f}"
     summary = summarize_object(notice.object_text, grok_client=grok_client)
-    panel = arbitration or build_arbitration_panel(notice)
+    items = official_items
+    if items is None and arbitration is None:
+        items = _load_official_items(notice.control_number, pncp_client=pncp_client)
+    panel = arbitration or build_arbitration_panel(
+        notice,
+        official_items=items,
+    )
     logistics = logistics_fields_for_notice(
         municipality=notice.municipality,
         agency_name=notice.agency_name,
         uf=notice.uf,
     )
     countdown = countdown_fields(notice.proposal_close_at)
+    source_url = (notice.source_url or "").strip()
+    # Sempre preferir /app/editais/{cnpj}/{ano}/{sequencial} quando o controle parseia.
+    edital_url = edital_public_url_for_control(notice.control_number)
+    if edital_url:
+        source_url = edital_url
     return NoticeDetail(
         control_number=notice.control_number,
         executive_summary=summary.text,
@@ -373,7 +389,7 @@ def serialize_notice_detail(
         proposal_close_at=_fmt_dt(notice.proposal_close_at),
         seconds_remaining=countdown["seconds_remaining"],  # type: ignore[arg-type]
         countdown_label=str(countdown["countdown_label"] or ""),
-        source_url=notice.source_url,
+        source_url=source_url,
         matched_terms=notice.matched_terms,
         detail_path=detail_path_for(notice.control_number),
         source=source,
@@ -382,6 +398,34 @@ def serialize_notice_detail(
         low_logistics_cost=bool(logistics["low_logistics_cost"]),
         logistics_badge=str(logistics["logistics_badge"] or ""),
     )
+
+
+def _load_official_items(
+    control_number: str,
+    *,
+    pncp_client: PncpClient | None = None,
+) -> list[PncpLotItem] | None:
+    """Busca itens oficiais PNCP; falha graciosa (None) se controle inválido/rede."""
+    if parse_control_number(control_number) is None:
+        return None
+    client = pncp_client or PncpClient(use_cache=True)
+    try:
+        items = client.consultar_itens(control_number)
+    except (PncpRateLimitError, PncpConnectionError, PncpError) as exc:
+        LOGGER.info(
+            "dashboard.official_items_unavailable control=%s error=%s",
+            control_number,
+            exc,
+        )
+        return None
+    except Exception as exc:  # pragma: no cover — rede/JSON inesperado
+        LOGGER.warning(
+            "dashboard.official_items_failed control=%s error=%s",
+            control_number,
+            exc,
+        )
+        return None
+    return items or None
 
 
 def apply_dashboard_filters(
@@ -735,6 +779,8 @@ def load_notice_detail(
     if not key:
         raise PncpError("control_number é obrigatório.")
 
+    client = pncp_client or PncpClient(use_cache=True)
+
     indexed = get_indexed_notice(key)
     if indexed is not None:
         return serialize_notice_detail(
@@ -742,6 +788,7 @@ def load_notice_detail(
             today=today,
             source="cache",
             grok_client=grok_client,
+            pncp_client=client,
         )
 
     cache = db_cache if db_cache is not None else _default_db_cache()
@@ -757,6 +804,7 @@ def load_notice_detail(
                 today=today,
                 source="sqlite",
                 grok_client=grok_client,
+                pncp_client=client,
             )
 
     filters = DashboardFilters(
@@ -780,11 +828,12 @@ def load_notice_detail(
                     today=today,
                     source="sim",
                     grok_client=grok_client,
+                    pncp_client=client,
+                    official_items=None,
                 )
         if resolved == "sim":
             raise PncpError(f"Edital não encontrado: {key}")
 
-    client = pncp_client or PncpClient(use_cache=True)
     try:
         # Busca nativa pelo próprio número de controle (só q — sem datas no HTTP).
         scan = client.buscar_periodo(
@@ -801,6 +850,7 @@ def load_notice_detail(
                     today=today,
                     source=_map_scan_source(scan.source),
                     grok_client=grok_client,
+                    pncp_client=client,
                 )
         # Fallback: consulta proposta (somente dataFinal no HTTP; sem dataInicial).
         # Horizonte sintético só no HTTP quando o usuário não informou data.
@@ -818,6 +868,7 @@ def load_notice_detail(
                     today=today,
                     source=_map_scan_source(scan.source),
                     grok_client=grok_client,
+                    pncp_client=client,
                 )
     except (PncpRateLimitError, PncpConnectionError, PncpError) as exc:
         # live/auto/cache: sem swap para sim. Só mode=sim ou chave SIM-* acima.

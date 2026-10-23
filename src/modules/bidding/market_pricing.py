@@ -41,6 +41,19 @@ _UNIT_COST_BRL: tuple[tuple[str, Decimal], ...] = (
     ("monitor", Decimal("900")),
     ("equipamento fotografico", Decimal("8500")),
     ("camera fotografica", Decimal("6500")),
+    ("camera mirrorless", Decimal("5200")),
+    ("camera", Decimal("4800")),
+    ("lente objetiva", Decimal("1400")),
+    ("lente 50mm", Decimal("1200")),
+    ("lente", Decimal("1100")),
+    ("cartao de memoria 128gb", Decimal("160")),
+    ("cartao de memoria", Decimal("120")),
+    ("cartao 128gb", Decimal("160")),
+    ("leitor de cartao", Decimal("85")),
+    ("microfone", Decimal("980")),
+    ("bateria", Decimal("420")),
+    ("bolsa fotografica", Decimal("180")),
+    ("bolsa", Decimal("170")),
     ("disco rigido", Decimal("450")),
     ("hard disk", Decimal("450")),
     ("hd ssd", Decimal("520")),
@@ -93,9 +106,24 @@ _FAMILY = re.compile(
     r"notebooks?|computadores?|desktops?|all[-\s]?in[-\s]?ones?|"
     r"nobreaks?|no[-\s]?breaks?|impressoras?(?:\s+multifuncionais?)?|"
     r"monitores?|servidores?|workstations?|estações?\s+de\s+trabalho|"
-    r"equipamentos?\s+fotogr[aá]ficos?|c[aâ]meras?\s+fotogr[aá]ficas?|"
+    r"equipamentos?\s+fotogr[aá]ficos?|"
+    r"leitores?\s+de\s+cart[aã]o|"
+    r"cart(?:[aã]o|[oõ]es?)\s+de\s+mem[oó]ria|"
+    r"c[aâ]meras?(?:\s+fotogr[aá]ficas?)?|"
+    r"lentes?(?:\s+objetivas?)?|"
+    r"microfones?|baterias?|bolsas?|"
     r"licenças?(?:\s+de\s+software)?|equipamentos?(?:\s+de\s+ti)?"
     r")\b",
+    re.IGNORECASE,
+)
+
+# Descrição oficial PNCP costuma ser CATMAT longa — extrai query de produto.
+_SPEED_MB = re.compile(
+    r"(?P<speed>\d{2,4})\s*MB/?s",
+    re.IGNORECASE,
+)
+_FOCAL_MM = re.compile(
+    r"(?P<focal>\d{1,3})\s*MM\b",
     re.IGNORECASE,
 )
 
@@ -184,7 +212,16 @@ def build_product_search_links(
 
     Nunca gera URLs de categoria (ex.: ``/hardware/ssd-2-5``).
     """
-    q = attrs.query_string.strip()
+    return build_search_links_for_query(attrs.query_string, unit_price=unit_price)
+
+
+def build_search_links_for_query(
+    query: str,
+    *,
+    unit_price: Decimal | None = None,
+) -> tuple[StoreSearchLink, ...]:
+    """URLs de busca por descrição exata do produto (não categoria)."""
+    q = _WS.sub(" ", (query or "").strip())
     if not q:
         return ()
     price = (
@@ -192,12 +229,9 @@ def build_product_search_links(
         if unit_price is not None
         else None
     )
-    # KaBuM!: busca textual
     kabum = f"https://www.kabum.com.br/busca/{quote(q)}"
-    # Mercado Livre: path com query legível
     ml_slug = quote_plus(q).replace("+", "-")
     ml = f"https://lista.mercadolivre.com.br/{ml_slug}"
-    # Amazon BR: parâmetro k=
     amazon = f"https://www.amazon.com.br/s?k={quote_plus(q)}"
     return (
         StoreSearchLink(
@@ -216,6 +250,19 @@ def build_product_search_links(
             unit_price_estimate=price,
         ),
     )
+
+
+def product_search_query(item_text: str) -> str:
+    """Query de mercado a partir da descrição oficial (exata, não categoria).
+
+    Exemplos: ``Cartão de Memória 128GB 170MB/s``, ``Lente 50mm``, ``Câmera``.
+    """
+    attrs = extract_product_attributes(item_text)
+    if attrs is not None and attrs.query_string:
+        # Enriquecer cartão / lente com atributos da descrição oficial.
+        enriched = _enrich_query_from_description(attrs.query_string, item_text)
+        return enriched
+    return _free_text_product_query(item_text)
 
 
 def catalog_unit_price(attrs: ProductAttributes) -> Decimal | None:
@@ -269,13 +316,22 @@ def resolve_market_quote(
     """Resolve cotação: atributos → catálogo (+ Grok opcional) → URLs de busca.
 
     Sem scrape ao vivo. Sem API key Grok, usa só heurística/catálogo.
+    Aceita descrição oficial longa do PNCP (ex. cartão 128GB, lente 50mm).
     """
-    attrs = extract_product_attributes(item_text)
-    if attrs is None:
+    query = product_search_query(item_text)
+    if not query:
         return None
 
-    price = catalog_unit_price(attrs)
-    source: PricingSource = "catalog"
+    attrs = extract_product_attributes(item_text)
+    price: Decimal | None = None
+    if attrs is not None:
+        price = catalog_unit_price(attrs)
+    if price is None:
+        price = unit_cost_for_family(query)
+    if price is None:
+        price = _catalog_from_free_text(item_text)
+
+    source: PricingSource = "catalog" if price is not None else "search_url"
     note_bits = [
         "Sem scrape ao vivo: URLs são buscas estruturadas com a query do produto "
         "(não páginas de categoria)."
@@ -289,18 +345,13 @@ def resolve_market_quote(
             source = "grok"
             note_bits.append("Preço de referência assistido por Grok.")
             if grok_label:
-                attrs = attrs.model_copy(
-                    update={
-                        "query_string": grok_label,
-                        "raw_label": grok_label,
-                    }
-                )
+                query = grok_label
 
+    links = build_search_links_for_query(query, unit_price=price)
     if price is None:
-        links = build_product_search_links(attrs)
         return MarketPriceQuote(
             unit_price=None,
-            query_string=attrs.query_string,
+            query_string=query,
             sources=links,
             source="search_url",
             live_scrape=_LIVE_SCRAPE_AVAILABLE,
@@ -308,10 +359,9 @@ def resolve_market_quote(
             + " Catálogo sem preço para esta família; links de busca disponíveis.",
         )
 
-    links = build_product_search_links(attrs, unit_price=price)
     return MarketPriceQuote(
         unit_price=price,
-        query_string=attrs.query_string,
+        query_string=query,
         sources=links,
         source=source,
         live_scrape=_LIVE_SCRAPE_AVAILABLE,
@@ -358,6 +408,14 @@ def _build_query_string(
         "estacao de trabalho": "Estação de trabalho",
         "equipamento fotografico": "Equipamento fotográfico",
         "camera fotografica": "Câmera fotográfica",
+        "camera": "Câmera",
+        "lente objetiva": "Lente objetiva",
+        "lente": "Lente",
+        "cartao de memoria": "Cartão de Memória",
+        "leitor de cartao": "Leitor de Cartão",
+        "microfone": "Microfone",
+        "bateria": "Bateria",
+        "bolsa": "Bolsa",
         "licenca": "Licença de software",
         "licenca de software": "Licença de software",
         "equipamento de ti": "Equipamento de TI",
@@ -370,6 +428,90 @@ def _build_query_string(
     if form_factor:
         parts.append(form_factor)
     return _WS.sub(" ", " ".join(parts)).strip()
+
+
+def _enrich_query_from_description(base_query: str, item_text: str) -> str:
+    """Acrescenta capacidade/velocidade/focal da descrição oficial à query."""
+    text = item_text or ""
+    folded = fold_text(base_query)
+    parts = [base_query.strip()]
+    if "cartao" in folded or "memoria" in folded:
+        if not re.search(r"\d+\s*GB", base_query, re.IGNORECASE):
+            cap = _CAPACITY.search(text)
+            if cap:
+                parts.append(f"{cap.group('cap')}{cap.group('unit').upper()}")
+        if not re.search(r"\d+\s*MB/?s", base_query, re.IGNORECASE):
+            speed = _SPEED_MB.search(text)
+            if speed:
+                parts.append(f"{speed.group('speed')}MB/s")
+    if "lente" in folded:
+        if not re.search(r"\d+\s*mm", base_query, re.IGNORECASE):
+            focal = _FOCAL_MM.search(text)
+            if focal:
+                parts.append(f"{focal.group('focal')}mm")
+    return _WS.sub(" ", " ".join(parts)).strip()
+
+
+def _free_text_product_query(item_text: str) -> str:
+    """Fallback quando a família regex não casa — usa rótulo curto do CATMAT."""
+    text = _WS.sub(" ", (item_text or "").strip())
+    if not text:
+        return ""
+    upper = text.upper()
+    if "CARTAO DE MEMORIA" in upper or "CARTÃO DE MEMÓRIA" in upper:
+        bits = ["Cartão de Memória"]
+        cap = _CAPACITY.search(text)
+        if cap:
+            bits.append(f"{cap.group('cap')}{cap.group('unit').upper()}")
+        speed = _SPEED_MB.search(text)
+        if speed:
+            bits.append(f"{speed.group('speed')}MB/s")
+        return " ".join(bits)
+    if "LEITOR DE CARTAO" in upper or "LEITOR DE CARTÃO" in upper:
+        return "Leitor de Cartão de Memória USB 3.0"
+    if "LENTE" in upper:
+        focal = _FOCAL_MM.search(text)
+        return f"Lente {focal.group('focal')}mm" if focal else "Lente objetiva"
+    if "MICROFONE" in upper:
+        return "Microfone lapela canal duplo"
+    if "BATERIA" in upper:
+        return "Bateria câmera fotográfica mirrorless"
+    if "CAMERA" in upper or "CÂMERA" in upper:
+        return "Câmera fotográfica digital mirrorless"
+    if "BOLSA" in upper:
+        return "Bolsa equipamento fotográfico ombro"
+    head = re.split(r"\s*[-–;:]\s*", text, maxsplit=1)[0].strip()
+    return head[:80] if head else text[:80]
+
+
+def _catalog_from_free_text(item_text: str) -> Decimal | None:
+    """Heurística de catálogo sobre descrição oficial longa."""
+    key = fold_text(item_text)
+    if not key:
+        return None
+    # Cartão 128GB tem chave dedicada.
+    if "cartao" in key and "128" in key and "gb" in key:
+        return unit_cost_for_family("cartao de memoria 128gb")
+    probes = (
+        "cartao de memoria",
+        "leitor de cartao",
+        "lente 50mm",
+        "lente objetiva",
+        "lente",
+        "microfone",
+        "bateria",
+        "camera fotografica",
+        "camera",
+        "bolsa fotografica",
+        "bolsa",
+        "equipamento fotografico",
+    )
+    for probe in probes:
+        if probe in key or all(tok in key for tok in probe.split()):
+            cost = unit_cost_for_family(probe)
+            if cost is not None:
+                return cost
+    return None
 
 
 def _normalize_family(raw: str) -> str:
@@ -405,6 +547,22 @@ def _normalize_family(raw: str) -> str:
         "equipamento fotografico": "equipamento fotografico",
         "cameras fotograficas": "camera fotografica",
         "camera fotografica": "camera fotografica",
+        "cameras": "camera",
+        "camera": "camera",
+        "lentes objetivas": "lente objetiva",
+        "lente objetiva": "lente objetiva",
+        "lentes": "lente",
+        "lente": "lente",
+        "cartoes de memoria": "cartao de memoria",
+        "cartao de memoria": "cartao de memoria",
+        "leitores de cartao": "leitor de cartao",
+        "leitor de cartao": "leitor de cartao",
+        "microfones": "microfone",
+        "microfone": "microfone",
+        "baterias": "bateria",
+        "bateria": "bateria",
+        "bolsas": "bolsa",
+        "bolsa": "bolsa",
         "licencas": "licenca",
         "licenca de software": "licenca de software",
         "licencas de software": "licenca de software",

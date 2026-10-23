@@ -1,0 +1,79 @@
+[
+  {
+    "numeroItem": 1,
+    "descricao": "BOLSA EQUIP.FOTOGRAFICO,CINEMATOGRAFICO,PROJECAO - EQUIPAMENTO: BOLSA DE OMBRO COM DIVISORIAS; MATERIA-PRIMA: NYLON; DETALHES: COM ALCAS; 10L, 10KG,; D",
+    "quantidade": 1.0,
+    "unidadeMedida": "1,00 UNIDADE",
+    "valorUnitarioEstimado": 199.9237,
+    "valorTotal": 199.92,
+    "materialOuServico": "M",
+    "materialOuServicoNome": "Material",
+    "informacaoComplementar": null
+  },
+  {
+    "numeroItem": 2,
+    "descricao": "CAMERA FOTOGRAFICA DIGITAL - VISOR: ELETRONICO/MIRRORLESS; FLASH: EXTERNO SAPATA HOT SHOE; ZOOM: CONFORME FABRICANTE; IMAGEM: JPEG E RAW A 30 FPS; ACES",
+    "quantidade": 1.0,
+    "unidadeMedida": "1,00 UNIDADE",
+    "valorUnitarioEstimado": 5711.058,
+    "valorTotal": 5711.05,
+    "materialOuServico": "M",
+    "materialOuServicoNome": "Material",
+    "informacaoComplementar": null
+  },
+  {
+    "numeroItem": 3,
+    "descricao": "LENTE OBJETIVA - COMPATIBILIDADE: CAMERA DIGITAL MIRRORLESS; DISTANCIA FOCAL: 50 MM; ABERTURA DIAFRAGMA: F/1.8;",
+    "quantidade": 1.0,
+    "unidadeMedida": "1,00 UNIDADE",
+    "valorUnitarioEstimado": 1768.5,
+    "valorTotal": 1768.5,
+    "materialOuServico": "M",
+    "materialOuServicoNome": "Material",
+    "informacaoComplementar": null
+  },
+  {
+    "numeroItem": 4,
+    "descricao": "LEITOR DE CARTAO DE MEMORIA - INTERFACE: USB 3.0 OU SUPEIROR, COMPATVIEL USB 2.0/1.0; FUNCAO: LEITURA E GRAVACAO; PADRAO SUPORTADO (1): SD/SDHC; PADRAO",
+    "quantidade": 3.0,
+    "unidadeMedida": "1,00 UNIDADE",
+    "valorUnitarioEstimado": 118.499,
+    "valorTotal": 355.49,
+    "materialOuServico": "M",
+    "materialOuServicoNome": "Material",
+    "informacaoComplementar": null
+  },
+  {
+    "numeroItem": 5,
+    "descricao": "CARTAO DE MEMORIA APLICACAO: CAMERA FOTOGRAFICA/FILMADORA; TIPO: SDXC, MINIMO CLASSE 10; CAPACIDADE: 128 GB; VELOCIDADE: LEITURA 170MB/S - GRAVACAO 90M",
+    "quantidade": 3.0,
+    "unidadeMedida": "1,00 UNIDADE",
+    "valorUnitarioEstimado": 314.1864,
+    "valorTotal": 942.55,
+    "materialOuServico": "M",
+    "materialOuServicoNome": "Material",
+    "informacaoComplementar": null
+  },
+  {
+    "numeroItem": 6,
+    "descricao": "BATERIA EQUIPAMENTO FOTOGRAFICO/CINEMATOGRAFICO - EQUIPAMENTO COMPATIVEL: CAMERA FOTOGRAFICA CANON EOS MIRRORLESS; TENSAO: 10,8 V; AMPERAGEM: 2700 MAH;",
+    "quantidade": 1.0,
+    "unidadeMedida": "1,00 UNIDADE",
+    "valorUnitarioEstimado": 558.5387,
+    "valorTotal": 558.53,
+    "materialOuServico": "M",
+    "materialOuServicoNome": "Material",
+    "informacaoComplementar": null
+  },
+  {
+    "numeroItem": 7,
+    "descricao": "MICROFONE COM TRANSMISSOR/RECEPTOR - IDENTIFICACAO: PORTATIL, LAPELA, CANAL DUPLO; COMPATIBILIDADE: DISPOSITIVOS ELETRONICOS; COMPONENTES: RECEPTOR E T",
+    "quantidade": 2.0,
+    "unidadeMedida": "1,00 UNIDADE",
+    "valorUnitarioEstimado": 1373.5325,
+    "valorTotal": 2747.06,
+    "materialOuServico": "M",
+    "materialOuServicoNome": "Material",
+    "informacaoComplementar": null
+  }
+]

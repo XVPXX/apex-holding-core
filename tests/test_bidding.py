@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import unittest
 from datetime import datetime
 from decimal import Decimal
+from pathlib import Path
 
 import requests
 
@@ -20,6 +22,7 @@ from src.modules.bidding.arbitrage_engine import (
     compute_item_margin_pct,
     evaluate_lot_arbitrage,
     isolate_lot_items,
+    isolate_official_items,
 )
 from src.modules.bidding.market_matcher import (
     arbitration_from_audit,
@@ -32,6 +35,7 @@ from src.modules.bidding.market_matcher import (
 from src.modules.bidding.market_pricing import (
     build_product_search_links,
     extract_product_attributes,
+    product_search_query,
     resolve_market_quote,
 )
 from src.modules.bidding.pncp_client import (
@@ -39,6 +43,7 @@ from src.modules.bidding.pncp_client import (
     BRAZIL_UFS,
     DEEP_QUERY_MAX_PAGES,
     DEFAULT_HTTP_TIMEOUT,
+    ITENS_URL_TEMPLATE,
     PROPOSTA_MAX_PAGES,
     PROPOSTA_URL,
     SEARCH_URL,
@@ -49,9 +54,18 @@ from src.modules.bidding.pncp_client import (
     PncpRateLimitError,
     PncpResponseCache,
     compute_backoff_seconds,
+    edital_public_url_for_control,
     filter_active_notices,
+    parse_control_number,
+    parse_lot_items,
     parse_retry_after,
     parse_search_notice,
+    short_item_label,
+)
+
+PMMG_CONTROL = "16695025000197-1-001135/2026"
+PMMG_FIXTURE = (
+    Path(__file__).resolve().parent / "fixtures" / "pmmg_1135_2026_itens.json"
 )
 from src.modules.bidding.slack_notifier import (
     dispatch_opportunity_to_slack,
@@ -90,7 +104,7 @@ class _Response:
     def __init__(
         self,
         status_code: int,
-        payload: dict | None = None,
+        payload: dict | list | None = None,
         *,
         invalid_json: bool = False,
         headers: dict[str, str] | None = None,
@@ -106,13 +120,17 @@ class _Response:
             self.content = b""
         elif status_code == 429 and payload is None:
             self.content = b"Too Many Requests"
+        elif isinstance(payload, list):
+            self.content = b"[]"
         else:
             self.content = b"{}"
 
-    def json(self) -> dict:
+    def json(self) -> dict | list:
         if self._invalid_json:
             raise ValueError("invalid")
-        return self._payload or {}
+        if self._payload is None:
+            return {}
+        return self._payload
 
 
 class _Session:
@@ -124,7 +142,10 @@ class _Session:
         self.calls.append(
             {"url": url, "params": params, "timeout": timeout, "headers": headers}
         )
-        return self._handler(params)
+        try:
+            return self._handler(params, url=url)
+        except TypeError:
+            return self._handler(params)
 
 
 class _Xai:
@@ -1227,6 +1248,145 @@ class AutoScannerTests(unittest.TestCase):
         self.assertEqual(len(report.hits), 1)
         self.assertFalse(report.hits[0].dispatched)
         self.assertEqual(called["n"], 0)
+
+
+class PncpOfficialItemsTests(unittest.TestCase):
+    """Itens oficiais PNCP — PMMG 1135/2026 (7 linhas) via fixture HTTP."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.fixture = json.loads(PMMG_FIXTURE.read_text(encoding="utf-8"))
+        assert isinstance(cls.fixture, list)
+        assert len(cls.fixture) == 7
+
+    def test_parse_control_number_pmmg_1135(self) -> None:
+        parts = parse_control_number(PMMG_CONTROL)
+        self.assertIsNotNone(parts)
+        assert parts is not None
+        self.assertEqual(parts.cnpj, "16695025000197")
+        self.assertEqual(parts.ano, 2026)
+        self.assertEqual(parts.sequencial, 1135)
+        self.assertEqual(parts.modality, 1)
+        self.assertEqual(
+            edital_public_url_for_control(PMMG_CONTROL),
+            "https://pncp.gov.br/app/editais/16695025000197/2026/1135",
+        )
+
+    def test_parse_lot_items_fixture_has_seven_expected_labels(self) -> None:
+        items = parse_lot_items(self.fixture)
+        self.assertEqual(len(items), 7)
+        labels = [item.short_label for item in items]
+        self.assertEqual(
+            labels,
+            [
+                "Bolsa",
+                "Câmera",
+                "Lente 50mm",
+                "Leitor",
+                "Cartão 128GB",
+                "Bateria",
+                "Microfone",
+            ],
+        )
+        # Cartão: qty 3, unitário órgão, total linha
+        card = items[4]
+        self.assertEqual(card.quantity, Decimal("3"))
+        self.assertEqual(card.unit_estimate, Decimal("314.1864"))
+        self.assertEqual(card.line_total, Decimal("942.55"))
+        self.assertIn("128", card.description)
+        self.assertIn("170MB", card.description.upper().replace(" ", ""))
+
+    def test_consultar_itens_mocked_http_fixture(self) -> None:
+        expected_url = ITENS_URL_TEMPLATE.format(
+            cnpj="16695025000197",
+            ano=2026,
+            sequencial=1135,
+        )
+
+        def handler(params, url=None):
+            self.assertIn("/orgaos/16695025000197/compras/2026/1135/itens", url or "")
+            return _Response(200, self.fixture)
+
+        session = _Session(handler)
+        client = PncpClient(session=session, use_cache=False, max_retries=0)  # type: ignore[arg-type]
+        items = client.consultar_itens(PMMG_CONTROL)
+        self.assertEqual(len(items), 7)
+        self.assertEqual(session.calls[0]["url"], expected_url)
+        self.assertEqual(
+            [short_item_label(i.description) for i in items],
+            ["Bolsa", "Câmera", "Lente 50mm", "Leitor", "Cartão 128GB", "Bateria", "Microfone"],
+        )
+
+    def test_official_items_arbitrage_per_item_not_lot_vs_sku(self) -> None:
+        items = parse_lot_items(self.fixture)
+        edital_total = sum(
+            (i.line_total for i in items if i.line_total is not None),
+            Decimal("0"),
+        )
+        notice = BiddingNotice(
+            control_number=PMMG_CONTROL,
+            object_text="Aquisição de equipamentos fotográficos — PMMG 1135/2026",
+            estimated_value=edital_total,
+            agency_name="PMMG",
+            uf="MG",
+            source_url=edital_public_url_for_control(PMMG_CONTROL),
+        )
+        result = evaluate_lot_arbitrage(notice, official_items=items)
+        self.assertEqual(len(result.line_items), 7)
+        # Cada linha carrega qty + unitário órgão + total.
+        for line, official in zip(result.line_items, items, strict=True):
+            self.assertEqual(Decimal(line.quantity), official.quantity)
+            self.assertEqual(line.estimated_unit_value, official.unit_estimate)
+            self.assertEqual(line.estimated_line_value, official.line_total)
+            self.assertIsNotNone(line.market_line_cost)
+            # Query específica do produto — não categoria genérica.
+            self.assertTrue(line.query_string)
+            for src in line.sources:
+                self.assertFalse(is_category_url(src.url))
+                self.assertTrue(
+                    "busca" in src.url
+                    or "mercadolivre" in src.url
+                    or "amazon.com.br/s?k=" in src.url
+                )
+        # Cartão: busca por descrição exata (128GB + velocidade).
+        card_line = result.line_items[4]
+        self.assertIn("128", card_line.query_string)
+        q = product_search_query(items[4].description)
+        self.assertIn("Cartão", q)
+        self.assertIn("128GB", q)
+
+        # Margem lote = ((Valor Total Edital − Custo Total) / Valor Total) × 100
+        assert result.estimated_acquisition_cost is not None
+        expected_margin = compute_item_margin_pct(
+            edital_total, result.estimated_acquisition_cost
+        )
+        self.assertEqual(result.estimated_gross_margin_pct, expected_margin)
+        # Nunca lote vs um único SKU (ex. só o cartão).
+        card_only = result.line_items[4].market_line_cost
+        assert card_only is not None
+        inflated = compute_item_margin_pct(edital_total, card_only)
+        self.assertNotEqual(result.estimated_gross_margin_pct, inflated)
+        self.assertLess(result.estimated_gross_margin_pct or Decimal("0"), inflated)
+
+        panel = build_arbitration_panel(notice, official_items=items)
+        payload = panel_to_dict(panel)
+        self.assertEqual(len(payload["line_items"]), 7)
+        self.assertEqual(
+            notice.source_url,
+            "https://pncp.gov.br/app/editais/16695025000197/2026/1135",
+        )
+        # Painel expõe unitário/total do órgão (BRL com 2 casas).
+        self.assertEqual(payload["line_items"][0]["organ_unit_estimate"], "199.92")
+        self.assertEqual(payload["line_items"][0]["organ_line_total"], "199.92")
+
+    def test_isolate_official_items_matches_fixture_count(self) -> None:
+        items = parse_lot_items(self.fixture)
+        lines = isolate_official_items(items)
+        self.assertEqual(len(lines), 7)
+        keys = " ".join(line.product_key for line in lines)
+        self.assertIn("bolsa", keys)
+        self.assertIn("camera", keys)
+        self.assertIn("cartao", keys)
 
 
 if __name__ == "__main__":
