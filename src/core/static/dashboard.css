@@ -852,6 +852,41 @@ a.control-link:hover {
   padding: 2rem 1rem;
 }
 
+.live-fetch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  padding: 0.35rem 0.5rem;
+  max-width: 36rem;
+  margin: 0 auto;
+}
+
+.live-fetch-spinner {
+  width: 1.15rem;
+  height: 1.15rem;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 2px solid rgba(196, 168, 110, 0.22);
+  border-top-color: var(--accent-bright, #c4a86e);
+  animation: live-spin 0.75s linear infinite;
+}
+
+.live-fetch-label {
+  text-align: left;
+  font-size: 0.92rem;
+  font-weight: 520;
+  letter-spacing: 0.01em;
+  color: var(--ink);
+  line-height: 1.35;
+}
+
+@keyframes live-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .quick-chips {
   display: flex;
   flex-wrap: wrap;

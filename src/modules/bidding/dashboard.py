@@ -125,6 +125,10 @@ class DashboardResult(BaseModel):
     fallback_reason: str | None = None
     metrics: DashboardMetrics = Field(default_factory=DashboardMetrics)
     available_ufs: tuple[str, ...] = Field(default_factory=tuple)
+    # Hybrid search: true when empty SQLite miss triggered an immediate PNCP call.
+    live_fetch: bool = False
+    # True when live results were upserted into SQLite during this request.
+    hydrated_from_live: bool = False
 
 
 class NoticeDetail(BaseModel):
@@ -523,16 +527,17 @@ def load_dashboard(
     db_cache: BiddingDbCache | None = None,
     prefer_sqlite: bool = True,
 ) -> DashboardResult:
-    """Lista avisos: **SQLite local primeiro** (alvo <50ms), senão PNCP live.
+    """Lista avisos: **híbrido** SQLite → PNCP live → upsert.
 
-    Com termo (`filters.search`): busca nativa do portal (`?q=` + `&uf=` opcional,
-    **sem datas no HTTP**) até `DEEP_QUERY_MAX_PAGES`. Com UF **sem** termo:
-    paginação em `/contratacoes/proposta?uf=&dataFinal=` até `PROPOSTA_MAX_PAGES`.
-    Sem termo nem UF: varredura de propostas abertas (mesmo endpoint).
+    1. Consulta SQLite local com o termo e/ou UF (alvo <50ms).
+    2. Se a consulta local devolver **0 itens** → chamada **imediata** ao PNCP
+       oficial (`?q=`±`uf` sem datas no HTTP; UF-only → proposta paginada).
+    3. Auto-persist (upsert) dos resultados live no SQLite.
+    4. Resposta com `source` (`sqlite`|`live`) + `live_fetch` /
+       `hydrated_from_live` quando o passo 2 rodou.
 
-    Quando o cache SQLite tem dados, **não** chama a rede (preenchido pelo
-    `pncp_sync_worker`). Cache vazio → fetch live opcional + upsert no SQLite.
     `live`/`auto`: **nunca** caem para mocks `sim`. `sim` só via env/`mode=`.
+    Falha PNCP após cache miss → erro (sem fallback sim).
     """
     if filters.status not in ("all", "active", "closed"):
         raise PncpError("status deve ser all, active ou closed.")
@@ -552,23 +557,22 @@ def load_dashboard(
             truncated=False,
             local_search=True,
             grok_client=grok_client,
+            live_fetch=False,
+            hydrated_from_live=False,
         )
 
     cache = db_cache if db_cache is not None else _default_db_cache()
     if prefer_sqlite and cache is not None:
         try:
-            cached_count = cache.count_notices()
-        except Exception as exc:  # pragma: no cover - disk/engine guardrail
-            LOGGER.warning("dashboard.sqlite_unavailable error=%s", exc)
-            cached_count = 0
-        if cached_count > 0:
-            # Pool local: filtros finos em memória (datas/valor/status). Sem rede.
             notices = cache.query(
                 search=filters.search or "",
                 uf=filters.uf or "",
             )
-            # Sem termo no SQL → local_search aplica matches_search; com termo
-            # no query SQL já restringimos, mas ainda aplicamos filtros de status etc.
+        except Exception as exc:  # pragma: no cover - disk/engine guardrail
+            LOGGER.warning("dashboard.sqlite_unavailable error=%s", exc)
+            notices = []
+        if notices:
+            # Hit local para o termo/UF (ou pool completo sem escopo). Sem rede.
             return _result_from_notices(
                 notices,
                 filters,
@@ -580,7 +584,10 @@ def load_dashboard(
                 local_search=True,
                 grok_client=grok_client,
                 fallback_reason=None,
+                live_fetch=False,
+                hydrated_from_live=False,
             )
+        # 0 itens no SQLite para este termo/UF (ou DB vazio) → live imediato.
 
     client = pncp_client or PncpClient(use_cache=True)
     # live / auto / cache: falha PNCP → erro claro (sem swap silencioso para sim).
@@ -593,10 +600,12 @@ def load_dashboard(
             exc,
         )
         raise
+    hydrated = False
     # Popula SQLite para as próximas leituras instantâneas.
     if cache is not None and scan.items:
         try:
             cache.upsert_notices(scan.items)
+            hydrated = True
         except Exception as exc:  # pragma: no cover
             LOGGER.warning("dashboard.sqlite_upsert_failed error=%s", exc)
     source: DataSource = _map_scan_source(scan.source)
@@ -608,6 +617,8 @@ def load_dashboard(
         mode=resolved,
         local_search=not term_query,
         grok_client=grok_client,
+        live_fetch=True,
+        hydrated_from_live=hydrated,
     )
 
 
@@ -788,6 +799,8 @@ def _result_from_scan(
     fallback_reason: str | None = None,
     local_search: bool = True,
     grok_client: GrokClient | None = None,
+    live_fetch: bool = False,
+    hydrated_from_live: bool = False,
 ) -> DashboardResult:
     return _result_from_notices(
         scan.items,
@@ -800,6 +813,8 @@ def _result_from_scan(
         fallback_reason=fallback_reason,
         local_search=local_search,
         grok_client=grok_client,
+        live_fetch=live_fetch,
+        hydrated_from_live=hydrated_from_live,
     )
 
 
@@ -815,6 +830,8 @@ def _result_from_notices(
     fallback_reason: str | None = None,
     local_search: bool = True,
     grok_client: GrokClient | None = None,
+    live_fetch: bool = False,
+    hydrated_from_live: bool = False,
 ) -> DashboardResult:
     remember_notices(notices)
     # UFs disponíveis a partir do pool pré-filtro de UF (após TI/status/search)
@@ -852,6 +869,8 @@ def _result_from_notices(
         fallback_reason=fallback_reason,
         metrics=build_metrics(matched, today=today),
         available_ufs=available_ufs(pre_uf),
+        live_fetch=live_fetch,
+        hydrated_from_live=hydrated_from_live,
     )
 
 

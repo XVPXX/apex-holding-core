@@ -218,6 +218,8 @@ class DbCacheTests(unittest.TestCase):
             mode="live",
         )
         self.assertEqual(result.source, "sqlite")
+        self.assertFalse(result.live_fetch)
+        self.assertFalse(result.hydrated_from_live)
         self.assertEqual(result.matched, 1)
         self.assertEqual(result.items[0].control_number, "L1")
         self.assertIsNotNone(result.items[0].seconds_remaining)
@@ -243,8 +245,123 @@ class DbCacheTests(unittest.TestCase):
             mode="live",
         )
         self.assertEqual(result.source, "live")
+        self.assertTrue(result.live_fetch)
+        self.assertTrue(result.hydrated_from_live)
         self.assertGreaterEqual(self.cache.count_notices(), 1)
         self.assertIsNotNone(self.cache.get_by_control("N1"))
+
+    def test_hybrid_term_miss_live_upsert_then_sqlite_hit(self) -> None:
+        """SQLite vazio para o termo → live mock → upsert → 2ª chamada só sqlite."""
+        # Pool local com avisos irrelevantes (não batem "impressora").
+        self.cache.upsert_notices(
+            [
+                _notice("OTHER-1", "Aquisição de notebooks Dell", uf="MG"),
+                _notice("OTHER-2", "Contratação de limpeza", uf="SP"),
+            ]
+        )
+        live_notice = _notice(
+            "IMP-1",
+            "Aquisição de impressora multifuncional laser",
+            uf="MG",
+            value="8500.00",
+        )
+        client = MagicMock()
+        client.buscar_periodo.return_value = BiddingScan(
+            items=[live_notice], pages_read=1, source="live"
+        )
+
+        first = load_dashboard(
+            DashboardFilters(
+                data_inicial="",
+                data_final="",
+                search="impressora",
+                status="active",
+                uf="",
+            ),
+            pncp_client=client,
+            db_cache=self.cache,
+            today=datetime(2026, 10, 22).date(),
+            mode="live",
+        )
+        self.assertEqual(first.source, "live")
+        self.assertTrue(first.live_fetch)
+        self.assertTrue(first.hydrated_from_live)
+        self.assertEqual(first.matched, 1)
+        self.assertEqual(first.items[0].control_number, "IMP-1")
+        client.buscar_periodo.assert_called_once()
+        self.assertIsNotNone(self.cache.get_by_control("IMP-1"))
+
+        class _FailPncp:
+            def buscar_periodo(self, *args, **kwargs):  # noqa: ANN002
+                raise AssertionError("2ª chamada deve servir SQLite sem rede")
+
+            def consultar_periodo(self, *args, **kwargs):  # noqa: ANN002
+                raise AssertionError("2ª chamada deve servir SQLite sem rede")
+
+        second = load_dashboard(
+            DashboardFilters(
+                data_inicial="",
+                data_final="",
+                search="impressora",
+                status="active",
+                uf="",
+            ),
+            pncp_client=_FailPncp(),  # type: ignore[arg-type]
+            db_cache=self.cache,
+            today=datetime(2026, 10, 22).date(),
+            mode="live",
+        )
+        self.assertEqual(second.source, "sqlite")
+        self.assertFalse(second.live_fetch)
+        self.assertFalse(second.hydrated_from_live)
+        self.assertEqual(second.matched, 1)
+        self.assertEqual(second.items[0].control_number, "IMP-1")
+
+    def test_hybrid_uf_miss_triggers_live_proposta(self) -> None:
+        """UF sem hits no SQLite → proposta live + flags de hidratação."""
+        self.cache.upsert_notices([_notice("SP-1", "Notebooks", uf="SP")])
+        live = [_notice("RJ-1", "Notebooks escolares", uf="RJ")]
+        client = MagicMock()
+        client.consultar_periodo.return_value = BiddingScan(
+            items=live, pages_read=2, source="live"
+        )
+        result = load_dashboard(
+            DashboardFilters(
+                data_inicial="",
+                data_final="",
+                search="",
+                status="active",
+                uf="RJ",
+            ),
+            pncp_client=client,
+            db_cache=self.cache,
+            today=datetime(2026, 10, 22).date(),
+            mode="live",
+        )
+        self.assertEqual(result.source, "live")
+        self.assertTrue(result.live_fetch)
+        self.assertTrue(result.hydrated_from_live)
+        self.assertEqual(result.items[0].control_number, "RJ-1")
+        client.consultar_periodo.assert_called_once()
+        self.assertIsNotNone(self.cache.get_by_control("RJ-1"))
+
+    def test_hybrid_live_failure_after_empty_cache_raises(self) -> None:
+        """live/auto: falha PNCP após miss → erro (sem SIM)."""
+        client = MagicMock()
+        client.buscar_periodo.side_effect = PncpConnectionError("PNCP offline")
+        with self.assertRaises(PncpConnectionError):
+            load_dashboard(
+                DashboardFilters(
+                    data_inicial="",
+                    data_final="",
+                    search="nobreak",
+                    status="active",
+                ),
+                pncp_client=client,
+                db_cache=self.cache,
+                today=datetime(2026, 10, 22).date(),
+                mode="live",
+            )
 
     def test_detail_from_sqlite(self) -> None:
         self.cache.upsert_notices([_notice("D1", "SSD NVMe", uf="MG")])

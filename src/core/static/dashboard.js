@@ -632,14 +632,39 @@
     }
   }
 
+  const LIVE_PNCP_MSG =
+    "Consultando Portal do Governo Federal em Tempo Real...";
+
+  function mayHitLivePncp() {
+    const q = (els.search && els.search.value ? els.search.value : "").trim();
+    const uf = (els.uf && els.uf.value ? els.uf.value : "").trim();
+    return Boolean(q || uf);
+  }
+
+  function showLiveLoadingState() {
+    setSummary(LIVE_PNCP_MSG);
+    if (!els.body) return;
+    els.body.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">
+      <div class="live-fetch" role="status" aria-live="polite">
+        <span class="live-fetch-spinner" aria-hidden="true"></span>
+        <span class="live-fetch-label">${LIVE_PNCP_MSG}</span>
+      </div>
+    </td></tr>`;
+  }
+
   async function loadBids() {
     if (activeView !== "radar") {
       setView("radar");
     }
     if (els.error) els.error.hidden = true;
-    setSummary("Consultando PNCP…");
-    if (els.body) {
-      els.body.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">Carregando…</td></tr>`;
+    const expectLive = mayHitLivePncp();
+    if (expectLive) {
+      showLiveLoadingState();
+    } else {
+      setSummary("Consultando cache local…");
+      if (els.body) {
+        els.body.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">Carregando…</td></tr>`;
+      }
     }
 
     const params = new URLSearchParams({
@@ -673,13 +698,17 @@
       const uf = els.uf.value.trim();
       const via = q ? ` · q=${q}` : uf ? ` · uf=${uf}` : " · período";
       const source = payload.source ? ` · ${payload.source}` : "";
+      const liveTag =
+        payload.live_fetch || payload.hydrated_from_live
+          ? " · live"
+          : "";
       const fallback = payload.fallback_reason ? " · fallback" : "";
       const matchedCount =
         payload.metrics && payload.metrics.matched != null
           ? payload.metrics.matched
           : payload.matched;
       setSummary(
-        `${matchedCount} · ${payload.scanned} lidas${truncated}${via}${source}${fallback}`
+        `${matchedCount} · ${payload.scanned} lidas${truncated}${via}${source}${liveTag}${fallback}`
       );
       setActiveChip(q || null);
     } catch (err) {
