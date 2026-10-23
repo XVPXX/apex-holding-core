@@ -656,7 +656,10 @@
     if (activeView !== "radar") {
       setView("radar");
     }
-    if (els.error) els.error.hidden = true;
+    if (els.error) {
+      els.error.hidden = true;
+      els.error.classList.remove("is-soft");
+    }
     const expectLive = mayHitLivePncp();
     if (expectLive) {
       showLiveLoadingState();
@@ -711,6 +714,11 @@
         `${matchedCount} · ${payload.scanned} lidas${truncated}${via}${source}${liveTag}${fallback}`
       );
       setActiveChip(q || null);
+      if (payload.fallback_reason && els.error) {
+        els.error.hidden = false;
+        els.error.classList.add("is-soft");
+        els.error.textContent = payload.fallback_reason;
+      }
     } catch (err) {
       if (els.body) {
         els.body.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">Falha ao carregar.</td></tr>`;
@@ -720,6 +728,7 @@
       lastItems = [];
       if (els.error) {
         els.error.hidden = false;
+        els.error.classList.remove("is-soft");
         els.error.textContent = err.message || String(err);
       }
     }

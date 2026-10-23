@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 from src.modules.bidding.dashboard import (
+    CATEGORY_CHIP_QUERIES,
     DashboardFilters,
     clear_notice_index,
     load_dashboard,
@@ -349,29 +350,120 @@ class DbCacheTests(unittest.TestCase):
         client.consultar_periodo.assert_called_once()
         self.assertIsNotNone(self.cache.get_by_control("RJ-1"))
 
-    def test_hybrid_live_failure_after_empty_cache_raises(self) -> None:
-        """live/auto: proposta + portal (1×) falham após miss → erro (sem SIM)."""
+    def test_hybrid_live_failure_after_empty_cache_soft_empty(self) -> None:
+        """live: proposta + portal falham e cache vazio → 200 soft vazio (sem SIM)."""
         client = MagicMock()
         client.consultar_periodo.side_effect = PncpConnectionError(
             "Falha de conexão com o servidor público do PNCP."
         )
         client.buscar.side_effect = PncpConnectionError("PNCP offline")
-        with self.assertRaises(PncpConnectionError):
-            load_dashboard(
-                DashboardFilters(
-                    data_inicial="",
-                    data_final="",
-                    search="nobreak",
-                    status="active",
-                ),
-                pncp_client=client,
-                db_cache=self.cache,
-                today=datetime(2026, 10, 22).date(),
-                mode="live",
-            )
+        result = load_dashboard(
+            DashboardFilters(
+                data_inicial="",
+                data_final="",
+                search="nobreak",
+                status="active",
+            ),
+            pncp_client=client,
+            db_cache=self.cache,
+            today=datetime(2026, 10, 22).date(),
+            mode="live",
+        )
+        self.assertEqual(result.source, "sqlite")
+        self.assertEqual(result.matched, 0)
+        self.assertTrue(result.live_fetch)
+        self.assertFalse(result.hydrated_from_live)
+        self.assertIsNotNone(result.fallback_reason)
+        self.assertIn("cache local", result.fallback_reason or "")
         client.consultar_periodo.assert_called_once()
         client.buscar.assert_called_once()
         client.buscar_periodo.assert_not_called()
+
+    def test_hybrid_live_failure_falls_back_to_exact_sqlite(self) -> None:
+        """prefer_sqlite=False → live falha → soft fallback devolve hits SQLite do termo."""
+        self.cache.upsert_notices(
+            [
+                _notice(
+                    "TEC-1",
+                    "Contratação de serviços de tecnologia da informação",
+                    uf="MG",
+                ),
+                _notice("LIM-1", "Contratação de limpeza predial", uf="SP"),
+            ]
+        )
+        client = MagicMock()
+        client.consultar_periodo.side_effect = PncpConnectionError("timeout PNCP")
+        client.buscar.side_effect = PncpConnectionError("timeout PNCP")
+        result = load_dashboard(
+            DashboardFilters(
+                data_inicial="",
+                data_final="",
+                search="tecnologia",
+                status="active",
+            ),
+            pncp_client=client,
+            db_cache=self.cache,
+            prefer_sqlite=False,
+            today=datetime(2026, 10, 22).date(),
+            mode="live",
+        )
+        self.assertEqual(result.source, "sqlite")
+        self.assertTrue(result.fallback_reason)
+        self.assertTrue(result.live_fetch)
+        self.assertFalse(result.hydrated_from_live)
+        self.assertEqual(result.matched, 1)
+        self.assertEqual(result.items[0].control_number, "TEC-1")
+        self.assertIn("cache local", result.fallback_reason or "")
+        client.consultar_periodo.assert_called_once()
+
+    def test_hybrid_live_failure_best_effort_fold_match(self) -> None:
+        """Chip ASCII `saude` vs objeto `saúde`: SQL LIKE miss → fold best-effort."""
+        self.cache.upsert_notices(
+            [
+                _notice(
+                    "SAU-1",
+                    "Aquisição de insumos de saúde hospitalar",
+                    uf="RJ",
+                ),
+            ]
+        )
+        client = MagicMock()
+        client.consultar_periodo.side_effect = PncpConnectionError("timeout PNCP")
+        client.buscar.side_effect = PncpConnectionError("timeout PNCP")
+        result = load_dashboard(
+            DashboardFilters(
+                data_inicial="",
+                data_final="",
+                search="saude",
+                status="active",
+            ),
+            pncp_client=client,
+            db_cache=self.cache,
+            today=datetime(2026, 10, 22).date(),
+            mode="live",
+        )
+        self.assertEqual(result.source, "sqlite")
+        self.assertTrue(result.fallback_reason)
+        self.assertTrue(result.live_fetch)
+        self.assertGreaterEqual(result.matched, 1)
+        self.assertEqual(result.items[0].control_number, "SAU-1")
+
+    def test_category_chip_query_tokens_are_short(self) -> None:
+        """Atalhos do Radar usam tokens curtos (evita timeout PNCP)."""
+        self.assertEqual(
+            CATEGORY_CHIP_QUERIES,
+            {
+                "Tecnologia & TI": "tecnologia",
+                "Obras & Engenharia": "obra",
+                "Veículos & Autopeças": "veiculo",
+                "Saúde & Insumos": "saude",
+                "Serviços Gerais": "servicos",
+            },
+        )
+        for query in CATEGORY_CHIP_QUERIES.values():
+            self.assertEqual(len(query.split()), 1)
+            self.assertEqual(query, query.casefold())
+            self.assertNotIn(" ", query)
 
     def test_term_search_prefers_proposta_q_primary(self) -> None:
         """Primário: `/contratacoes/proposta?q=` (1 página) — sem portal multipage."""
@@ -479,25 +571,27 @@ class DbCacheTests(unittest.TestCase):
         client.buscar_periodo.assert_not_called()
 
     def test_term_search_does_not_paginate_dead_portal(self) -> None:
-        """Proposta falha → portal 1× falha → raise; zero buscar_periodo."""
+        """Proposta falha → portal 1× falha → soft SQLite; zero buscar_periodo."""
         client = MagicMock()
         client.consultar_periodo.side_effect = PncpConnectionError("proposta down")
         client.buscar.side_effect = PncpConnectionError(
             "Falha de conexão com o servidor público do PNCP."
         )
-        with self.assertRaises(PncpConnectionError):
-            load_dashboard(
-                DashboardFilters(
-                    data_inicial="",
-                    data_final="",
-                    search="impressora",
-                    status="active",
-                ),
-                pncp_client=client,
-                db_cache=self.cache,
-                today=datetime(2026, 10, 22).date(),
-                mode="live",
-            )
+        result = load_dashboard(
+            DashboardFilters(
+                data_inicial="",
+                data_final="",
+                search="impressora",
+                status="active",
+            ),
+            pncp_client=client,
+            db_cache=self.cache,
+            today=datetime(2026, 10, 22).date(),
+            mode="live",
+        )
+        self.assertEqual(result.source, "sqlite")
+        self.assertTrue(result.fallback_reason)
+        self.assertEqual(result.matched, 0)
         self.assertEqual(client.buscar.call_count, 1)
         client.buscar_periodo.assert_not_called()
 

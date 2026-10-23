@@ -52,6 +52,18 @@ SortMode = Literal["close_asc", "value_desc"]
 DataSource = Literal["live", "cache", "sim", "sqlite"]
 DashboardMode = Literal["live", "cache", "sim", "auto"]
 
+# Tokens curtos dos atalhos do Radar — evita timeout PNCP em queries longas.
+# Mantidos em sync com `data-q` em `src/core/static/dashboard.html`.
+CATEGORY_CHIP_QUERIES: dict[str, str] = {
+    "Tecnologia & TI": "tecnologia",
+    "Obras & Engenharia": "obra",
+    "Veículos & Autopeças": "veiculo",
+    "Saúde & Insumos": "saude",
+    "Serviços Gerais": "servicos",
+}
+
+_SQLITE_BEST_EFFORT_LIMIT = 500
+
 _NOTICE_LOCK = threading.Lock()
 _NOTICE_BY_CONTROL: dict[str, BiddingNotice] = {}
 
@@ -538,7 +550,9 @@ def load_dashboard(
        `hydrated_from_live` quando o passo 2 rodou.
 
     `live`/`auto`: **nunca** caem para mocks `sim`. `sim` só via env/`mode=`.
-    Falha PNCP após cache miss → erro (sem fallback sim).
+    Falha PNCP após cache miss → soft fallback SQLite (termo / best-effort
+    fold-aware); se o cache não tiver nada útil → lista vazia com
+    `fallback_reason` (HTTP 200), sem 502 e sem SIM.
     """
     if filters.status not in ("all", "active", "closed"):
         raise PncpError("status deve ser all, active ou closed.")
@@ -591,16 +605,23 @@ def load_dashboard(
         # 0 itens no SQLite para este termo/UF (ou DB vazio) → live imediato.
 
     client = pncp_client or PncpClient(use_cache=True)
-    # live / auto / cache: falha PNCP → erro claro (sem swap silencioso para sim).
+    # live / auto / cache: falha PNCP → SQLite soft (nunca SIM).
     try:
         scan = _fetch_scan(client, filters, today=today)
     except (PncpRateLimitError, PncpConnectionError, PncpError) as exc:
         LOGGER.warning(
-            "dashboard.pncp_failure mode=%s (sem fallback sim) error=%s",
+            "dashboard.pncp_failure mode=%s soft_sqlite_fallback error=%s",
             resolved,
             exc,
         )
-        raise
+        return _soft_sqlite_fallback_result(
+            cache,
+            filters,
+            today=today,
+            mode=resolved,
+            grok_client=grok_client,
+            live_error=exc,
+        )
     hydrated = False
     # Popula SQLite para as próximas leituras instantâneas.
     if cache is not None and scan.items:
@@ -620,6 +641,81 @@ def load_dashboard(
         grok_client=grok_client,
         live_fetch=True,
         hydrated_from_live=hydrated,
+    )
+
+
+def _sqlite_soft_fallback_notices(
+    cache: BiddingDbCache | None,
+    filters: DashboardFilters,
+) -> list[BiddingNotice]:
+    """Termo/UF exato no SQLite; senão best-effort fold-aware no pool local."""
+    if cache is None:
+        return []
+    try:
+        exact = cache.query(
+            search=filters.search or "",
+            uf=filters.uf or "",
+        )
+    except Exception as exc:  # pragma: no cover
+        LOGGER.warning("dashboard.sqlite_fallback_exact_failed error=%s", exc)
+        exact = []
+    if exact:
+        return exact
+
+    term = (filters.search or "").strip()
+    if not term:
+        return []
+
+    try:
+        pool = cache.query(
+            search="",
+            uf=filters.uf or "",
+            limit=_SQLITE_BEST_EFFORT_LIMIT,
+        )
+    except Exception as exc:  # pragma: no cover
+        LOGGER.warning("dashboard.sqlite_fallback_pool_failed error=%s", exc)
+        return []
+    return [notice for notice in pool if matches_search(notice, term)]
+
+
+def _soft_sqlite_fallback_result(
+    cache: BiddingDbCache | None,
+    filters: DashboardFilters,
+    *,
+    today: date | None,
+    mode: DashboardMode,
+    grok_client: GrokClient | None,
+    live_error: Exception,
+) -> DashboardResult:
+    """Após falha PNCP: devolve hits SQLite (ou vazio) com aviso suave — sem SIM."""
+    notices = _sqlite_soft_fallback_notices(cache, filters)
+    if notices:
+        reason = (
+            "PNCP indisponível ou timeout — exibindo resultados do cache local."
+        )
+    else:
+        reason = (
+            "PNCP indisponível ou timeout — nenhum resultado no cache local "
+            "para este filtro."
+        )
+    LOGGER.info(
+        "dashboard.soft_sqlite_fallback hits=%s error=%s",
+        len(notices),
+        live_error,
+    )
+    return _result_from_notices(
+        notices,
+        filters,
+        today=today,
+        source="sqlite",
+        mode=mode,
+        pages_read=0,
+        truncated=False,
+        local_search=True,
+        grok_client=grok_client,
+        fallback_reason=reason,
+        live_fetch=True,
+        hydrated_from_live=False,
     )
 
 

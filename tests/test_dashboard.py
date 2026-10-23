@@ -15,6 +15,7 @@ from urllib.parse import quote, urlencode
 from config.settings import SettingsError
 from src.core.dashboard_app import create_handler
 from src.modules.bidding.dashboard import (
+    CATEGORY_CHIP_QUERIES,
     DashboardFilters,
     apply_dashboard_filters,
     clear_notice_index,
@@ -32,6 +33,7 @@ from src.modules.bidding.dashboard import (
     serialize_notice,
     sort_notices,
 )
+from src.modules.bidding.db_cache import BiddingDbCache, reset_engines
 from src.modules.bidding.pncp_client import (
     BRASILIA,
     BiddingNotice,
@@ -805,12 +807,14 @@ class DashboardFilterTests(unittest.TestCase):
         self.assertEqual(pncp.calls, [])
 
     def test_auto_and_live_do_not_fallback_to_sim_on_pncp_failure(self) -> None:
-        """Consultas de usuário live/auto nunca devolvem SIM-* em falha PNCP."""
+        """live/auto: falha PNCP → soft SQLite/vazio — nunca SIM-*."""
         broken = _BrokenPncp(PncpRateLimitError("PNCP limitou a taxa", retry_after=2.0))
-        for mode in ("auto", "live"):
-            with self.subTest(mode=mode):
-                with self.assertRaises(PncpRateLimitError):
-                    load_dashboard(
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "empty.sqlite3"
+            empty = BiddingDbCache(db_path)
+            for mode in ("auto", "live"):
+                with self.subTest(mode=mode):
+                    result = load_dashboard(
                         DashboardFilters(
                             data_inicial="20261001",
                             data_final="20261022",
@@ -820,20 +824,40 @@ class DashboardFilterTests(unittest.TestCase):
                         pncp_client=broken,  # type: ignore[arg-type]
                         today=datetime(2026, 10, 22).date(),
                         mode=mode,
+                        db_cache=empty,
                     )
+                    self.assertNotEqual(result.source, "sim")
+                    self.assertTrue(result.fallback_reason)
+                    self.assertEqual(result.matched, 0)
+                    self.assertTrue(
+                        all(
+                            not row.control_number.startswith("SIM-")
+                            for row in result.items
+                        )
+                    )
+            reset_engines()
         self.assertEqual(broken.calls, 2)
 
-    def test_live_mode_rethrows_connection_error(self) -> None:
+    def test_live_mode_soft_sqlite_on_connection_error(self) -> None:
+        """Falha de conexão → lista vazia com aviso (sem raise / sem SIM)."""
         broken = _BrokenPncp(PncpConnectionError("offline"))
-        with self.assertRaises(PncpConnectionError):
-            load_dashboard(
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "empty.sqlite3"
+            empty = BiddingDbCache(db_path)
+            result = load_dashboard(
                 DashboardFilters(
                     data_inicial="20261001",
                     data_final="20261022",
                 ),
                 pncp_client=broken,  # type: ignore[arg-type]
                 mode="live",
+                db_cache=empty,
             )
+            reset_engines()
+        self.assertEqual(result.source, "sqlite")
+        self.assertEqual(result.matched, 0)
+        self.assertTrue(result.fallback_reason)
+        self.assertTrue(result.live_fetch)
 
     def test_resolve_mode_defaults_to_live(self) -> None:
         previous = os.environ.get("APEX_PNCP_SIMULATE")
@@ -997,7 +1021,12 @@ class DashboardHttpTests(unittest.TestCase):
         assert isinstance(body, bytes)
         html = body.decode("utf-8")
         self.assertIn("Apex Holding", html)
-        self.assertIn("Apex Bidding Intelligence", html)
+        self.assertIn("Radar de Oportunidades", html)
+        self.assertIn(
+            "Inteligência comercial e arbitragem de editais em tempo real",
+            html,
+        )
+        self.assertNotIn("Apex Bidding Intelligence", html)
         self.assertIn("metric-matched", html)
         self.assertIn("search-chips", html)
         self.assertNotIn("Dashboard vazio", html)
@@ -1025,8 +1054,19 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("Veículos &amp; Autopeças", html)
         self.assertIn("Saúde &amp; Insumos", html)
         self.assertIn("Serviços Gerais", html)
-        self.assertIn("tecnologia informática notebook computador software", html)
-        self.assertIn("obras engenharia construção reforma", html)
+        for label, query in CATEGORY_CHIP_QUERIES.items():
+            self.assertIn(f'data-q="{query}"', html)
+            self.assertEqual(
+                CATEGORY_CHIP_QUERIES[label],
+                query,
+            )
+        self.assertEqual(CATEGORY_CHIP_QUERIES["Tecnologia & TI"], "tecnologia")
+        self.assertEqual(CATEGORY_CHIP_QUERIES["Obras & Engenharia"], "obra")
+        self.assertEqual(CATEGORY_CHIP_QUERIES["Veículos & Autopeças"], "veiculo")
+        self.assertEqual(CATEGORY_CHIP_QUERIES["Saúde & Insumos"], "saude")
+        self.assertEqual(CATEGORY_CHIP_QUERIES["Serviços Gerais"], "servicos")
+        self.assertNotIn("tecnologia informática notebook", html)
+        self.assertNotIn("obras engenharia construção", html)
         # 27 UFs explícitas no <select id="uf">
         for uf in (
             "AC", "AL", "AP", "AM", "BA", "CE", "DF", "ES", "GO", "MA", "MT", "MS",
@@ -1287,32 +1327,35 @@ class DashboardHttpTests(unittest.TestCase):
         assert isinstance(payload, dict)
         self.assertIn("status", payload["error"])
 
-    def test_bids_endpoint_live_pncp_failure_returns_503_not_sim(self) -> None:
+    def test_bids_endpoint_live_pncp_failure_soft_sqlite_not_sim(self) -> None:
+        """Falha live → 200 soft (sqlite/vazio) — nunca SIM / nunca 503 para listagem."""
         broken = _BrokenPncp(PncpRateLimitError("PNCP limitou a taxa", retry_after=1.0))
         status, payload, _ = self._request(
             "/api/bids?data_inicial=20261001&data_final=20261022&status=active",
             pncp=broken,  # type: ignore[arg-type]
             mode="live",
         )
-        self.assertEqual(status, 503)
+        self.assertEqual(status, 200)
         assert isinstance(payload, dict)
-        self.assertIn("limitou", payload["error"].casefold())
         self.assertNotEqual(payload.get("source"), "sim")
+        self.assertTrue(payload.get("fallback_reason"))
         self.assertFalse(any(
-            str(item).startswith("SIM-")
+            str(item.get("control_number", "")).startswith("SIM-")
             for item in (payload.get("items") or [])
         ))
 
-    def test_bids_endpoint_live_connection_failure_returns_502(self) -> None:
+    def test_bids_endpoint_live_connection_failure_soft_sqlite(self) -> None:
         broken = _BrokenPncp(PncpConnectionError("Falha de conexão com o PNCP."))
         status, payload, _ = self._request(
             "/api/bids?uf=MG&status=active",
             pncp=broken,  # type: ignore[arg-type]
             mode="live",
         )
-        self.assertEqual(status, 502)
+        self.assertEqual(status, 200)
         assert isinstance(payload, dict)
-        self.assertIn("conexão", payload["error"].casefold())
+        self.assertEqual(payload.get("source"), "sqlite")
+        self.assertTrue(payload.get("fallback_reason"))
+        self.assertIn("cache local", payload["fallback_reason"].casefold())
 
     def test_bid_detail_api(self) -> None:
         status, payload, _ = self._request(
