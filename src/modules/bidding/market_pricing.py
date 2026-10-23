@@ -1,0 +1,500 @@
+"""Precificação de mercado por SKU/atributos — sem links genéricos de categoria.
+
+Extrai atributos técnicos do item do edital (ex.: ``SSD 500GB NVMe M.2``) e
+monta URLs de busca **específicas por produto** em KaBuM!, Amazon e Mercado Livre.
+
+Limitação: sem scrape ao vivo; preços são referência de catálogo / Grok quando
+configurado. Sem ``XAI_API_KEY`` o fluxo degrada para heurística + URLs de busca.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+from decimal import Decimal, ROUND_HALF_UP
+from typing import Any, Literal
+from urllib.parse import quote, quote_plus
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from src.modules.bidding.filters import fold_text
+
+LOGGER = logging.getLogger("src.modules.bidding.market_pricing")
+
+PricingSource = Literal["catalog", "grok", "search_url"]
+
+# Custo unitário de referência (BRL) — chave mais específica primeiro.
+_UNIT_COST_BRL: tuple[tuple[str, Decimal], ...] = (
+    ("all in one", Decimal("4200")),
+    ("estacao de trabalho", Decimal("4800")),
+    ("workstation", Decimal("5200")),
+    ("notebook", Decimal("4500")),
+    ("computador", Decimal("3800")),
+    ("desktop", Decimal("3600")),
+    ("servidor", Decimal("15000")),
+    ("nobreak", Decimal("1800")),
+    ("no break", Decimal("1800")),
+    ("impressora multifuncional", Decimal("2800")),
+    ("impressora", Decimal("2200")),
+    ("monitor", Decimal("900")),
+    ("equipamento fotografico", Decimal("8500")),
+    ("camera fotografica", Decimal("6500")),
+    ("disco rigido", Decimal("450")),
+    ("hard disk", Decimal("450")),
+    ("hd ssd", Decimal("520")),
+    ("ssd", Decimal("480")),
+    ("hd", Decimal("450")),
+    ("licenca de software", Decimal("800")),
+    ("licenca", Decimal("800")),
+    ("equipamento de ti", Decimal("2500")),
+    ("equipamentos de ti", Decimal("2500")),
+)
+
+# Ajustes de preço por atributos de SSD (sobre a base da família).
+_SSD_CAPACITY_MULT: tuple[tuple[str, Decimal], ...] = (
+    ("4tb", Decimal("4.20")),
+    ("2tb", Decimal("2.40")),
+    ("1tb", Decimal("1.55")),
+    ("960gb", Decimal("1.45")),
+    ("512gb", Decimal("1.05")),
+    ("500gb", Decimal("1.00")),
+    ("480gb", Decimal("0.95")),
+    ("256gb", Decimal("0.72")),
+    ("250gb", Decimal("0.70")),
+    ("240gb", Decimal("0.68")),
+    ("128gb", Decimal("0.45")),
+    ("120gb", Decimal("0.42")),
+)
+_SSD_IFACE_MULT: dict[str, Decimal] = {
+    "nvme": Decimal("1.08"),
+    "sata": Decimal("0.92"),
+    "sata iii": Decimal("0.92"),
+    "sata 3": Decimal("0.92"),
+}
+
+_WS = re.compile(r"\s+")
+_CAPACITY = re.compile(
+    r"(?P<cap>\d{1,4})\s*(?P<unit>tb|gb)\b",
+    re.IGNORECASE,
+)
+_INTERFACE = re.compile(
+    r"\b(?P<iface>nvme(?:\s*gen\s*[34])?|sata\s*iii|sata\s*3|sata)\b",
+    re.IGNORECASE,
+)
+_FORM = re.compile(
+    r"\b(?P<form>m\.?\s*2|m2|2\.5(?:\s*['\"]?)?|3\.5(?:\s*['\"]?)?)\b",
+    re.IGNORECASE,
+)
+_FAMILY = re.compile(
+    r"\b(?P<family>"
+    r"ssds?|hds?|discos?\s+r[ií]gidos?|hard\s+disks?|"
+    r"notebooks?|computadores?|desktops?|all[-\s]?in[-\s]?ones?|"
+    r"nobreaks?|no[-\s]?breaks?|impressoras?(?:\s+multifuncionais?)?|"
+    r"monitores?|servidores?|workstations?|estações?\s+de\s+trabalho|"
+    r"equipamentos?\s+fotogr[aá]ficos?|c[aâ]meras?\s+fotogr[aá]ficas?|"
+    r"licenças?(?:\s+de\s+software)?|equipamentos?(?:\s+de\s+ti)?"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_LIVE_SCRAPE_AVAILABLE = False  # documentado: sem scraper de preço ao vivo
+
+
+class ProductAttributes(BaseModel):
+    """Atributos técnicos extraídos do texto do item do edital."""
+
+    model_config = ConfigDict(frozen=True)
+
+    product_family: str
+    capacity: str | None = None
+    interface: str | None = None
+    form_factor: str | None = None
+    raw_label: str
+    query_string: str
+
+
+class MarketPriceQuote(BaseModel):
+    """Cotação de referência para um SKU/atributos."""
+
+    model_config = ConfigDict(frozen=True)
+
+    unit_price: Decimal | None = None
+    query_string: str
+    sources: tuple["StoreSearchLink", ...] = Field(default_factory=tuple)
+    source: PricingSource = "catalog"
+    live_scrape: bool = False
+    note: str = ""
+
+
+class StoreSearchLink(BaseModel):
+    """URL de busca específica do produto (nunca página de categoria genérica)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    store_name: str
+    url: str
+    unit_price_estimate: Decimal | None = None
+    note: str = (
+        "Catálogo de referência Apex — busca estruturada por query do produto "
+        "(sem scrape ao vivo; não é página de categoria genérica)."
+    )
+
+
+def extract_product_attributes(item_text: str) -> ProductAttributes | None:
+    """Extrai família + atributos técnicos (capacidade, interface, form-factor)."""
+    text = _WS.sub(" ", (item_text or "").strip())
+    if not text:
+        return None
+    fam = _FAMILY.search(text)
+    if not fam:
+        return None
+    family = _normalize_family(fam.group("family"))
+    capacity = None
+    cap_m = _CAPACITY.search(text)
+    if cap_m:
+        capacity = f"{cap_m.group('cap')}{cap_m.group('unit').upper()}"
+    interface = None
+    iface_m = _INTERFACE.search(text)
+    if iface_m:
+        interface = _normalize_iface(iface_m.group("iface"))
+    form_factor = None
+    form_m = _FORM.search(text)
+    if form_m:
+        form_factor = _normalize_form(form_m.group("form"))
+
+    query = _build_query_string(family, capacity, interface, form_factor)
+    return ProductAttributes(
+        product_family=family,
+        capacity=capacity,
+        interface=interface,
+        form_factor=form_factor,
+        raw_label=text,
+        query_string=query,
+    )
+
+
+def build_product_search_links(
+    attrs: ProductAttributes,
+    *,
+    unit_price: Decimal | None = None,
+) -> tuple[StoreSearchLink, ...]:
+    """Monta links KaBuM! / Amazon / ML com query completa do produto.
+
+    Nunca gera URLs de categoria (ex.: ``/hardware/ssd-2-5``).
+    """
+    q = attrs.query_string.strip()
+    if not q:
+        return ()
+    price = (
+        unit_price.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if unit_price is not None
+        else None
+    )
+    # KaBuM!: busca textual
+    kabum = f"https://www.kabum.com.br/busca/{quote(q)}"
+    # Mercado Livre: path com query legível
+    ml_slug = quote_plus(q).replace("+", "-")
+    ml = f"https://lista.mercadolivre.com.br/{ml_slug}"
+    # Amazon BR: parâmetro k=
+    amazon = f"https://www.amazon.com.br/s?k={quote_plus(q)}"
+    return (
+        StoreSearchLink(
+            store_name="Kabum",
+            url=kabum,
+            unit_price_estimate=price,
+        ),
+        StoreSearchLink(
+            store_name="Mercado Livre",
+            url=ml,
+            unit_price_estimate=price,
+        ),
+        StoreSearchLink(
+            store_name="Amazon Brasil",
+            url=amazon,
+            unit_price_estimate=price,
+        ),
+    )
+
+
+def catalog_unit_price(attrs: ProductAttributes) -> Decimal | None:
+    """Preço unitário de catálogo ajustado por atributos (ex.: SSD 1TB NVMe)."""
+    base = unit_cost_for_family(attrs.product_family)
+    if base is None:
+        return None
+    if attrs.product_family == "ssd":
+        mult = Decimal("1")
+        if attrs.capacity:
+            cap_key = fold_text(attrs.capacity)
+            for key, factor in _SSD_CAPACITY_MULT:
+                if key == cap_key:
+                    mult *= factor
+                    break
+        if attrs.interface:
+            iface_key = fold_text(attrs.interface)
+            if iface_key in _SSD_IFACE_MULT:
+                mult *= _SSD_IFACE_MULT[iface_key]
+            elif "nvme" in iface_key:
+                mult *= _SSD_IFACE_MULT["nvme"]
+            elif "sata" in iface_key:
+                mult *= _SSD_IFACE_MULT["sata"]
+        return (base * mult).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return base.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def unit_cost_for_family(product: str) -> Decimal | None:
+    """Resolve custo unitário de catálogo para a família do produto."""
+    key = fold_text(_WS.sub(" ", (product or "").strip()))
+    if not key:
+        return None
+    singular = key.rstrip("s")
+    # 1) Match exato (evita "ssd" cair em "hd ssd").
+    for catalog_key, cost in _UNIT_COST_BRL:
+        if catalog_key == key or catalog_key == singular:
+            return cost
+    # 2) Catálogo contido no rótulo (mais específico primeiro na tupla).
+    for catalog_key, cost in _UNIT_COST_BRL:
+        if catalog_key in key or catalog_key in singular:
+            return cost
+    return None
+
+
+def resolve_market_quote(
+    item_text: str,
+    *,
+    grok_client: Any | None = None,
+    use_grok: bool | None = None,
+) -> MarketPriceQuote | None:
+    """Resolve cotação: atributos → catálogo (+ Grok opcional) → URLs de busca.
+
+    Sem scrape ao vivo. Sem API key Grok, usa só heurística/catálogo.
+    """
+    attrs = extract_product_attributes(item_text)
+    if attrs is None:
+        return None
+
+    price = catalog_unit_price(attrs)
+    source: PricingSource = "catalog"
+    note_bits = [
+        "Sem scrape ao vivo: URLs são buscas estruturadas com a query do produto "
+        "(não páginas de categoria)."
+    ]
+
+    want_grok = _resolve_use_grok(use_grok)
+    if want_grok and grok_client is not None:
+        grok_price, grok_label = _grok_reference_price(item_text, grok_client)
+        if grok_price is not None:
+            price = grok_price
+            source = "grok"
+            note_bits.append("Preço de referência assistido por Grok.")
+            if grok_label:
+                attrs = attrs.model_copy(
+                    update={
+                        "query_string": grok_label,
+                        "raw_label": grok_label,
+                    }
+                )
+
+    if price is None:
+        links = build_product_search_links(attrs)
+        return MarketPriceQuote(
+            unit_price=None,
+            query_string=attrs.query_string,
+            sources=links,
+            source="search_url",
+            live_scrape=_LIVE_SCRAPE_AVAILABLE,
+            note=" ".join(note_bits)
+            + " Catálogo sem preço para esta família; links de busca disponíveis.",
+        )
+
+    links = build_product_search_links(attrs, unit_price=price)
+    return MarketPriceQuote(
+        unit_price=price,
+        query_string=attrs.query_string,
+        sources=links,
+        source=source,
+        live_scrape=_LIVE_SCRAPE_AVAILABLE,
+        note=" ".join(note_bits),
+    )
+
+
+def is_category_url(url: str) -> bool:
+    """Detecta URLs de categoria genérica (proibidas no painel)."""
+    lowered = (url or "").casefold()
+    banned = (
+        "/hardware/ssd-2-5",
+        "/hardware/disco-rigido-hd",
+        "/computadores/notebooks",
+        "/perifericos/impressoras",
+        "/perifericos/monitores",
+        "/hardware/nobreaks",
+        "/computadores/all-in-one",
+    )
+    return any(frag in lowered for frag in banned)
+
+
+def _build_query_string(
+    family: str,
+    capacity: str | None,
+    interface: str | None,
+    form_factor: str | None,
+) -> str:
+    """Monta query de produto específica a partir dos atributos."""
+    label = {
+        "ssd": "SSD",
+        "hd": "HD",
+        "disco rigido": "HD",
+        "notebook": "Notebook",
+        "computador": "Computador",
+        "desktop": "Desktop",
+        "all in one": "All-in-One",
+        "nobreak": "Nobreak",
+        "impressora": "Impressora",
+        "impressora multifuncional": "Impressora multifuncional",
+        "monitor": "Monitor",
+        "servidor": "Servidor",
+        "workstation": "Workstation",
+        "estacao de trabalho": "Estação de trabalho",
+        "equipamento fotografico": "Equipamento fotográfico",
+        "camera fotografica": "Câmera fotográfica",
+        "licenca": "Licença de software",
+        "licenca de software": "Licença de software",
+        "equipamento de ti": "Equipamento de TI",
+    }.get(family, family)
+    parts = [label]
+    if capacity:
+        parts.append(capacity)
+    if interface:
+        parts.append(interface)
+    if form_factor:
+        parts.append(form_factor)
+    return _WS.sub(" ", " ".join(parts)).strip()
+
+
+def _normalize_family(raw: str) -> str:
+    key = fold_text(raw)
+    key = key.replace("-", " ")
+    key = _WS.sub(" ", key).strip()
+    aliases = {
+        "ssds": "ssd",
+        "ssd": "ssd",
+        "hds": "hd",
+        "hd": "hd",
+        "discos rigidos": "disco rigido",
+        "disco rigido": "disco rigido",
+        "hard disks": "hd",
+        "hard disk": "hd",
+        "notebooks": "notebook",
+        "computadores": "computador",
+        "desktops": "desktop",
+        "all in ones": "all in one",
+        "all in one": "all in one",
+        "nobreaks": "nobreak",
+        "no breaks": "nobreak",
+        "no break": "nobreak",
+        "impressoras": "impressora",
+        "impressoras multifuncionais": "impressora multifuncional",
+        "impressora multifuncional": "impressora multifuncional",
+        "monitores": "monitor",
+        "servidores": "servidor",
+        "workstations": "workstation",
+        "estacoes de trabalho": "estacao de trabalho",
+        "estacao de trabalho": "estacao de trabalho",
+        "equipamentos fotograficos": "equipamento fotografico",
+        "equipamento fotografico": "equipamento fotografico",
+        "cameras fotograficas": "camera fotografica",
+        "camera fotografica": "camera fotografica",
+        "licencas": "licenca",
+        "licenca de software": "licenca de software",
+        "licencas de software": "licenca de software",
+        "equipamentos de ti": "equipamento de ti",
+        "equipamento de ti": "equipamento de ti",
+    }
+    return aliases.get(key, key.rstrip("s") if key.endswith("s") else key)
+
+
+def _normalize_iface(raw: str) -> str:
+    key = fold_text(raw)
+    key = _WS.sub(" ", key.replace("-", " ")).strip()
+    if "nvme" in key:
+        return "NVMe"
+    if "sata" in key:
+        return "SATA III"
+    return raw.strip()
+
+
+def _normalize_form(raw: str) -> str:
+    key = fold_text(raw).replace(" ", "")
+    if key in {"m2", "m.2"} or key.startswith("m2") or key.startswith("m.2"):
+        return "M.2"
+    if "2.5" in key or key.startswith("25"):
+        return '2.5"'
+    if "3.5" in key or key.startswith("35"):
+        return '3.5"'
+    return raw.strip()
+
+
+def _resolve_use_grok(use_grok: bool | None) -> bool:
+    if use_grok is not None:
+        return use_grok
+    return (os.getenv("APEX_PRICING_GROK") or "").strip() in {"1", "true", "yes", "on"}
+
+
+def _grok_reference_price(
+    item_text: str,
+    client: Any,
+) -> tuple[Decimal | None, str | None]:
+    """Pede a Grok atributos + preço de referência; falha graciosa."""
+    system = (
+        "Você extrai atributos técnicos de itens de edital de TI no Brasil e "
+        "estima o menor preço de referência em reais (KaBuM!, Amazon BR, Mercado Livre). "
+        "Responda SOMENTE JSON: "
+        '{"query":"string produto específico","unit_price_brl":number}.'
+    )
+    prompt = (
+        "Item do edital:\n"
+        f"{item_text[:800]}\n\n"
+        "Extraia a query completa (ex.: 'SSD 500GB NVMe M.2') e um preço unitário BRL."
+    )
+    try:
+        completion = client.complete(
+            prompt,
+            system=system,
+            max_completion_tokens=120,
+        )
+        data = _extract_json(getattr(completion, "text", "") or "")
+        if not data:
+            return None, None
+        price_raw = data.get("unit_price_brl")
+        label = str(data.get("query") or "").strip() or None
+        if price_raw is None:
+            return None, label
+        price = Decimal(str(price_raw)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if price <= 0:
+            return None, label
+        return price, label
+    except Exception as exc:  # noqa: BLE001 — degradação graciosa
+        LOGGER.info("market_pricing.grok_fallback error=%s", exc)
+        return None, None
+
+
+def _extract_json(text: str) -> dict | None:
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return None
+    candidates = [cleaned]
+    fenced = re.search(r"```(?:json)?\s*(.*?)```", cleaned, re.DOTALL | re.IGNORECASE)
+    if fenced:
+        candidates.insert(0, fenced.group(1).strip())
+    match = re.search(r"\{.*\}", cleaned, re.DOTALL)
+    if match:
+        candidates.append(match.group(0))
+    for candidate in candidates:
+        try:
+            data = json.loads(candidate)
+        except ValueError:
+            continue
+        if isinstance(data, dict):
+            return data
+    return None

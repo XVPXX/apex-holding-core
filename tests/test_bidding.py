@@ -16,12 +16,23 @@ from src.modules.bidding.analyzer import (
     parse_audit_response,
 )
 from src.modules.bidding.filters import filter_it_opportunities, select_best_opportunities
+from src.modules.bidding.arbitrage_engine import (
+    compute_item_margin_pct,
+    evaluate_lot_arbitrage,
+    isolate_lot_items,
+)
 from src.modules.bidding.market_matcher import (
     arbitration_from_audit,
     build_arbitration_panel,
     classify_viability,
     estimate_acquisition_cost,
+    is_category_url,
     panel_to_dict,
+)
+from src.modules.bidding.market_pricing import (
+    build_product_search_links,
+    extract_product_attributes,
+    resolve_market_quote,
 )
 from src.modules.bidding.pncp_client import (
     BRASILIA,
@@ -845,6 +856,119 @@ class ArbitrationPanelTests(unittest.TestCase):
         payload = panel_to_dict(panel)
         self.assertEqual(payload["viability"], "alta")
         self.assertEqual(payload["estimated_gross_margin_pct"], "30.00")
+
+    def test_item_margin_zero_when_estimated_equals_market(self) -> None:
+        """Item R$ 520 vs mercado R$ 520 → margem ~0% (não inflada pelo lote)."""
+        margin = compute_item_margin_pct(Decimal("520.00"), Decimal("520.00"))
+        self.assertEqual(margin, Decimal("0.00"))
+
+        # Lote caro + SSD isolado a R$ 520: NÃO comparar lote ao SKU único.
+        notice = _notice(
+            "ARB-SSD0",
+            "Aquisição de 1 SSD 500GB NVMe M.2 valor estimado R$ 520,00 "
+            "e 1 equipamento fotográfico valor estimado R$ 10000,00",
+            value="10520.00",
+        )
+        result = evaluate_lot_arbitrage(notice)
+        ssd_lines = [line for line in result.line_items if line.product_key == "ssd"]
+        self.assertEqual(len(ssd_lines), 1)
+        ssd = ssd_lines[0]
+        self.assertEqual(ssd.estimated_line_value, Decimal("520.00"))
+        # Custo de mercado do SSD ≈ catálogo atributado; margem do SSD usa 520, não 10520.
+        self.assertIsNotNone(ssd.market_line_cost)
+        assert ssd.market_line_cost is not None
+        self.assertLess(ssd.market_line_cost, Decimal("2000"))
+        # Margem SSD = ((520 - market) / 520) — nunca ((10520 - market) / 10520).
+        expected = compute_item_margin_pct(Decimal("520.00"), ssd.market_line_cost)
+        self.assertEqual(ssd.margin_pct, expected)
+        wrong_lot_vs_sku = compute_item_margin_pct(
+            Decimal("10520.00"), ssd.market_line_cost
+        )
+        self.assertNotEqual(ssd.margin_pct, wrong_lot_vs_sku)
+        # Caso canônico 520/520 → 0%
+        self.assertEqual(
+            compute_item_margin_pct(ssd.estimated_line_value, Decimal("520.00")),
+            Decimal("0.00"),
+        )
+
+    def test_multi_item_lot_per_item_margin_not_lot_vs_single_sku(self) -> None:
+        """Lote foto + SSD: isola cada linha; margem agregada ≠ lote vs só o SSD."""
+        notice = _notice(
+            "ARB-MULTI",
+            "Aquisição de 1 equipamento fotográfico e 1 SSD 1TB SATA III 2.5",
+            value="20000.00",
+        )
+        lines = isolate_lot_items(
+            notice.object_text,
+            lot_estimated_value=notice.estimated_value,
+        )
+        self.assertGreaterEqual(len(lines), 2)
+        keys = {line.product_key for line in lines}
+        self.assertIn("ssd", keys)
+        self.assertTrue(
+            "equipamento fotografico" in keys or "camera fotografica" in keys
+        )
+        ssd = next(line for line in lines if line.product_key == "ssd")
+        self.assertIsNotNone(ssd.estimated_line_value)
+        self.assertIsNotNone(ssd.market_line_cost)
+        assert ssd.estimated_line_value is not None
+        assert ssd.market_line_cost is not None
+        # Valor estimado do SSD isolado << valor total do lote.
+        self.assertLess(ssd.estimated_line_value, Decimal("15000.00"))
+        self.assertEqual(
+            ssd.margin_pct,
+            compute_item_margin_pct(ssd.estimated_line_value, ssd.market_line_cost),
+        )
+        panel = build_arbitration_panel(notice)
+        # Inflação clássica: (20000 - custo_ssd) / 20000 seria ~95%+.
+        inflated = compute_item_margin_pct(
+            Decimal("20000.00"), ssd.market_line_cost
+        )
+        self.assertIsNotNone(panel.estimated_gross_margin_pct)
+        assert panel.estimated_gross_margin_pct is not None
+        self.assertLess(panel.estimated_gross_margin_pct, inflated)
+        # Prova: margem agregada bem abaixo do erro lote÷SKU único.
+        self.assertGreater(inflated, Decimal("90.00"))
+        self.assertLess(panel.estimated_gross_margin_pct, Decimal("70.00"))
+        # Queries específicas, sem URL de categoria.
+        payload = panel_to_dict(panel)
+        for src in payload["market_sources"]:
+            self.assertFalse(is_category_url(src["url"]))
+            self.assertNotIn("/hardware/ssd-2-5", src["url"])
+            self.assertTrue(
+                "busca" in src["url"]
+                or "mercadolivre" in src["url"]
+                or "amazon.com.br/s?k=" in src["url"]
+            )
+
+
+class MarketPricingTests(unittest.TestCase):
+    def test_extract_ssd_attributes_and_product_search_urls(self) -> None:
+        attrs = extract_product_attributes("SSD 500GB NVMe M.2")
+        self.assertIsNotNone(attrs)
+        assert attrs is not None
+        self.assertEqual(attrs.product_family, "ssd")
+        self.assertEqual(attrs.capacity, "500GB")
+        self.assertEqual(attrs.interface, "NVMe")
+        self.assertEqual(attrs.form_factor, "M.2")
+        self.assertIn("500GB", attrs.query_string)
+        self.assertIn("NVMe", attrs.query_string)
+
+        sata = extract_product_attributes("SSD 1TB SATA III 2.5")
+        self.assertIsNotNone(sata)
+        assert sata is not None
+        self.assertEqual(sata.capacity, "1TB")
+        self.assertEqual(sata.interface, "SATA III")
+        links = build_product_search_links(sata, unit_price=Decimal("520.00"))
+        self.assertEqual(len(links), 3)
+        for link in links:
+            self.assertFalse(is_category_url(link.url))
+            self.assertNotIn("/hardware/ssd-2-5", link.url)
+        quote = resolve_market_quote("SSD 500GB NVMe M.2")
+        self.assertIsNotNone(quote)
+        assert quote is not None
+        self.assertFalse(quote.live_scrape)
+        self.assertIsNotNone(quote.unit_price)
 
 
 class SlackDispatchTests(unittest.TestCase):

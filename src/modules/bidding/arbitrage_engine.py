@@ -1,0 +1,471 @@
+"""Motor de arbitragem item-a-item — nunca compara lote total a custo de um SKU.
+
+Margem bruta por item::
+
+    Margem = ((Valor_Estimado_Item - Custo_Mercado_Item) / Valor_Estimado_Item) * 100
+
+Para lotes multi-item (ex.: equipamento fotográfico + SSD), isola o valor
+estimado de cada linha **antes** do lookup de mercado e só então calcula a margem.
+"""
+
+from __future__ import annotations
+
+import re
+from decimal import Decimal, ROUND_HALF_UP
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from src.modules.bidding.filters import fold_text
+from src.modules.bidding.market_pricing import (
+    ProductAttributes,
+    StoreSearchLink,
+    extract_product_attributes,
+    resolve_market_quote,
+    unit_cost_for_family,
+)
+from src.modules.bidding.pncp_client import BiddingNotice
+
+ViabilityCode = Literal["alta", "media", "risco"]
+
+VIABILITY_HIGH_PCT = Decimal("20")
+VIABILITY_MEDIUM_PCT = Decimal("10")
+VIABILITY_LABELS: dict[ViabilityCode, str] = {
+    "alta": "Margem Alta",
+    "media": "Média",
+    "risco": "Risco",
+}
+
+_WS = re.compile(r"\s+")
+# Quantidade + produto (com cauda de atributos até separador).
+_QTY_PRODUCT = re.compile(
+    r"(?P<qty>\d{1,5})\s*"
+    r"(?P<body>"
+    r"(?:all[-\s]?in[-\s]?ones?|notebooks?|computadores?|desktops?|"
+    r"nobreaks?|no[-\s]?breaks?|impressoras?(?:\s+multifuncionais?)?|"
+    r"monitores?|servidores?|workstations?|estações?\s+de\s+trabalho|"
+    r"discos?\s+r[ií]gidos?|hard\s+disks?|hds?|ssds?|"
+    r"equipamentos?\s+fotogr[aá]ficos?|c[aâ]meras?\s+fotogr[aá]ficas?|"
+    r"licenças?(?:\s+de\s+software)?|equipamentos?(?:\s+de\s+ti)?)"
+    r"(?:[^,;/\n]*?)"
+    r")"
+    r"(?=(?:\s*(?:,|;|/|\be\b|\bcom\b|\bpara\b)|$))",
+    re.IGNORECASE,
+)
+# Valor estimado explícito perto do item: "SSD ... R$ 520,00" ou "valor 520.00"
+_NEAR_VALUE = re.compile(
+    r"(?:r\$\s*|valor(?:\s+estimado)?(?:\s+unit[aá]rio)?(?:\s+de)?\s*)"
+    r"(?P<val>\d{1,3}(?:\.\d{3})*(?:,\d{2})|\d+(?:[.,]\d{2})?)",
+    re.IGNORECASE,
+)
+# Produto sem quantidade explícita (assume 1).
+_BARE_PRODUCT = re.compile(
+    r"\b(?P<body>"
+    r"(?:ssds?|hds?|discos?\s+r[ií]gidos?|hard\s+disks?|"
+    r"notebooks?|computadores?|desktops?|all[-\s]?in[-\s]?ones?|"
+    r"nobreaks?|no[-\s]?breaks?|impressoras?(?:\s+multifuncionais?)?|"
+    r"monitores?|servidores?|workstations?|estações?\s+de\s+trabalho|"
+    r"equipamentos?\s+fotogr[aá]ficos?|c[aâ]meras?\s+fotogr[aá]ficas?|"
+    r"licenças?(?:\s+de\s+software)?|equipamentos?(?:\s+de\s+ti)?)"
+    r"(?:\s+\d{1,4}\s*(?:tb|gb))?"
+    r"(?:\s+(?:nvme|sata(?:\s*iii|\s*3)?)?)?"
+    r"(?:\s+(?:m\.?\s*2|m2|2\.5|3\.5)?)?"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+class ArbitrageLineItem(BaseModel):
+    """Linha isolada do lote com valor estimado próprio e custo de mercado."""
+
+    model_config = ConfigDict(frozen=True)
+
+    product_key: str
+    quantity: int
+    estimated_unit_value: Decimal | None = None
+    estimated_line_value: Decimal | None = None
+    market_unit_cost: Decimal | None = None
+    market_line_cost: Decimal | None = None
+    margin_pct: Decimal | None = None
+    attributes: ProductAttributes | None = None
+    query_string: str = ""
+    sources: tuple[StoreSearchLink, ...] = Field(default_factory=tuple)
+    note: str = ""
+
+
+class ArbitrageResult(BaseModel):
+    """Resultado do motor: margens por item + agregados do painel."""
+
+    model_config = ConfigDict(frozen=True)
+
+    line_items: tuple[ArbitrageLineItem, ...] = Field(default_factory=tuple)
+    estimated_gross_margin_pct: Decimal | None = None
+    estimated_acquisition_cost: Decimal | None = None
+    max_bid_value: Decimal | None = None
+    priced_estimated_total: Decimal | None = None
+    viability: ViabilityCode = "risco"
+    viability_label: str = VIABILITY_LABELS["risco"]
+    note: str = ""
+    market_sources: tuple[StoreSearchLink, ...] = Field(default_factory=tuple)
+
+
+def compute_item_margin_pct(
+    estimated_item_value: Decimal | None,
+    market_cost_item: Decimal | None,
+) -> Decimal | None:
+    """Margem item-a-item.
+
+    ``Margem = ((Valor_Estimado_Item - Custo_Mercado_Item) / Valor_Estimado_Item) * 100``
+
+    Nunca recebe o valor total do lote quando o custo é de um único SKU.
+    """
+    if estimated_item_value is None or market_cost_item is None:
+        return None
+    if estimated_item_value <= 0:
+        return None
+    raw = (
+        (estimated_item_value - market_cost_item)
+        / estimated_item_value
+        * Decimal("100")
+    )
+    return raw.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def classify_viability(margin_pct: Decimal | None) -> tuple[ViabilityCode, str]:
+    """Classifica a margem em Margem Alta / Média / Risco."""
+    if margin_pct is None:
+        return "risco", VIABILITY_LABELS["risco"]
+    if margin_pct >= VIABILITY_HIGH_PCT:
+        return "alta", VIABILITY_LABELS["alta"]
+    if margin_pct >= VIABILITY_MEDIUM_PCT:
+        return "media", VIABILITY_LABELS["media"]
+    return "risco", VIABILITY_LABELS["risco"]
+
+
+def isolate_lot_items(
+    object_text: str,
+    *,
+    lot_estimated_value: Decimal | None = None,
+    matched_terms: tuple[str, ...] = (),
+    grok_client: Any | None = None,
+) -> list[ArbitrageLineItem]:
+    """Isola cada item do lote com valor estimado de linha + custo de mercado.
+
+    1. Parse qty + atributos técnicos.
+    2. Lookup de mercado **por item** (nunca lote × SKU único).
+    3. Aloca valor estimado do lote entre **todos** os itens detectados
+       (proporcional ao peso de mercado ou quantidade), para não inflar
+       margem atribuindo o total do lote a um único SSD.
+    """
+    text = _WS.sub(" ", (object_text or "").strip())
+    drafts = _parse_item_drafts(text, matched_terms=matched_terms)
+    if not drafts:
+        return []
+
+    # Cotação de mercado por rascunho
+    enriched: list[dict[str, Any]] = []
+    for draft in drafts:
+        quote = resolve_market_quote(draft["body"], grok_client=grok_client)
+        attrs = extract_product_attributes(draft["body"])
+        market_unit = quote.unit_price if quote else None
+        if market_unit is None and attrs is not None:
+            market_unit = unit_cost_for_family(attrs.product_family)
+        qty = int(draft["qty"])
+        market_line = None
+        if market_unit is not None and qty > 0:
+            market_line = (market_unit * Decimal(qty)).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+        explicit = draft.get("explicit_line_value")
+        enriched.append(
+            {
+                "product_key": draft["product_key"],
+                "quantity": qty,
+                "body": draft["body"],
+                "attrs": attrs,
+                "query": (quote.query_string if quote else None)
+                or (attrs.query_string if attrs else draft["product_key"]),
+                "sources": quote.sources if quote else (),
+                "market_unit": market_unit,
+                "market_line": market_line,
+                "explicit_line": explicit,
+                "weight": market_line
+                if market_line is not None
+                else Decimal(qty) * Decimal("1000"),  # peso neutro se sem preço
+            }
+        )
+
+    # Valores estimados por linha
+    explicit_sum = sum(
+        (row["explicit_line"] for row in enriched if row["explicit_line"] is not None),
+        Decimal("0"),
+    )
+    missing = [row for row in enriched if row["explicit_line"] is None]
+    if lot_estimated_value is not None and lot_estimated_value > 0 and missing:
+        remaining = lot_estimated_value - explicit_sum
+        if remaining < 0:
+            remaining = Decimal("0")
+        weight_sum = sum((row["weight"] for row in missing), Decimal("0"))
+        if weight_sum > 0:
+            allocated = Decimal("0")
+            for idx, row in enumerate(missing):
+                if idx == len(missing) - 1:
+                    share = (remaining - allocated).quantize(
+                        Decimal("0.01"), rounding=ROUND_HALF_UP
+                    )
+                else:
+                    share = (remaining * row["weight"] / weight_sum).quantize(
+                        Decimal("0.01"), rounding=ROUND_HALF_UP
+                    )
+                    allocated += share
+                row["explicit_line"] = share
+
+    # Se não há valor de lote nem explícitos: usar custo de mercado como
+    # estimado (margem ~0%) — evita inflar com valor ausente.
+    for row in enriched:
+        if row["explicit_line"] is None and row["market_line"] is not None:
+            row["explicit_line"] = row["market_line"]
+
+    lines: list[ArbitrageLineItem] = []
+    for row in enriched:
+        est_line = row["explicit_line"]
+        qty = row["quantity"]
+        est_unit = None
+        if est_line is not None and qty > 0:
+            est_unit = (est_line / Decimal(qty)).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+        margin = compute_item_margin_pct(est_line, row["market_line"])
+        note = ""
+        if row["market_line"] is None:
+            note = "Sem custo de mercado para este item; excluído da margem agregada."
+        elif est_line is not None:
+            note = (
+                f"Margem item = ((R$ {_fmt(est_line)} − R$ {_fmt(row['market_line'])})"
+                f" / R$ {_fmt(est_line)}) × 100"
+            )
+        lines.append(
+            ArbitrageLineItem(
+                product_key=row["product_key"],
+                quantity=qty,
+                estimated_unit_value=est_unit,
+                estimated_line_value=est_line,
+                market_unit_cost=row["market_unit"],
+                market_line_cost=row["market_line"],
+                margin_pct=margin,
+                attributes=row["attrs"],
+                query_string=row["query"] or row["product_key"],
+                sources=tuple(row["sources"] or ()),
+                note=note,
+            )
+        )
+    return lines
+
+
+def evaluate_lot_arbitrage(
+    notice: BiddingNotice,
+    *,
+    grok_client: Any | None = None,
+    market_estimate_override: Decimal | None = None,
+) -> ArbitrageResult:
+    """Avalia o edital com margem item-a-item e agrega para o painel.
+
+    CRITICAL: não compara ``notice.estimated_value`` (lote) a um único
+    ``Custo_Mercado_Item``. A margem agregada é a média ponderada das
+    margens dos itens com preço, pelo valor estimado de cada linha.
+    """
+    lines = isolate_lot_items(
+        notice.object_text,
+        lot_estimated_value=notice.estimated_value,
+        matched_terms=notice.matched_terms,
+        grok_client=grok_client,
+    )
+
+    priced = [
+        line
+        for line in lines
+        if line.margin_pct is not None
+        and line.estimated_line_value is not None
+        and line.market_line_cost is not None
+    ]
+    acquisition = None
+    if market_estimate_override is not None:
+        acquisition = market_estimate_override.quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+    elif priced:
+        acquisition = sum(
+            (line.market_line_cost for line in priced if line.market_line_cost),
+            Decimal("0"),
+        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+    priced_est = None
+    if priced:
+        priced_est = sum(
+            (line.estimated_line_value for line in priced if line.estimated_line_value),
+            Decimal("0"),
+        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+    # Margem agregada = média ponderada por valor estimado do item (nunca lote÷SKU).
+    margin: Decimal | None = None
+    if market_estimate_override is not None and priced_est and priced_est > 0:
+        # Override externo: margem sobre o total estimado dos itens isolados,
+        # não sobre o valor bruto do lote (evita inflar se override = 1 SKU).
+        margin = compute_item_margin_pct(priced_est, acquisition)
+    elif priced and priced_est and priced_est > 0:
+        weighted = sum(
+            (
+                (line.margin_pct or Decimal("0")) * (line.estimated_line_value or Decimal("0"))
+                for line in priced
+            ),
+            Decimal("0"),
+        )
+        margin = (weighted / priced_est).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+    code, label = classify_viability(margin)
+    sources = _dedupe_sources(lines)
+
+    note_bits: list[str] = []
+    if margin is not None:
+        note_bits.append(
+            f"Margem Bruta agregada {margin}% = média ponderada item-a-item "
+            f"((Valor_Estimado_Item − Custo_Mercado_Item) / Valor_Estimado_Item) × 100."
+        )
+    if len(lines) > 1:
+        note_bits.append(
+            f"Lote com {len(lines)} itens isolados — valor do lote não é comparado "
+            f"ao custo de um único SKU."
+        )
+    if any(line.market_line_cost is None for line in lines):
+        note_bits.append(
+            "Itens sem cotação de mercado foram isolados mas excluídos da margem."
+        )
+    if not lines:
+        note_bits.append(
+            "Não foi possível isolar itens do objeto para arbitragem item-a-item."
+        )
+
+    return ArbitrageResult(
+        line_items=tuple(lines),
+        estimated_gross_margin_pct=margin,
+        estimated_acquisition_cost=acquisition,
+        max_bid_value=notice.estimated_value,
+        priced_estimated_total=priced_est,
+        viability=code,
+        viability_label=label,
+        note=" ".join(note_bits).strip(),
+        market_sources=sources,
+    )
+
+
+def _parse_item_drafts(
+    text: str,
+    *,
+    matched_terms: tuple[str, ...] = (),
+) -> list[dict[str, Any]]:
+    drafts: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    for match in _QTY_PRODUCT.finditer(text):
+        qty = int(match.group("qty"))
+        body = _WS.sub(" ", match.group("body").strip(" .,;"))
+        if qty <= 0 or not body:
+            continue
+        attrs = extract_product_attributes(body)
+        key = fold_text(attrs.product_family if attrs else body)
+        dedupe = f"{qty}:{key}:{fold_text(body)[:48]}"
+        if dedupe in seen:
+            continue
+        seen.add(dedupe)
+        window = text[max(0, match.start() - 20) : match.end() + 48]
+        explicit = _parse_near_value(window)
+        drafts.append(
+            {
+                "qty": qty,
+                "body": body,
+                "product_key": key,
+                "explicit_line_value": explicit,
+            }
+        )
+        if len(drafts) >= 12:
+            return drafts
+
+    if not drafts:
+        for match in _BARE_PRODUCT.finditer(text):
+            body = _WS.sub(" ", match.group("body").strip(" .,;"))
+            attrs = extract_product_attributes(body)
+            key = fold_text(attrs.product_family if attrs else body)
+            dedupe = f"1:{key}"
+            if dedupe in seen:
+                continue
+            seen.add(dedupe)
+            window = text[max(0, match.start() - 20) : match.end() + 48]
+            drafts.append(
+                {
+                    "qty": 1,
+                    "body": body,
+                    "product_key": key,
+                    "explicit_line_value": _parse_near_value(window),
+                }
+            )
+            if len(drafts) >= 8:
+                break
+
+    if not drafts and matched_terms:
+        for term in matched_terms:
+            attrs = extract_product_attributes(term)
+            if attrs is None and unit_cost_for_family(term) is None:
+                continue
+            key = fold_text(attrs.product_family if attrs else term)
+            if key in seen:
+                continue
+            seen.add(key)
+            drafts.append(
+                {
+                    "qty": 1,
+                    "body": term,
+                    "product_key": key,
+                    "explicit_line_value": None,
+                }
+            )
+            if len(drafts) >= 4:
+                break
+
+    return drafts
+
+
+def _parse_near_value(window: str) -> Decimal | None:
+    match = _NEAR_VALUE.search(window or "")
+    if not match:
+        return None
+    raw = match.group("val").strip()
+    if "," in raw and "." in raw:
+        raw = raw.replace(".", "").replace(",", ".")
+    elif "," in raw:
+        raw = raw.replace(",", ".")
+    try:
+        value = Decimal(raw)
+    except Exception:  # noqa: BLE001
+        return None
+    if value <= 0:
+        return None
+    return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def _dedupe_sources(lines: list[ArbitrageLineItem]) -> tuple[StoreSearchLink, ...]:
+    out: list[StoreSearchLink] = []
+    seen: set[str] = set()
+    for line in lines:
+        for src in line.sources:
+            key = f"{src.store_name}:{src.url}"
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(src)
+    return tuple(out)
+
+
+def _fmt(value: Decimal | None) -> str:
+    if value is None:
+        return "—"
+    return f"{value:.2f}"

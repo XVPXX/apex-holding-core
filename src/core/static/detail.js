@@ -104,8 +104,14 @@
           const qty = item.quantity != null ? item.quantity : "—";
           const unit = money(item.unit_cost);
           const total = money(item.line_total);
+          const est = money(item.estimated_line_value);
+          const mPct = pct(item.margin_pct);
+          const label = item.query_string || item.product_key || "item";
           return `<li>
-            <span>${escapeHtml(item.product_key || "item")} · ${escapeHtml(String(qty))} × ${escapeHtml(unit)}</span>
+            <span>
+              ${escapeHtml(label)} · ${escapeHtml(String(qty))} × ${escapeHtml(unit)}
+              <span class="src-meta">est. linha ${escapeHtml(est)} · margem ${escapeHtml(mPct)}</span>
+            </span>
             <strong>${escapeHtml(total)}</strong>
           </li>`;
         })

@@ -1,91 +1,62 @@
-"""Arbitragem financeira: custo de aquisição vs valor do edital e faixas de viabilidade."""
+"""Arbitragem financeira: painel de detalhe via ``arbitrage_engine`` + ``market_pricing``.
+
+Mantém a API pública do painel; a margem é **sempre** item-a-item::
+
+    Margem = ((Valor_Estimado_Item - Custo_Mercado_Item) / Valor_Estimado_Item) * 100
+
+Fontes de mercado são URLs de busca com query do produto (nunca categoria genérica).
+"""
 
 from __future__ import annotations
 
-import re
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from src.modules.bidding.analyzer import EditalAudit, compute_margin_pct
-from src.modules.bidding.filters import fold_text
+from src.modules.bidding.analyzer import EditalAudit
+from src.modules.bidding.arbitrage_engine import (
+    VIABILITY_HIGH_PCT,
+    VIABILITY_LABELS,
+    VIABILITY_MEDIUM_PCT,
+    ArbitrageLineItem,
+    ArbitrageResult,
+    classify_viability,
+    compute_item_margin_pct,
+    evaluate_lot_arbitrage,
+)
+from src.modules.bidding.market_pricing import (
+    StoreSearchLink,
+    build_product_search_links,
+    extract_product_attributes,
+    is_category_url,
+    resolve_market_quote,
+    unit_cost_for_family,
+)
 from src.modules.bidding.pncp_client import BiddingNotice
 
 ViabilityCode = Literal["alta", "media", "risco"]
 ArbitrationSource = Literal["catalog", "grok", "manual"]
 
-# Faixas comerciais Apex Holding (margem bruta estimada).
-VIABILITY_HIGH_PCT = Decimal("20")
-VIABILITY_MEDIUM_PCT = Decimal("10")
-
-VIABILITY_LABELS: dict[ViabilityCode, str] = {
-    "alta": "Margem Alta",
-    "media": "Média",
-    "risco": "Risco",
-}
-
-# Custo unitário de referência (BRL) para catálogo TI — ordem: chave mais específica primeiro.
-_UNIT_COST_BRL: tuple[tuple[str, Decimal], ...] = (
-    ("all in one", Decimal("4200")),
-    ("estacao de trabalho", Decimal("4800")),
-    ("workstation", Decimal("5200")),
-    ("notebook", Decimal("4500")),
-    ("computador", Decimal("3800")),
-    ("desktop", Decimal("3600")),
-    ("servidor", Decimal("15000")),
-    ("nobreak", Decimal("1800")),
-    ("no break", Decimal("1800")),
-    ("impressora multifuncional", Decimal("2800")),
-    ("impressora", Decimal("2200")),
-    ("monitor", Decimal("900")),
-    ("disco rigido", Decimal("450")),
-    ("hard disk", Decimal("450")),
-    ("hd ssd", Decimal("520")),
-    ("ssd", Decimal("480")),
-    ("hd", Decimal("450")),
-    ("licenca de software", Decimal("800")),
-    ("licenca", Decimal("800")),
-    ("equipamento de ti", Decimal("2500")),
-    ("equipamentos de ti", Decimal("2500")),
-)
-
-# Fontes de mercado de referência (catálogo estruturado — não são URLs de compra ao vivo).
-# Links apontam para vitrines/categorias públicas; preços são estimativas de catálogo Apex.
-_MARKET_SOURCES: tuple[tuple[str, str, str, Decimal], ...] = (
-    # product_key_substring, store_name, reference_url, unit_price_estimate
-    ("notebook", "Kabum", "https://www.kabum.com.br/computadores/notebooks", Decimal("4499.00")),
-    ("notebook", "Mercado Livre", "https://lista.mercadolivre.com.br/notebook", Decimal("4590.00")),
-    ("notebook", "Amazon Brasil", "https://www.amazon.com.br/s?k=notebook", Decimal("4550.00")),
-    ("impressora", "Kabum", "https://www.kabum.com.br/perifericos/impressoras", Decimal("2199.00")),
-    ("impressora", "Mercado Livre", "https://lista.mercadolivre.com.br/impressora", Decimal("2250.00")),
-    ("impressora", "Amazon Brasil", "https://www.amazon.com.br/s?k=impressora", Decimal("2220.00")),
-    ("nobreak", "Kabum", "https://www.kabum.com.br/hardware/nobreaks", Decimal("1799.00")),
-    ("nobreak", "Mercado Livre", "https://lista.mercadolivre.com.br/nobreak", Decimal("1850.00")),
-    ("hd", "Kabum", "https://www.kabum.com.br/hardware/disco-rigido-hd", Decimal("449.00")),
-    ("hd", "Mercado Livre", "https://lista.mercadolivre.com.br/hd", Decimal("459.00")),
-    ("ssd", "Kabum", "https://www.kabum.com.br/hardware/ssd-2-5", Decimal("479.00")),
-    ("ssd", "Amazon Brasil", "https://www.amazon.com.br/s?k=ssd", Decimal("489.00")),
-    ("computador", "Kabum", "https://www.kabum.com.br/computadores", Decimal("3799.00")),
-    ("computador", "Mercado Livre", "https://lista.mercadolivre.com.br/computador", Decimal("3850.00")),
-    ("monitor", "Kabum", "https://www.kabum.com.br/perifericos/monitores", Decimal("899.00")),
-    ("servidor", "Mercado Livre", "https://lista.mercadolivre.com.br/servidor", Decimal("14990.00")),
-    ("licenca", "Amazon Brasil", "https://www.amazon.com.br/s?k=licen%C3%A7a+software", Decimal("799.00")),
-    ("all in one", "Kabum", "https://www.kabum.com.br/computadores/all-in-one", Decimal("4199.00")),
-)
-
-_QTY_PRODUCT = re.compile(
-    r"(?P<qty>\d{1,5})\s*"
-    r"(?P<product>"
-    r"all[-\s]?in[-\s]?ones?|notebooks?|computadores?|desktops?|"
-    r"nobreaks?|no[-\s]?breaks?|impressoras?(?:\s+multifuncionais?)?|"
-    r"monitores?|servidores?|workstations?|estações?\s+de\s+trabalho|"
-    r"discos?\s+r[ií]gidos?|hard\s+disks?|hds?|ssds?|"
-    r"licenças?(?:\s+de\s+software)?|equipamentos?(?:\s+de\s+ti)?"
-    r")",
-    re.IGNORECASE,
-)
-_WS = re.compile(r"\s+")
+# Re-export thresholds for auto_scanner / tests.
+__all__ = [
+    "VIABILITY_HIGH_PCT",
+    "VIABILITY_MEDIUM_PCT",
+    "VIABILITY_LABELS",
+    "MarketLineItem",
+    "MarketSourceRef",
+    "MarketEstimate",
+    "ArbitrationPanel",
+    "classify_viability",
+    "unit_cost_for_product",
+    "market_sources_for_product",
+    "estimate_acquisition_cost",
+    "build_arbitration_panel",
+    "arbitration_from_audit",
+    "panel_to_dict",
+    "compute_item_margin_pct",
+    "is_category_url",
+]
 
 
 class MarketLineItem(BaseModel):
@@ -97,10 +68,13 @@ class MarketLineItem(BaseModel):
     quantity: int
     unit_cost: Decimal
     line_total: Decimal
+    estimated_line_value: Decimal | None = None
+    margin_pct: Decimal | None = None
+    query_string: str = ""
 
 
 class MarketSourceRef(BaseModel):
-    """Fonte de mercado consultada (catálogo de referência, não compra ao vivo)."""
+    """Fonte de mercado: busca específica do produto (não categoria genérica)."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -108,11 +82,14 @@ class MarketSourceRef(BaseModel):
     store_name: str
     unit_price_estimate: Decimal
     url: str
-    note: str = "Catálogo de referência Apex — não é URL de compra ao vivo."
+    note: str = (
+        "Catálogo de referência Apex — busca estruturada por query do produto "
+        "(sem scrape ao vivo; não é página de categoria genérica)."
+    )
 
 
 class MarketEstimate(BaseModel):
-    """Estimativa de custo de aquisição a partir do catálogo."""
+    """Estimativa de custo de aquisição a partir do catálogo / pricing."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -136,52 +113,36 @@ class ArbitrationPanel(BaseModel):
     line_items: tuple[MarketLineItem, ...] = Field(default_factory=tuple)
     market_sources: tuple[MarketSourceRef, ...] = Field(default_factory=tuple)
     note: str = ""
-
-
-def classify_viability(margin_pct: Decimal | None) -> tuple[ViabilityCode, str]:
-    """Classifica a margem em Margem Alta / Média / Risco."""
-    if margin_pct is None:
-        return "risco", VIABILITY_LABELS["risco"]
-    if margin_pct >= VIABILITY_HIGH_PCT:
-        return "alta", VIABILITY_LABELS["alta"]
-    if margin_pct >= VIABILITY_MEDIUM_PCT:
-        return "media", VIABILITY_LABELS["media"]
-    return "risco", VIABILITY_LABELS["risco"]
+    priced_estimated_total: Decimal | None = None
 
 
 def unit_cost_for_product(product: str) -> Decimal | None:
     """Resolve o custo unitário de catálogo para um rótulo de produto."""
-    key = fold_text(_WS.sub(" ", (product or "").strip()))
-    if not key:
-        return None
-    for catalog_key, cost in _UNIT_COST_BRL:
-        if catalog_key in key or key in catalog_key:
-            return cost
-    # Singular/plural solto: "notebooks" → notebook
-    singular = key.rstrip("s")
-    for catalog_key, cost in _UNIT_COST_BRL:
-        if catalog_key == singular or singular in catalog_key:
-            return cost
-    return None
+    attrs = extract_product_attributes(product)
+    if attrs is not None:
+        quote = resolve_market_quote(product)
+        if quote and quote.unit_price is not None:
+            return quote.unit_price
+        return unit_cost_for_family(attrs.product_family)
+    return unit_cost_for_family(product)
 
 
 def market_sources_for_product(product_key: str) -> list[MarketSourceRef]:
-    """Lista fontes de referência (Kabum / ML / Amazon) para um produto detectado."""
-    key = fold_text(_WS.sub(" ", (product_key or "").strip()))
-    if not key:
-        return []
-    refs: list[MarketSourceRef] = []
-    for catalog_key, store, url, price in _MARKET_SOURCES:
-        if catalog_key in key or key in catalog_key or key.rstrip("s") == catalog_key:
-            refs.append(
-                MarketSourceRef(
-                    product_key=key,
-                    store_name=store,
-                    unit_price_estimate=price,
-                    url=url,
-                )
-            )
-    return refs
+    """Lista fontes de busca específica (Kabum / ML / Amazon) para um produto."""
+    quote = resolve_market_quote(product_key)
+    if quote is None:
+        attrs = extract_product_attributes(product_key)
+        if attrs is None:
+            return []
+        links = build_product_search_links(attrs)
+        price = unit_cost_for_family(attrs.product_family) or Decimal("0")
+        return [_link_to_ref(link, attrs.product_family, price) for link in links]
+    price = quote.unit_price or Decimal("0")
+    return [
+        _link_to_ref(link, quote.query_string, price)
+        for link in quote.sources
+        if not is_category_url(link.url)
+    ]
 
 
 def estimate_acquisition_cost(
@@ -189,87 +150,17 @@ def estimate_acquisition_cost(
     *,
     matched_terms: tuple[str, ...] = (),
 ) -> MarketEstimate:
-    """Estima custo: Σ (Quantidade × Preço Unitário de Mercado) via catálogo."""
-    text = _WS.sub(" ", (object_text or "").strip())
-    items: list[MarketLineItem] = []
-    sources: list[MarketSourceRef] = []
-    seen: set[str] = set()
-    seen_sources: set[str] = set()
+    """Estima custo via motor de arbitragem (itens isolados + pricing por SKU)."""
+    from src.modules.bidding.pncp_client import BiddingNotice as _Notice
 
-    for match in _QTY_PRODUCT.finditer(text):
-        qty = int(match.group("qty"))
-        product_raw = match.group("product")
-        cost = unit_cost_for_product(product_raw)
-        if cost is None or qty <= 0:
-            continue
-        key = fold_text(product_raw)
-        dedupe = f"{qty}:{key}"
-        if dedupe in seen:
-            continue
-        seen.add(dedupe)
-        line_total = (cost * Decimal(qty)).quantize(
-            Decimal("0.01"), rounding=ROUND_HALF_UP
-        )
-        items.append(
-            MarketLineItem(
-                product_key=key,
-                quantity=qty,
-                unit_cost=cost,
-                line_total=line_total,
-            )
-        )
-        for ref in market_sources_for_product(key):
-            src_key = f"{ref.store_name}:{ref.product_key}"
-            if src_key in seen_sources:
-                continue
-            seen_sources.add(src_key)
-            sources.append(ref)
-        if len(items) >= 8:
-            break
-
-    if not items and matched_terms:
-        for term in matched_terms:
-            cost = unit_cost_for_product(term)
-            if cost is None:
-                continue
-            key = fold_text(term)
-            if key in seen:
-                continue
-            seen.add(key)
-            items.append(
-                MarketLineItem(
-                    product_key=key,
-                    quantity=1,
-                    unit_cost=cost,
-                    line_total=cost.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP),
-                )
-            )
-            for ref in market_sources_for_product(key):
-                src_key = f"{ref.store_name}:{ref.product_key}"
-                if src_key in seen_sources:
-                    continue
-                seen_sources.add(src_key)
-                sources.append(ref)
-            if len(items) >= 4:
-                break
-
-    if not items:
-        return MarketEstimate(
-            note="Não foi possível estimar custo de aquisição a partir do objeto.",
-        )
-
-    total = sum((item.line_total for item in items), Decimal("0")).quantize(
-        Decimal("0.01"), rounding=ROUND_HALF_UP
+    stub = _Notice(
+        control_number="ESTIMATE",
+        object_text=object_text,
+        matched_terms=matched_terms,
+        estimated_value=None,
     )
-    return MarketEstimate(
-        total_cost=total,
-        line_items=tuple(items),
-        sources=tuple(sources),
-        note=(
-            f"Custo Total = Σ (Qtd × Preço Unitário) · "
-            f"{len(items)} item(ns) · R$ {total:.2f}"
-        ),
-    )
+    result = evaluate_lot_arbitrage(stub)
+    return _estimate_from_result(result)
 
 
 def build_arbitration_panel(
@@ -278,57 +169,39 @@ def build_arbitration_panel(
     market_estimate: Decimal | None = None,
     source: ArbitrationSource | None = None,
 ) -> ArbitrationPanel:
-    """Monta o painel: Custo Total + Margem Bruta % + fontes consultadas.
+    """Monta o painel com margem **item-a-item** (arbitrage_engine).
 
-    Margem Bruta % = ((Valor Total Edital − Custo Total) / Valor Total Edital) × 100
+    Não compara o valor total do lote ao custo de um único item de mercado.
     """
-    max_bid = notice.estimated_value
-    line_items: tuple[MarketLineItem, ...] = ()
-    market_sources: tuple[MarketSourceRef, ...] = ()
-    note = ""
+    result = evaluate_lot_arbitrage(
+        notice,
+        market_estimate_override=market_estimate,
+    )
     resolved_source: ArbitrationSource
-    cost = market_estimate
-
-    if cost is not None:
+    if market_estimate is not None:
         resolved_source = source or "manual"
-        note = "Custo de aquisição informado externamente."
-        # Ainda extrai linhas/fontes do objeto para transparência no painel.
-        catalog = estimate_acquisition_cost(
-            notice.object_text,
-            matched_terms=notice.matched_terms,
-        )
-        line_items = catalog.line_items
-        market_sources = catalog.sources
     else:
-        catalog = estimate_acquisition_cost(
-            notice.object_text,
-            matched_terms=notice.matched_terms,
-        )
-        cost = catalog.total_cost
-        line_items = catalog.line_items
-        market_sources = catalog.sources
-        note = catalog.note
-        resolved_source = "catalog"
+        resolved_source = source or "catalog"
 
-    margin = compute_margin_pct(max_bid, cost)
-    code, label = classify_viability(margin)
-    if margin is not None and not note.startswith("Margem"):
+    line_items = _lines_from_result(result)
+    market_sources = _sources_from_result(result)
+    note = result.note
+    if market_estimate is not None and not note.startswith("Custo"):
         note = (
-            f"Margem Bruta {margin}% = "
-            f"((Edital R$ {_fmt(max_bid)} − Custo R$ {_fmt(cost)}) / Edital) × 100. "
-            f"{note}"
+            f"Custo de aquisição informado externamente. {note}"
         ).strip()
 
     return ArbitrationPanel(
-        estimated_gross_margin_pct=margin,
-        estimated_acquisition_cost=cost,
-        max_bid_value=max_bid,
-        viability=code,
-        viability_label=label,
+        estimated_gross_margin_pct=result.estimated_gross_margin_pct,
+        estimated_acquisition_cost=result.estimated_acquisition_cost,
+        max_bid_value=result.max_bid_value,
+        viability=result.viability,
+        viability_label=result.viability_label,
         source=resolved_source,
         line_items=line_items,
         market_sources=market_sources,
         note=note,
+        priced_estimated_total=result.priced_estimated_total,
     )
 
 
@@ -336,9 +209,11 @@ def arbitration_from_audit(notice: BiddingNotice, audit: EditalAudit) -> Arbitra
     """Integra o resultado do Grok (`audit_edital_margin`) ao painel de arbitragem."""
     cost = audit.market_estimate
     if cost is None:
-        # Sem estimativa Grok — cai no catálogo.
         return build_arbitration_panel(notice)
 
+    # Preferir motor item-a-item; override de custo só se o audit trouxer total.
+    # Margem do audit (lote) é descartada se conflitar com item-a-item —
+    # exceto quando o motor não isolou itens.
     panel = build_arbitration_panel(
         notice,
         market_estimate=cost,
@@ -347,12 +222,26 @@ def arbitration_from_audit(notice: BiddingNotice, audit: EditalAudit) -> Arbitra
     note_bits = [audit.margin_note.strip()] if audit.margin_note.strip() else []
     if panel.note:
         note_bits.append(panel.note)
+
+    # Se o motor isolou linhas, a margem agregada item-a-item prevalece.
+    # Sem linhas, cai na margem do audit (legado).
+    margin = panel.estimated_gross_margin_pct
+    if not panel.line_items and audit.estimated_margin_pct is not None:
+        margin = audit.estimated_margin_pct
+        code, label = classify_viability(margin)
+        return panel.model_copy(
+            update={
+                "note": " ".join(bit for bit in note_bits if bit).strip(),
+                "estimated_gross_margin_pct": margin,
+                "viability": code,
+                "viability_label": label,
+            }
+        )
+
     return panel.model_copy(
         update={
             "note": " ".join(bit for bit in note_bits if bit).strip(),
-            "estimated_gross_margin_pct": audit.estimated_margin_pct
-            if audit.estimated_margin_pct is not None
-            else panel.estimated_gross_margin_pct,
+            "estimated_gross_margin_pct": margin,
         }
     )
 
@@ -363,6 +252,7 @@ def panel_to_dict(panel: ArbitrationPanel) -> dict:
         "estimated_gross_margin_pct": _dec_str(panel.estimated_gross_margin_pct),
         "estimated_acquisition_cost": _dec_str(panel.estimated_acquisition_cost),
         "max_bid_value": _dec_str(panel.max_bid_value),
+        "priced_estimated_total": _dec_str(panel.priced_estimated_total),
         "viability": panel.viability,
         "viability_label": panel.viability_label,
         "source": panel.source,
@@ -372,6 +262,9 @@ def panel_to_dict(panel: ArbitrationPanel) -> dict:
                 "quantity": item.quantity,
                 "unit_cost": _dec_str(item.unit_cost),
                 "line_total": _dec_str(item.line_total),
+                "estimated_line_value": _dec_str(item.estimated_line_value),
+                "margin_pct": _dec_str(item.margin_pct),
+                "query_string": item.query_string,
             }
             for item in panel.line_items
         ],
@@ -387,6 +280,89 @@ def panel_to_dict(panel: ArbitrationPanel) -> dict:
         ],
         "note": panel.note,
     }
+
+
+def _estimate_from_result(result: ArbitrageResult) -> MarketEstimate:
+    items = _lines_from_result(result)
+    sources = _sources_from_result(result)
+    if not items:
+        return MarketEstimate(
+            note="Não foi possível estimar custo de aquisição a partir do objeto.",
+        )
+    total = result.estimated_acquisition_cost
+    return MarketEstimate(
+        total_cost=total,
+        line_items=items,
+        sources=sources,
+        note=(
+            f"Custo Total = Σ (Qtd × Preço Unitário) item-a-item · "
+            f"{len(items)} item(ns) · R$ {_fmt(total)}"
+        ),
+    )
+
+
+def _lines_from_result(result: ArbitrageResult) -> tuple[MarketLineItem, ...]:
+    out: list[MarketLineItem] = []
+    for line in result.line_items:
+        if line.market_unit_cost is None or line.market_line_cost is None:
+            continue
+        out.append(_arb_line_to_market(line))
+    return tuple(out)
+
+
+def _arb_line_to_market(line: ArbitrageLineItem) -> MarketLineItem:
+    assert line.market_unit_cost is not None
+    assert line.market_line_cost is not None
+    return MarketLineItem(
+        product_key=line.product_key,
+        quantity=line.quantity,
+        unit_cost=line.market_unit_cost,
+        line_total=line.market_line_cost,
+        estimated_line_value=line.estimated_line_value,
+        margin_pct=line.margin_pct,
+        query_string=line.query_string or line.product_key,
+    )
+
+
+def _sources_from_result(result: ArbitrageResult) -> tuple[MarketSourceRef, ...]:
+    refs: list[MarketSourceRef] = []
+    seen: set[str] = set()
+    for line in result.line_items:
+        price = line.market_unit_cost or Decimal("0")
+        key = line.query_string or line.product_key
+        for src in line.sources:
+            if is_category_url(src.url):
+                continue
+            dedupe = f"{src.store_name}:{src.url}"
+            if dedupe in seen:
+                continue
+            seen.add(dedupe)
+            refs.append(_link_to_ref(src, key, price))
+    # Fallback: se linhas sem sources, gerar a partir do product_key
+    if not refs:
+        for line in result.line_items:
+            for ref in market_sources_for_product(line.query_string or line.product_key):
+                dedupe = f"{ref.store_name}:{ref.url}"
+                if dedupe in seen:
+                    continue
+                seen.add(dedupe)
+                refs.append(ref)
+    return tuple(refs)
+
+
+def _link_to_ref(
+    link: StoreSearchLink,
+    product_key: str,
+    price: Decimal,
+) -> MarketSourceRef:
+    unit = link.unit_price_estimate if link.unit_price_estimate is not None else price
+    return MarketSourceRef(
+        product_key=product_key,
+        store_name=link.store_name,
+        unit_price_estimate=unit.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP),
+        url=link.url,
+        note=link.note,
+    )
 
 
 def _dec_str(value: Decimal | None) -> str | None:
