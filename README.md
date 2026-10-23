@@ -15,15 +15,17 @@ SaaS PNCP ops UI (**Apex Bidding Intelligence**) with a navigable left sidebar:
 Financial arbitration (qty × unit cost + market sources), Grok margin audit, Slack dispatch.
 
 ```bash
-python3 -m src.core.dashboard_app
+# Production / Try Live — always LIVE (default)
+APEX_PNCP_MODE=live python3 -m src.core.dashboard_app
 # open http://127.0.0.1:8080
 # detail: http://127.0.0.1:8080/bidding/<control_number>
 ```
 
-Offline UI (recommended locally when PNCP returns 429):
+Offline/dev UI only when you **explicitly** want simulated notices:
 
 ```bash
-APEX_PNCP_SIMULATE=1 python3 -m src.core.dashboard_app 0.0.0.0 8080
+APEX_PNCP_MODE=sim python3 -m src.core.dashboard_app 0.0.0.0 8080
+# or: APEX_PNCP_SIMULATE=1 python3 -m src.core.dashboard_app 0.0.0.0 8080
 ```
 
 ### Routes
@@ -41,7 +43,7 @@ APEX_PNCP_SIMULATE=1 python3 -m src.core.dashboard_app 0.0.0.0 8080
 
 List rows expose `executive_summary` (not the long raw object). Summaries use a fast heuristic by default (qty + product parsing) with disk/memory cache. Optional Grok summaries: `APEX_SUMMARY_GROK=1` (still cached; list stays fast after the first fill).
 
-The Radar UI does **not** call `/api/bids` on open — metrics stay zeroed until Buscar, Enter, or a macro chip. Date fields display **DD/MM/AAAA** and both **data inicial** and **data final** default **empty** (API still uses `YYYYMMDD` when set). In-memory date filtering runs **only** if the user types a date — empty fields never discard PNCP term results. Active bids (`recebendo_proposta`) with proposal closing date ≥ today. When `search` and/or `uf` is set, `/api/bids` calls the PNCP portal search with native `?q=<term>` and optional `&uf=<UF>` only (**no date params** on term search — dates and min/max value are secondary in-memory filters when provided), scanning up to **5 pages**. Without search/UF, it uses `/contratacoes/proposta` with **`dataFinal` + optional `uf`/`q` only** (never `dataInicial`, which triggered government 400s; a synthetic +60d `dataFinal` is used only for that HTTP call when the form dates are empty). List/search is **multisector** (`it_only` default off; no “Somente TI” checkbox). Macro chips: Tecnologia & TI · Obras & Engenharia · Veículos & Autopeças · Saúde & Insumos · Serviços Gerais. `sort=close_asc` (urgent first) or `sort=value_desc`. Favorites + pipeline in `localStorage`. Debug/logs badge only with `APEX_DASHBOARD_DEBUG=1`.
+The Radar UI does **not** call `/api/bids` on open — metrics stay zeroed until Buscar, Enter, or a macro chip. Date fields display **DD/MM/AAAA** and both **data inicial** and **data final** default **empty** (API still uses `YYYYMMDD` when set). In-memory date filtering runs **only** if the user types a date — empty fields never discard PNCP term results. Active bids (`recebendo_proposta`) with proposal closing date ≥ today. With a **search term**, `/api/bids` calls the PNCP portal search `?q=<term>` + optional `&uf=<UF>` (**no date params** — dates and min/max value are secondary in-memory filters), scanning up to **5 pages**. With **UF only** (no keyword), it paginates `/contratacoes/proposta?uf=<UF>&dataFinal=…&pagina=1..N` up to **10 pages** (never empty portal search). Without search/UF, same `/proposta` path with **`dataFinal` only** (never `dataInicial`; synthetic +60d `dataFinal` only for that HTTP call when form dates are empty). HTTP timeout default **15s**. Live/auto user traffic **never** falls back to `sim` mocks — PNCP failure returns HTTP **502/503**. List/search is **multisector** (`it_only` default off). Macro chips: Tecnologia & TI · Obras & Engenharia · Veículos & Autopeças · Saúde & Insumos · Serviços Gerais. `sort=close_asc` or `sort=value_desc`. Favorites + pipeline in `localStorage`. Debug badge: `APEX_DASHBOARD_DEBUG=1`.
 
 Arbitration: **Custo Total = Σ (Qtd × Preço Unitário)**; **Margem Bruta % = ((Valor Edital − Custo Total) / Valor Edital) × 100**. Detail panel lists consulted market sources (Kabum / Mercado Livre / Amazon — reference catalog URLs, not live purchase links).
 
@@ -70,10 +72,10 @@ Example crontab (every hour):
 
 | Env var | Effect |
 |---------|--------|
-| `APEX_PNCP_MODE=auto` | Default. Live + retries/cache; on hard failure → simulated data |
-| `APEX_PNCP_MODE=live` | Live only. `APEX_PNCP_FALLBACK=1` allows sim fallback |
-| `APEX_PNCP_MODE=cache` | Prefer cache; else sim |
-| `APEX_PNCP_MODE=sim` / `APEX_PNCP_SIMULATE=1` | Local simulated notices |
+| `APEX_PNCP_MODE=live` | **Default (recommended).** Real PNCP only. Failures → HTTP 502/503 (no sim) |
+| `APEX_PNCP_MODE=auto` | Live + disk cache on 429/connection; **never** sim |
+| `APEX_PNCP_MODE=cache` | Prefer HTTP cache; still no silent sim on hard miss |
+| `APEX_PNCP_MODE=sim` / `APEX_PNCP_SIMULATE=1` | Local simulated notices (offline/dev **only**) |
 | `PNCP_CACHE_TTL_SECONDS` / `PNCP_CACHE_DIR` | HTTP response cache |
 | `APEX_SUMMARY_CACHE_DIR` / `APEX_SUMMARY_CACHE_TTL` | Executive summary cache |
 | `APEX_DASHBOARD_DEBUG=1` | Show top debug/logs badge on the list UI |

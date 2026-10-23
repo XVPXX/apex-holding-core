@@ -23,6 +23,7 @@ from src.modules.bidding.pncp_client import (
     BRAZIL_UFS,
     DEEP_QUERY_MAX_PAGES,
     DEFAULT_SEARCH_STATUS,
+    PROPOSTA_MAX_PAGES,
     BiddingNotice,
     BiddingScan,
     PncpClient,
@@ -487,15 +488,15 @@ def brazil_ufs() -> tuple[str, ...]:
 def resolve_dashboard_mode(value: str | None = None) -> DashboardMode:
     """Resolve o modo do dashboard a partir do argumento ou de `APEX_PNCP_MODE`.
 
-    Valores: `live` | `cache` | `sim` | `auto` (padrão).
-    Atalhos: `APEX_PNCP_SIMULATE=1` força `sim`.
+    Valores: `live` (padrão) | `cache` | `sim` | `auto`.
+    Atalhos: `APEX_PNCP_SIMULATE=1` força `sim` (somente offline/dev explícito).
     """
     if value is not None and value.strip():
         cleaned = value.strip().casefold()
     else:
         if _env_truthy("APEX_PNCP_SIMULATE"):
             return "sim"
-        cleaned = (os.getenv("APEX_PNCP_MODE") or "auto").strip().casefold()
+        cleaned = (os.getenv("APEX_PNCP_MODE") or "live").strip().casefold()
     if cleaned in ("live", "cache", "sim", "auto"):
         return cleaned  # type: ignore[return-value]
     raise PncpError("APEX_PNCP_MODE deve ser live, cache, sim ou auto.")
@@ -511,20 +512,23 @@ def load_dashboard(
 ) -> DashboardResult:
     """Consulta o PNCP (ou cache/sim) e devolve linhas filtradas para a UI.
 
-    Com `filters.search` e/ou `filters.uf`, usa a busca nativa do portal
-    (`?q=` e `&uf=`, **sem datas no HTTP**) com até `DEEP_QUERY_MAX_PAGES`
-    páginas. Datas e faixa de valor são filtros secundários em memória.
-    Sem termo nem UF, mantém a varredura por período de propostas abertas.
+    Com termo (`filters.search`): busca nativa do portal (`?q=` + `&uf=` opcional,
+    **sem datas no HTTP**) até `DEEP_QUERY_MAX_PAGES`. Com UF **sem** termo:
+    paginação em `/contratacoes/proposta?uf=&dataFinal=` até `PROPOSTA_MAX_PAGES`.
+    Sem termo nem UF: varredura de propostas abertas (mesmo endpoint).
 
-    Em `auto`/`live`, falhas de conexão ou HTTP 429 após retries caem para
-    cache do cliente (se houver) e, por fim, para dados simulados locais.
+    `live` (padrão) e `auto`: **nunca** caem para mocks `sim`. Em falha PNCP
+    propagam o erro (HTTP 502/503 no servidor). `auto` ainda pode usar cache
+    HTTP do cliente quando disponível. `sim`/`cache` só quando explicitamente
+    pedidos via env ou `mode=`.
     """
     if filters.status not in ("all", "active", "closed"):
         raise PncpError("status deve ser all, active ou closed.")
     resolved = resolve_dashboard_mode(
         mode if isinstance(mode, str) or mode is None else str(mode)
     )
-    native_query = bool((filters.search or "").strip() or (filters.uf or "").strip())
+    # Busca nativa `?q=` — não re-filtrar termo em memória.
+    term_query = bool((filters.search or "").strip())
     if resolved == "sim":
         return _result_from_notices(
             simulated_notices(today=today),
@@ -539,61 +543,25 @@ def load_dashboard(
         )
 
     client = pncp_client or PncpClient(use_cache=True)
-    if resolved == "cache":
-        try:
-            scan = _fetch_scan(client, filters, today=today)
-        except (PncpRateLimitError, PncpConnectionError, PncpError) as exc:
-            LOGGER.warning("dashboard.cache_mode_fallback_sim error=%s", exc)
-            return _result_from_notices(
-                simulated_notices(today=today),
-                filters,
-                today=today,
-                source="sim",
-                mode=resolved,
-                pages_read=0,
-                truncated=False,
-                fallback_reason=str(exc),
-                local_search=True,
-                grok_client=grok_client,
-            )
-        source: DataSource = "cache" if scan.source in ("cache", "mixed") else "live"
-        return _result_from_scan(
-            scan,
-            filters,
-            today=today,
-            source=source,
-            mode=resolved,
-            local_search=not native_query,
-            grok_client=grok_client,
-        )
-
-    # live / auto
+    # live / auto / cache: falha PNCP → erro claro (sem swap silencioso para sim).
+    # Cache HTTP read-through continua dentro do PncpClient quando houver disco.
     try:
         scan = _fetch_scan(client, filters, today=today)
-    except (PncpRateLimitError, PncpConnectionError) as exc:
-        if resolved == "live" and not _env_truthy("APEX_PNCP_FALLBACK"):
-            raise
-        LOGGER.warning("dashboard.auto_fallback_sim error=%s", exc)
-        return _result_from_notices(
-            simulated_notices(today=today),
-            filters,
-            today=today,
-            source="sim",
-            mode=resolved,
-            pages_read=0,
-            truncated=False,
-            fallback_reason=str(exc),
-            local_search=True,
-            grok_client=grok_client,
+    except (PncpRateLimitError, PncpConnectionError, PncpError) as exc:
+        LOGGER.warning(
+            "dashboard.pncp_failure mode=%s (sem fallback sim) error=%s",
+            resolved,
+            exc,
         )
-    source = _map_scan_source(scan.source)
+        raise
+    source: DataSource = _map_scan_source(scan.source)
     return _result_from_scan(
         scan,
         filters,
         today=today,
         source=source,
         mode=resolved,
-        local_search=not native_query,
+        local_search=not term_query,
         grok_client=grok_client,
     )
 
@@ -671,6 +639,7 @@ def load_notice_detail(
             filters.data_final or proposta_http_data_final(today=today),
             tamanho_pagina=filters.tamanho_pagina,
             data_inicial=filters.data_inicial or None,
+            max_pages=PROPOSTA_MAX_PAGES,
         )
         remember_notices(scan.items)
         for notice in scan.items:
@@ -682,30 +651,15 @@ def load_notice_detail(
                     grok_client=grok_client,
                 )
     except (PncpRateLimitError, PncpConnectionError, PncpError) as exc:
-        if resolved == "live" and not _env_truthy("APEX_PNCP_FALLBACK"):
-            raise
-        LOGGER.warning("dashboard.detail_fallback_sim error=%s", exc)
-        for notice in simulated_notices(today=today):
-            if notice.control_number == key:
-                remember_notices([notice])
-                return serialize_notice_detail(
-                    notice,
-                    today=today,
-                    source="sim",
-                    grok_client=grok_client,
-                )
-        raise PncpError(f"Edital não encontrado: {key}") from exc
+        # live/auto/cache: sem swap para sim. Só mode=sim ou chave SIM-* acima.
+        LOGGER.warning(
+            "dashboard.detail_pncp_failure mode=%s control=%s error=%s",
+            resolved,
+            key,
+            exc,
+        )
+        raise
 
-    # Último recurso: sim
-    for notice in simulated_notices(today=today):
-        if notice.control_number == key:
-            remember_notices([notice])
-            return serialize_notice_detail(
-                notice,
-                today=today,
-                source="sim",
-                grok_client=grok_client,
-            )
     raise PncpError(f"Edital não encontrado: {key}")
 
 
@@ -723,19 +677,22 @@ def _fetch_scan(
     *,
     today: date | None = None,
 ) -> BiddingScan:
-    """Busca nativa `q` e/ou `uf` (até 5 páginas); senão varre o período.
+    """Termo → busca nativa `?q=`; UF-only → `/proposta` multipágina; senão período.
 
-    Com termo de busca: HTTP leva só `q` (+ `uf` se houver). Datas e valores
-    ficam como filtro secundário em `apply_dashboard_filters`.
+    Com termo: HTTP leva só `q` (+ `uf` se houver), até `DEEP_QUERY_MAX_PAGES`.
+    UF sem keyword: **não** usa portal search vazio — pagina
+    `/v1/contratacoes/proposta?uf=&dataFinal=&pagina=` até `PROPOSTA_MAX_PAGES`.
+    Datas/valores do form ficam como filtro secundário em memória.
     """
     query = sanitize_search_term(filters.search)
     uf = (filters.uf or "").strip().upper()
-    if query or uf:
+    data_final = filters.data_final or proposta_http_data_final(today=today)
+    if query:
         return client.buscar_periodo(
             query,
             tamanho_pagina=filters.tamanho_pagina,
             status=_pncp_search_status(filters.status),
-            # Sem datas no HTTP da busca por termo/UF — evita 400/vazio no PNCP.
+            # Sem datas no HTTP da busca por termo — evita 400/vazio no PNCP.
             data_inicio=None,
             data_fim=None,
             uf=uf or None,
@@ -743,14 +700,14 @@ def _fetch_scan(
             somente_ativas=filters.status == "active",
             today=today,
         )
-    # Sem q/uf: PNCP /proposta exige dataFinal no HTTP. Horizonte sintético
-    # só para essa chamada — NÃO vira filtro em memória se o user deixou vazio.
+    # UF-only ou browse sem termo: proposta pública (dataFinal obrigatória; sem dataInicial).
     return client.consultar_periodo(
-        filters.data_final or proposta_http_data_final(today=today),
-        q=query,
+        data_final,
+        q="",
         uf=uf or None,
         tamanho_pagina=filters.tamanho_pagina,
         data_inicial=filters.data_inicial or None,
+        max_pages=PROPOSTA_MAX_PAGES,
     )
 
 

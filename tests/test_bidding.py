@@ -27,6 +27,8 @@ from src.modules.bidding.pncp_client import (
     BRASILIA,
     BRAZIL_UFS,
     DEEP_QUERY_MAX_PAGES,
+    DEFAULT_HTTP_TIMEOUT,
+    PROPOSTA_MAX_PAGES,
     PROPOSTA_URL,
     SEARCH_URL,
     BiddingNotice,
@@ -168,6 +170,59 @@ class PncpClientTests(unittest.TestCase):
         self.assertEqual(BRAZIL_UFS[-1], "TO")
         self.assertIn("SP", BRAZIL_UFS)
         self.assertIn("DF", BRAZIL_UFS)
+
+    def test_default_http_timeout_is_fifteen_seconds(self) -> None:
+        self.assertEqual(DEFAULT_HTTP_TIMEOUT, 15.0)
+        client = PncpClient(use_cache=False)
+        self.assertEqual(client._timeout, 15.0)
+
+    def test_uf_only_proposta_pagination_builds_sequential_pages(self) -> None:
+        """UF sem keyword: pagina `/contratacoes/proposta` 1..N até PROPOSTA_MAX_PAGES."""
+
+        def handler(params):
+            self.assertEqual(params["uf"], "MG")
+            self.assertEqual(params["dataFinal"], "20261121")
+            self.assertNotIn("dataInicial", params)
+            self.assertNotIn("q", params)
+            page = int(params["pagina"])
+            return _Response(
+                200,
+                {
+                    "data": [
+                        {
+                            "numeroControlePNCP": f"MG-{page}",
+                            "objetoCompra": f"Item página {page}",
+                            "unidadeOrgao": {"ufSigla": "MG"},
+                        }
+                    ],
+                    "totalPaginas": 12,
+                    "paginasRestantes": max(0, 12 - page),
+                    "numeroPagina": page,
+                    "totalRegistros": 12,
+                },
+            )
+
+        session = _Session(handler)
+        scan = PncpClient(session, use_cache=False).consultar_periodo(
+            "20261121",
+            uf="MG",
+            tamanho_pagina=10,
+            max_pages=PROPOSTA_MAX_PAGES,
+        )
+        self.assertEqual(PROPOSTA_MAX_PAGES, 10)
+        self.assertEqual(scan.pages_read, 10)
+        self.assertTrue(scan.truncated)
+        self.assertEqual(
+            [item.control_number for item in scan.items],
+            [f"MG-{i}" for i in range(1, 11)],
+        )
+        self.assertEqual(len(session.calls), 10)
+        self.assertEqual(
+            [call["params"]["pagina"] for call in session.calls],
+            list(range(1, 11)),
+        )
+        self.assertTrue(all(call["url"] == PROPOSTA_URL for call in session.calls))
+        self.assertEqual(session.calls[0]["timeout"], DEFAULT_HTTP_TIMEOUT)
 
     def test_proposta_sends_data_final_uf_q_without_data_inicial(self) -> None:
         session = _Session(

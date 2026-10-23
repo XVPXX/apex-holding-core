@@ -90,9 +90,19 @@ class _Pncp:
         uf: str | None = None,
         tamanho_pagina: int = 10,
         data_inicial: str | None = None,
+        max_pages: int | None = None,
         **_kwargs,
     ):
-        self.calls.append((data_inicial or "", data_final, tamanho_pagina, q, uf or ""))
+        self.calls.append(
+            (
+                data_inicial or "",
+                data_final,
+                tamanho_pagina,
+                q,
+                uf or "",
+                max_pages,
+            )
+        )
         return self.scan
 
     def buscar_periodo(
@@ -458,10 +468,17 @@ class DashboardFilterTests(unittest.TestCase):
         self.assertEqual(result.items[0].control_number, "PNCP-1")
         self.assertTrue(result.items[0].executive_summary)
         self.assertEqual(result.metrics.active, 1)
-        self.assertEqual(pncp.calls, [("20261001", "20261022", 10, "", "")])
+        from src.modules.bidding.pncp_client import PROPOSTA_MAX_PAGES
+
+        self.assertEqual(
+            pncp.calls,
+            [("20261001", "20261022", 10, "", "", PROPOSTA_MAX_PAGES)],
+        )
         self.assertEqual(pncp.search_calls, [])
 
     def test_load_dashboard_filters_by_uf(self) -> None:
+        from src.modules.bidding.pncp_client import PROPOSTA_MAX_PAGES
+
         notices = [
             _notice("SP-1", "Aquisição de notebooks", uf="SP"),
             _notice("RJ-1", "Aquisição de notebooks", uf="RJ"),
@@ -481,9 +498,12 @@ class DashboardFilterTests(unittest.TestCase):
         )
         self.assertEqual(result.matched, 1)
         self.assertEqual(result.items[0].control_number, "RJ-1")
-        # UF vai na busca nativa; o mock ainda devolve o pool completo.
-        self.assertEqual(pncp.search_calls[0][4], "RJ")
-        self.assertEqual(pncp.calls, [])
+        # UF-only → proposta HTTP; o mock ainda devolve o pool completo (filtro local).
+        self.assertEqual(pncp.search_calls, [])
+        self.assertEqual(
+            pncp.calls,
+            [("20261001", "20261022", 10, "", "RJ", PROPOSTA_MAX_PAGES)],
+        )
         self.assertIn("SP", result.available_ufs)
         self.assertIn("RJ", result.available_ufs)
 
@@ -510,8 +530,9 @@ class DashboardFilterTests(unittest.TestCase):
             [("notebook", None, None, 10, "", 5)],
         )
 
-    def test_load_dashboard_uf_uses_native_search_with_uf_param(self) -> None:
-        from src.modules.bidding.pncp_client import DEEP_QUERY_MAX_PAGES
+    def test_load_dashboard_uf_only_uses_proposta_pagination(self) -> None:
+        """UF sem keyword → `/contratacoes/proposta` multipágina (não portal search)."""
+        from src.modules.bidding.pncp_client import PROPOSTA_MAX_PAGES
 
         notices = [
             _notice("MG-1", "Aquisição de notebooks", uf="MG", value="10000.00"),
@@ -533,10 +554,10 @@ class DashboardFilterTests(unittest.TestCase):
             today=datetime(2026, 10, 22).date(),
             mode="live",
         )
-        self.assertEqual(pncp.calls, [])
+        self.assertEqual(pncp.search_calls, [])
         self.assertEqual(
-            pncp.search_calls,
-            [("", None, None, 10, "MG", DEEP_QUERY_MAX_PAGES)],
+            pncp.calls,
+            [("20261001", "20261022", 10, "", "MG", PROPOSTA_MAX_PAGES)],
         )
         self.assertEqual(result.matched, 3)
         self.assertEqual(result.pages_read, 5)
@@ -737,40 +758,53 @@ class DashboardFilterTests(unittest.TestCase):
         self.assertTrue(all(row.control_number.startswith("SIM-") for row in result.items))
         self.assertEqual(pncp.calls, [])
 
-    def test_auto_fallback_to_sim_on_429(self) -> None:
+    def test_auto_and_live_do_not_fallback_to_sim_on_pncp_failure(self) -> None:
+        """Consultas de usuário live/auto nunca devolvem SIM-* em falha PNCP."""
         broken = _BrokenPncp(PncpRateLimitError("PNCP limitou a taxa", retry_after=2.0))
-        result = load_dashboard(
-            DashboardFilters(
-                data_inicial="20261001",
-                data_final="20261022",
-                status="active",
-                it_only=True,
-            ),
-            pncp_client=broken,  # type: ignore[arg-type]
-            today=datetime(2026, 10, 22).date(),
-            mode="auto",
-        )
-        self.assertEqual(result.source, "sim")
-        self.assertIsNotNone(result.fallback_reason)
-        self.assertIn("limitou", (result.fallback_reason or "").casefold())
-        self.assertEqual(broken.calls, 1)
+        for mode in ("auto", "live"):
+            with self.subTest(mode=mode):
+                with self.assertRaises(PncpRateLimitError):
+                    load_dashboard(
+                        DashboardFilters(
+                            data_inicial="20261001",
+                            data_final="20261022",
+                            status="active",
+                            it_only=True,
+                        ),
+                        pncp_client=broken,  # type: ignore[arg-type]
+                        today=datetime(2026, 10, 22).date(),
+                        mode=mode,
+                    )
+        self.assertEqual(broken.calls, 2)
 
-    def test_live_mode_rethrows_without_fallback_flag(self) -> None:
+    def test_live_mode_rethrows_connection_error(self) -> None:
         broken = _BrokenPncp(PncpConnectionError("offline"))
-        previous = os.environ.pop("APEX_PNCP_FALLBACK", None)
+        with self.assertRaises(PncpConnectionError):
+            load_dashboard(
+                DashboardFilters(
+                    data_inicial="20261001",
+                    data_final="20261022",
+                ),
+                pncp_client=broken,  # type: ignore[arg-type]
+                mode="live",
+            )
+
+    def test_resolve_mode_defaults_to_live(self) -> None:
+        previous = os.environ.get("APEX_PNCP_SIMULATE")
+        mode_prev = os.environ.get("APEX_PNCP_MODE")
         try:
-            with self.assertRaises(PncpConnectionError):
-                load_dashboard(
-                    DashboardFilters(
-                        data_inicial="20261001",
-                        data_final="20261022",
-                    ),
-                    pncp_client=broken,  # type: ignore[arg-type]
-                    mode="live",
-                )
+            os.environ.pop("APEX_PNCP_MODE", None)
+            os.environ.pop("APEX_PNCP_SIMULATE", None)
+            self.assertEqual(resolve_dashboard_mode(), "live")
         finally:
-            if previous is not None:
-                os.environ["APEX_PNCP_FALLBACK"] = previous
+            if previous is None:
+                os.environ.pop("APEX_PNCP_SIMULATE", None)
+            else:
+                os.environ["APEX_PNCP_SIMULATE"] = previous
+            if mode_prev is None:
+                os.environ.pop("APEX_PNCP_MODE", None)
+            else:
+                os.environ["APEX_PNCP_MODE"] = mode_prev
 
     def test_resolve_mode_from_env_simulate(self) -> None:
         previous = os.environ.get("APEX_PNCP_SIMULATE")
@@ -1198,6 +1232,33 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertEqual(status, 400)
         assert isinstance(payload, dict)
         self.assertIn("status", payload["error"])
+
+    def test_bids_endpoint_live_pncp_failure_returns_503_not_sim(self) -> None:
+        broken = _BrokenPncp(PncpRateLimitError("PNCP limitou a taxa", retry_after=1.0))
+        status, payload, _ = self._request(
+            "/api/bids?data_inicial=20261001&data_final=20261022&status=active",
+            pncp=broken,  # type: ignore[arg-type]
+            mode="live",
+        )
+        self.assertEqual(status, 503)
+        assert isinstance(payload, dict)
+        self.assertIn("limitou", payload["error"].casefold())
+        self.assertNotEqual(payload.get("source"), "sim")
+        self.assertFalse(any(
+            str(item).startswith("SIM-")
+            for item in (payload.get("items") or [])
+        ))
+
+    def test_bids_endpoint_live_connection_failure_returns_502(self) -> None:
+        broken = _BrokenPncp(PncpConnectionError("Falha de conexão com o PNCP."))
+        status, payload, _ = self._request(
+            "/api/bids?uf=MG&status=active",
+            pncp=broken,  # type: ignore[arg-type]
+            mode="live",
+        )
+        self.assertEqual(status, 502)
+        assert isinstance(payload, dict)
+        self.assertIn("conexão", payload["error"].casefold())
 
     def test_bid_detail_api(self) -> None:
         status, payload, _ = self._request(

@@ -25,7 +25,13 @@ from src.modules.bidding.market_matcher import (
     build_arbitration_panel,
     panel_to_dict,
 )
-from src.modules.bidding.pncp_client import BiddingNotice, PncpClient, PncpError
+from src.modules.bidding.pncp_client import (
+    BiddingNotice,
+    PncpClient,
+    PncpConnectionError,
+    PncpError,
+    PncpRateLimitError,
+)
 from src.modules.bidding.slack_notifier import (
     SlackDispatchResult,
     dispatch_opportunity_to_slack,
@@ -90,8 +96,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._serve_static(path[len("/static/") :])
                 return
             self._send_json({"error": "não encontrado"}, status=404)
+        except (PncpRateLimitError, PncpConnectionError) as exc:
+            self._send_json(
+                {"error": str(exc), "source": "live", "ok": False},
+                status=_pncp_failure_status(exc),
+            )
         except PncpError as exc:
-            self._send_json({"error": str(exc)}, status=400)
+            status = _pncp_failure_status(exc)
+            self._send_json({"error": str(exc), "ok": False}, status=status)
         except Exception as exc:  # pragma: no cover - guardrail
             LOGGER.exception("dashboard.request_failed path=%s", path)
             self._send_json({"error": f"falha interna: {exc}"}, status=500)
@@ -164,10 +176,19 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 data_final=_first(query, "data_final", "") or None,
                 grok_client=self._optional_grok(),
             )
+        except (PncpRateLimitError, PncpConnectionError) as exc:
+            self._send_json(
+                {"error": str(exc), "source": "live", "ok": False},
+                status=_pncp_failure_status(exc),
+            )
+            return
         except PncpError as exc:
             message = str(exc)
-            status = 404 if "não encontrado" in message.casefold() else 400
-            self._send_json({"error": message}, status=status)
+            if "não encontrado" in message.casefold():
+                status = 404
+            else:
+                status = _pncp_failure_status(exc)
+            self._send_json({"error": message, "ok": False}, status=status)
             return
         self._send_json(detail.model_dump(mode="json"))
 
@@ -478,6 +499,26 @@ def integrations_status() -> dict[str, Any]:
             "editable": False,
         },
     }
+
+
+def _pncp_failure_status(exc: BaseException) -> int:
+    """Mapeia falha PNCP: 503 rate-limit, 502 rede/upstream, 400 validação local."""
+    if isinstance(exc, PncpRateLimitError):
+        return 503
+    if isinstance(exc, PncpConnectionError):
+        return 502
+    status_code = getattr(exc, "status_code", None)
+    if isinstance(status_code, int) and status_code == 429:
+        return 503
+    if isinstance(status_code, int) and status_code >= 400:
+        # Upstream PNCP recusou / falhou — não mascarar com mocks.
+        return 502
+    message = str(exc).casefold()
+    if "limitou" in message or "429" in message:
+        return 503
+    if "conexão" in message or "tempo esgotado" in message or "rede" in message:
+        return 502
+    return 400
 
 
 def mask_webhook_url(url: str) -> str:

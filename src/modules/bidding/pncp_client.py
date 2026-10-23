@@ -26,10 +26,14 @@ DEFAULT_MAX_RETRIES = 4
 DEFAULT_BACKOFF_BASE_SECONDS = 1.0
 DEFAULT_BACKOFF_CAP_SECONDS = 30.0
 DEFAULT_CACHE_TTL_SECONDS = 300
+DEFAULT_HTTP_TIMEOUT = 15.0
 DEFAULT_SEARCH_STATUS = "recebendo_proposta"
 DEFAULT_SEARCH_DOC_TYPE = "edital"
-# Varredura profunda (termo e/ou UF): até 5 páginas por consulta.
+# Varredura profunda na busca nativa do portal (`?q=`): até 5 páginas.
 DEEP_QUERY_MAX_PAGES = 5
+# UF-only / browse em `/contratacoes/proposta`: até 10 páginas (cap anti-loop).
+# Suficiente para agregar avisos ativos por UF sem paginar a API infinitamente.
+PROPOSTA_MAX_PAGES = 10
 
 # 27 UFs brasileiras (estados + DF) — fonte canônica para o select do dashboard.
 BRAZIL_UFS: tuple[str, ...] = (
@@ -289,8 +293,8 @@ class PncpClient:
         self,
         session: requests.Session | None = None,
         *,
-        timeout: float = 30.0,
-        max_pages: int = 20,
+        timeout: float = DEFAULT_HTTP_TIMEOUT,
+        max_pages: int = PROPOSTA_MAX_PAGES,
         max_retries: int = DEFAULT_MAX_RETRIES,
         backoff_base: float = DEFAULT_BACKOFF_BASE_SECONDS,
         backoff_cap: float = DEFAULT_BACKOFF_CAP_SECONDS,
@@ -299,7 +303,7 @@ class PncpClient:
         sleeper: SleepFn | None = None,
     ) -> None:
         self._session = session or requests.Session()
-        self._timeout = timeout
+        self._timeout = float(timeout)
         self._max_pages = max_pages
         self._max_retries = max(0, int(max_retries))
         self._backoff_base = float(backoff_base)
@@ -355,9 +359,15 @@ class PncpClient:
         codigo_modalidade: int | None = None,
         # Compat: data_inicial é ignorada no HTTP (mantida só para call sites legados).
         data_inicial: str | None = None,
+        max_pages: int | None = None,
     ) -> BiddingScan:
-        """Percorre as páginas da consulta de propostas (sem `dataInicial` no HTTP)."""
+        """Percorre as páginas de `/contratacoes/proposta` (sem `dataInicial` no HTTP).
+
+        Cap padrão: `self._max_pages` (default `PROPOSTA_MAX_PAGES`=10) — agrega
+        avisos ativos por UF/termo sem loop infinito na API pública.
+        """
         _ = data_inicial  # legado / filtro local no orquestrador — não vai ao PNCP
+        page_cap = self._max_pages if max_pages is None else max(1, int(max_pages))
         first = self.consultar_propostas(
             data_final,
             q=q,
@@ -376,6 +386,7 @@ class PncpClient:
                 tamanho_pagina=tamanho_pagina,
                 codigo_modalidade=codigo_modalidade,
             ),
+            max_pages=page_cap,
         )
 
     def buscar(
