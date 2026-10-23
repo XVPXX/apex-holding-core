@@ -81,6 +81,7 @@ class _Pncp:
         self.scan = scan
         self.calls: list[tuple] = []
         self.search_calls: list[tuple] = []
+        self.buscar_calls: list[tuple] = []
 
     def consultar_periodo(
         self,
@@ -105,6 +106,33 @@ class _Pncp:
         )
         return self.scan
 
+    def buscar(
+        self,
+        q: str = "",
+        *,
+        pagina: int = 1,
+        tamanho_pagina: int = 10,
+        data_inicio: str | None = None,
+        data_fim: str | None = None,
+        uf: str | None = None,
+        **_kwargs,
+    ):
+        from src.modules.bidding.pncp_client import BiddingPage
+
+        self.buscar_calls.append(
+            (q, data_inicio, data_fim, tamanho_pagina, uf or "", pagina)
+        )
+        return BiddingPage(
+            items=list(self.scan.items),
+            page=pagina,
+            page_size=tamanho_pagina,
+            total_records=len(self.scan.items),
+            total_pages=1,
+            remaining_pages=0,
+            empty=not self.scan.items,
+            source=self.scan.source,
+        )
+
     def buscar_periodo(
         self,
         q: str = "",
@@ -128,6 +156,10 @@ class _BrokenPncp:
         self.calls = 0
 
     def consultar_periodo(self, *args, **kwargs):
+        self.calls += 1
+        raise self.error
+
+    def buscar(self, *args, **kwargs):
         self.calls += 1
         raise self.error
 
@@ -514,7 +546,10 @@ class DashboardFilterTests(unittest.TestCase):
         self.assertIn("SP", result.available_ufs)
         self.assertIn("RJ", result.available_ufs)
 
-    def test_load_dashboard_uses_native_search_when_query_present(self) -> None:
+    def test_load_dashboard_uses_proposta_term_search_when_query_present(self) -> None:
+        """Termo → `/contratacoes/proposta?q=` primário (não portal multipage)."""
+        from src.modules.bidding.dashboard import TERM_PROPOSTA_MAX_PAGES
+
         notice = _notice("NB-1", "Aquisição de notebooks para escolas")
         pncp = _Pncp(BiddingScan(items=[notice], pages_read=1))
         result = load_dashboard(
@@ -530,11 +565,11 @@ class DashboardFilterTests(unittest.TestCase):
             mode="live",
         )
         self.assertEqual(result.matched, 1)
-        self.assertEqual(pncp.calls, [])
-        # Term search: datas NÃO vão ao PNCP (filtro secundário em memória).
+        self.assertEqual(pncp.search_calls, [])
+        self.assertEqual(pncp.buscar_calls, [])
         self.assertEqual(
-            pncp.search_calls,
-            [("notebook", None, None, 10, "", 5)],
+            pncp.calls,
+            [("20261001", "20261022", 10, "notebook", "", TERM_PROPOSTA_MAX_PAGES)],
         )
 
     def test_load_dashboard_uf_only_uses_proposta_pagination(self) -> None:
@@ -594,13 +629,16 @@ class DashboardFilterTests(unittest.TestCase):
             today=datetime(2026, 10, 22).date(),
             mode="live",
         )
+        from src.modules.bidding.dashboard import TERM_PROPOSTA_MAX_PAGES
+
         self.assertEqual(result.metrics.matched, 15)
         self.assertEqual(result.metrics.active, 15)
         self.assertEqual(result.matched, 15)
         self.assertEqual(result.scanned, 15)
+        self.assertEqual(pncp.search_calls, [])
         self.assertEqual(
-            pncp.search_calls[0],
-            ("notebook", None, None, 10, "MG", 5),
+            pncp.calls[0],
+            ("20261001", "20261022", 10, "notebook", "MG", TERM_PROPOSTA_MAX_PAGES),
         )
 
     def test_default_date_window(self) -> None:
@@ -694,15 +732,16 @@ class DashboardFilterTests(unittest.TestCase):
             today=datetime(2026, 10, 22).date(),
             mode="live",
         )
+        from src.modules.bidding.dashboard import TERM_PROPOSTA_MAX_PAGES
+
         self.assertEqual(result.matched, 2)
         self.assertEqual(
             {row.control_number for row in result.items},
             {"hd-far", "hd-near"},
         )
-        self.assertEqual(
-            pncp.search_calls[0],
-            ("hd", None, None, 10, "", 5),
-        )
+        self.assertEqual(pncp.search_calls, [])
+        self.assertEqual(pncp.calls[0][3], "hd")
+        self.assertEqual(pncp.calls[0][5], TERM_PROPOSTA_MAX_PAGES)
 
     def test_parse_filters_defaults_multisector_empty_start(self) -> None:
         filters = parse_dashboard_filters(
@@ -1208,7 +1247,9 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertEqual(payload["filters"]["sort"], "value_desc")
         self.assertEqual(payload["filters"]["min_value"], "2000")
 
-    def test_bids_endpoint_uses_native_search(self) -> None:
+    def test_bids_endpoint_uses_proposta_term_search(self) -> None:
+        from src.modules.bidding.dashboard import TERM_PROPOSTA_MAX_PAGES
+
         pncp = _Pncp(
             BiddingScan(
                 items=[
@@ -1232,10 +1273,10 @@ class DashboardHttpTests(unittest.TestCase):
         assert isinstance(payload, dict)
         self.assertEqual(payload["matched"], 1)
         self.assertEqual(payload["items"][0]["control_number"], "PNCP-9")
-        self.assertEqual(pncp.calls, [])
+        self.assertEqual(pncp.search_calls, [])
         self.assertEqual(
-            pncp.search_calls,
-            [("notebook", None, None, 10, "", 5)],
+            pncp.calls,
+            [("20261001", "20261022", 10, "notebook", "", TERM_PROPOSTA_MAX_PAGES)],
         )
 
     def test_bids_endpoint_rejects_bad_status(self) -> None:

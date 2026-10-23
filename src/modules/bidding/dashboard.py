@@ -22,7 +22,6 @@ from src.modules.bidding.filters import (
 from src.modules.bidding.pncp_client import (
     BRASILIA,
     BRAZIL_UFS,
-    DEEP_QUERY_MAX_PAGES,
     DEFAULT_SEARCH_STATUS,
     MIN_PAGE_SIZE,
     PROPOSTA_MAX_PAGES,
@@ -745,21 +744,28 @@ def _pncp_search_status(status: StatusFilter) -> str:
     return DEFAULT_SEARCH_STATUS
 
 
+# Termo via `/contratacoes/proposta`: 1 página basta para hidratar SQLite (~11–30s).
+# Não paginar o portal `/api/search` morto antes disso.
+TERM_PROPOSTA_MAX_PAGES = 1
+
+
 def _fetch_scan(
     client: PncpClient,
     filters: DashboardFilters,
     *,
     today: date | None = None,
 ) -> BiddingScan:
-    """Termo → busca nativa `?q=`; UF-only → `/proposta` multipágina; senão período.
+    """Termo → **proposta `q=` primeiro**; portal search só como 2ª via (1 página).
 
-    Com termo: tenta portal `/api/search` (`?q=` + `&uf?`, sem datas, ≤5 páginas).
-    Se o portal falhar (conexão/429/erro) **ou** devolver 0 itens → fallback
-    resiliente em `/v1/contratacoes/proposta` (dataFinal + uf opcional + q,
-    `tamanhoPagina` ≥ 10, ≤`PROPOSTA_MAX_PAGES`) com match local do termo no
-    objeto/órgão. Sem fallback SIM em live.
+    Com termo (hybrid live miss):
+    1. Primário: `/v1/contratacoes/proposta?q=&uf?&dataFinal=` (`tamanhoPagina` ≥ 10,
+       ≤`TERM_PROPOSTA_MAX_PAGES`=1) + match local no objeto/órgão — hidrata SQLite
+       sem gastar o budget em `/api/search`.
+    2. Secundário opcional: **uma** chamada a `/api/search` (`buscar`, não
+       `buscar_periodo`). Se conexão/vazio → **não** pagina o portal morto.
+    Sem fallback SIM em live.
 
-    UF sem keyword: pagina proposta diretamente (sem portal search vazio).
+    UF sem keyword: pagina proposta (sem q) até `PROPOSTA_MAX_PAGES`.
     Datas/valores do form ficam como filtro secundário em memória.
     """
     query = sanitize_search_term(filters.search)
@@ -767,37 +773,10 @@ def _fetch_scan(
     data_final = filters.data_final or proposta_http_data_final(today=today)
     page_size = max(int(filters.tamanho_pagina or MIN_PAGE_SIZE), MIN_PAGE_SIZE)
     if query:
-        portal_error: BaseException | None = None
+        proposta_error: BaseException | None = None
+        scan = BiddingScan(items=[], pages_read=0, source="live")
         try:
-            scan = client.buscar_periodo(
-                query,
-                tamanho_pagina=page_size,
-                status=_pncp_search_status(filters.status),
-                # Sem datas no HTTP da busca por termo — evita 400/vazio no PNCP.
-                data_inicio=None,
-                data_fim=None,
-                uf=uf or None,
-                max_pages=DEEP_QUERY_MAX_PAGES,
-                somente_ativas=filters.status == "active",
-                today=today,
-            )
-            if scan.items:
-                return scan
-            LOGGER.warning(
-                "dashboard.portal_search_empty fallback_proposta q=%s uf=%s",
-                query,
-                uf or "",
-            )
-        except (PncpRateLimitError, PncpConnectionError, PncpError) as exc:
-            portal_error = exc
-            LOGGER.warning(
-                "dashboard.portal_search_failed fallback_proposta q=%s uf=%s error=%s",
-                query,
-                uf or "",
-                exc,
-            )
-        try:
-            return _proposta_term_fallback(
+            scan = _proposta_term_scan(
                 client,
                 query=query,
                 uf=uf or None,
@@ -806,11 +785,42 @@ def _fetch_scan(
                 tamanho_pagina=page_size,
                 status=filters.status,
                 today=today,
+                max_pages=TERM_PROPOSTA_MAX_PAGES,
             )
-        except (PncpRateLimitError, PncpConnectionError, PncpError) as fallback_exc:
-            # Sem SIM: propaga a falha do fallback (ou a do portal se só ele falhou).
-            if portal_error is not None:
-                raise fallback_exc from portal_error
+            if scan.items:
+                return scan
+            LOGGER.info(
+                "dashboard.proposta_term_empty try_portal_once q=%s uf=%s",
+                query,
+                uf or "",
+            )
+        except (PncpRateLimitError, PncpConnectionError, PncpError) as exc:
+            proposta_error = exc
+            LOGGER.warning(
+                "dashboard.proposta_term_failed try_portal_once q=%s uf=%s error=%s",
+                query,
+                uf or "",
+                exc,
+            )
+        # Secundário: no máximo 1 página do portal — nunca buscar_periodo (evita
+        # connection_fallback_cache pagina 2/3… queimando o timeout).
+        try:
+            portal = _portal_term_once(
+                client,
+                query=query,
+                uf=uf or None,
+                tamanho_pagina=page_size,
+                status=filters.status,
+                today=today,
+            )
+            if portal.items:
+                return portal
+            if proposta_error is not None:
+                raise proposta_error
+            return scan if scan.pages_read else portal
+        except (PncpRateLimitError, PncpConnectionError, PncpError) as portal_exc:
+            if proposta_error is not None:
+                raise portal_exc from proposta_error
             raise
     # UF-only ou browse sem termo: proposta pública (dataFinal obrigatória; sem dataInicial).
     return client.consultar_periodo(
@@ -823,7 +833,7 @@ def _fetch_scan(
     )
 
 
-def _proposta_term_fallback(
+def _proposta_term_scan(
     client: PncpClient,
     *,
     query: str,
@@ -833,15 +843,16 @@ def _proposta_term_fallback(
     tamanho_pagina: int,
     status: StatusFilter,
     today: date | None,
+    max_pages: int = TERM_PROPOSTA_MAX_PAGES,
 ) -> BiddingScan:
-    """Varre `/contratacoes/proposta` e filtra o termo no texto do aviso."""
+    """Primário: `/contratacoes/proposta` com `q=` + match local do termo."""
     scan = client.consultar_periodo(
         data_final,
         q=query,
         uf=uf,
         tamanho_pagina=tamanho_pagina,
         data_inicial=data_inicial,
-        max_pages=PROPOSTA_MAX_PAGES,
+        max_pages=max(1, int(max_pages)),
     )
     matched = [notice for notice in scan.items if matches_search(notice, query)]
     if status == "active":
@@ -849,7 +860,7 @@ def _proposta_term_fallback(
     elif status == "closed":
         matched = [notice for notice in matched if not is_active(notice, today=today)]
     LOGGER.info(
-        "dashboard.proposta_term_fallback q=%s uf=%s scanned=%s matched=%s pages=%s",
+        "dashboard.proposta_term_scan q=%s uf=%s scanned=%s matched=%s pages=%s",
         query,
         uf or "",
         len(scan.items),
@@ -861,6 +872,45 @@ def _proposta_term_fallback(
         truncated=scan.truncated,
         pages_read=scan.pages_read,
         source=scan.source if scan.source in ("live", "cache", "mixed") else "live",
+        total_records=len(matched),
+    )
+
+
+def _portal_term_once(
+    client: PncpClient,
+    *,
+    query: str,
+    uf: str | None,
+    tamanho_pagina: int,
+    status: StatusFilter,
+    today: date | None,
+) -> BiddingScan:
+    """Secundário: uma única página `/api/search` — sem paginação profunda."""
+    page = client.buscar(
+        query,
+        pagina=1,
+        tamanho_pagina=tamanho_pagina,
+        status=_pncp_search_status(status),
+        data_inicio=None,
+        data_fim=None,
+        uf=uf,
+        somente_ativas=status == "active",
+        today=today,
+    )
+    matched = [notice for notice in page.items if matches_search(notice, query)]
+    if not matched and page.items:
+        matched = list(page.items)
+    LOGGER.info(
+        "dashboard.portal_term_once q=%s uf=%s matched=%s",
+        query,
+        uf or "",
+        len(matched),
+    )
+    return BiddingScan(
+        items=matched,
+        truncated=page.remaining_pages > 0,
+        pages_read=1,
+        source=page.source if page.source in ("live", "cache", "mixed") else "live",
         total_records=len(matched),
     )
 
