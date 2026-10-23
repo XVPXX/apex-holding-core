@@ -21,6 +21,9 @@
     arbCost: document.getElementById("arb-cost"),
     arbViability: document.getElementById("arb-viability"),
     arbNote: document.getElementById("arb-note"),
+    arbBreakdown: document.getElementById("arb-breakdown"),
+    arbLines: document.getElementById("arb-lines"),
+    arbSources: document.getElementById("arb-sources"),
     dispatchStatus: document.getElementById("dispatch-status"),
     error: document.getElementById("error"),
   };
@@ -86,6 +89,39 @@
     els.arbViability.textContent = label;
     els.arbViability.className = `viability-pill ${escapeHtml(code)}`;
     els.arbNote.textContent = data.note || "";
+
+    const lines = Array.isArray(data.line_items) ? data.line_items : [];
+    const sources = Array.isArray(data.market_sources) ? data.market_sources : [];
+    const hasBreakdown = lines.length > 0 || sources.length > 0;
+    if (els.arbBreakdown) {
+      els.arbBreakdown.hidden = !hasBreakdown;
+    }
+    if (els.arbLines) {
+      els.arbLines.innerHTML = lines
+        .map((item) => {
+          const qty = item.quantity != null ? item.quantity : "—";
+          const unit = money(item.unit_cost);
+          const total = money(item.line_total);
+          return `<li>
+            <span>${escapeHtml(item.product_key || "item")} · ${escapeHtml(String(qty))} × ${escapeHtml(unit)}</span>
+            <strong>${escapeHtml(total)}</strong>
+          </li>`;
+        })
+        .join("");
+    }
+    if (els.arbSources) {
+      els.arbSources.innerHTML = sources
+        .map((src) => {
+          const store = src.store_name || "Fonte";
+          const price = money(src.unit_price_estimate);
+          const href = src.url || "#";
+          return `<li>
+            <a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(store)}</a>
+            <span class="src-meta">${escapeHtml(src.product_key || "")} · est. ${escapeHtml(price)}</span>
+          </li>`;
+        })
+        .join("");
+    }
   }
 
   function renderDetail(item) {

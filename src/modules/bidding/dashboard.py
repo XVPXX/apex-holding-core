@@ -19,6 +19,7 @@ from src.modules.bidding.filters import (
 )
 from src.modules.bidding.pncp_client import (
     BRASILIA,
+    BRAZIL_UFS,
     DEEP_QUERY_MAX_PAGES,
     DEFAULT_SEARCH_STATUS,
     BiddingNotice,
@@ -390,6 +391,7 @@ def build_metrics(
 
 
 def available_ufs(notices: list[BiddingNotice]) -> tuple[str, ...]:
+    """UFs presentes no resultado; fallback canônico = 27 UFs brasileiras."""
     values = sorted(
         {
             (notice.uf or "").strip().upper()
@@ -397,7 +399,12 @@ def available_ufs(notices: list[BiddingNotice]) -> tuple[str, ...]:
             if (notice.uf or "").strip()
         }
     )
-    return tuple(values)
+    return tuple(values) if values else BRAZIL_UFS
+
+
+def brazil_ufs() -> tuple[str, ...]:
+    """Lista explícita das 27 UFs para o `<select>` do dashboard."""
+    return BRAZIL_UFS
 
 
 def resolve_dashboard_mode(value: str | None = None) -> DashboardMode:
@@ -581,11 +588,11 @@ def load_notice_detail(
                     source=_map_scan_source(scan.source),
                     grok_client=grok_client,
                 )
-        # Fallback: varredura do período
+        # Fallback: consulta proposta (somente dataFinal no HTTP; sem dataInicial)
         scan = client.consultar_periodo(
-            filters.data_inicial,
             filters.data_final,
             tamanho_pagina=filters.tamanho_pagina,
+            data_inicial=filters.data_inicial,
         )
         remember_notices(scan.items)
         for notice in scan.items:
@@ -654,9 +661,11 @@ def _fetch_scan(
             today=today,
         )
     return client.consultar_periodo(
-        filters.data_inicial,
         filters.data_final,
+        q=query,
+        uf=uf or None,
         tamanho_pagina=filters.tamanho_pagina,
+        data_inicial=filters.data_inicial,
     )
 
 

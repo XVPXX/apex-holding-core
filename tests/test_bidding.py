@@ -25,6 +25,7 @@ from src.modules.bidding.market_matcher import (
 )
 from src.modules.bidding.pncp_client import (
     BRASILIA,
+    BRAZIL_UFS,
     DEEP_QUERY_MAX_PAGES,
     PROPOSTA_URL,
     SEARCH_URL,
@@ -146,13 +147,29 @@ class _Pncp:
         self.scan = scan
         self.calls: list[tuple] = []
 
-    def consultar_periodo(self, data_inicial: str, data_final: str, *, tamanho_pagina: int = 10):
-        self.calls.append((data_inicial, data_final, tamanho_pagina))
+    def consultar_periodo(
+        self,
+        data_final: str,
+        *,
+        q: str = "",
+        uf: str | None = None,
+        tamanho_pagina: int = 10,
+        data_inicial: str | None = None,
+        **_kwargs,
+    ):
+        self.calls.append((data_inicial or "", data_final, tamanho_pagina, q, uf or ""))
         return self.scan
 
 
 class PncpClientTests(unittest.TestCase):
-    def test_sends_dates_and_pagination(self) -> None:
+    def test_brazil_ufs_has_twenty_seven(self) -> None:
+        self.assertEqual(len(BRAZIL_UFS), 27)
+        self.assertEqual(BRAZIL_UFS[0], "AC")
+        self.assertEqual(BRAZIL_UFS[-1], "TO")
+        self.assertIn("SP", BRAZIL_UFS)
+        self.assertIn("DF", BRAZIL_UFS)
+
+    def test_proposta_sends_data_final_uf_q_without_data_inicial(self) -> None:
         session = _Session(
             lambda params: _Response(
                 200,
@@ -175,24 +192,28 @@ class PncpClientTests(unittest.TestCase):
             )
         )
         page = PncpClient(session, use_cache=False).consultar_propostas(
-            "20261001",
             "20261022",
+            q="notebook",
+            uf="RJ",
             pagina=2,
             tamanho_pagina=10,
             codigo_modalidade=8,
         )
 
         self.assertEqual(session.calls[0]["url"], PROPOSTA_URL)
+        params = session.calls[0]["params"]
         self.assertEqual(
-            session.calls[0]["params"],
+            params,
             {
-                "dataInicial": "20261001",
                 "dataFinal": "20261022",
+                "q": "notebook",
+                "uf": "RJ",
                 "pagina": 2,
                 "tamanhoPagina": 10,
                 "codigoModalidadeContratacao": 8,
             },
         )
+        self.assertNotIn("dataInicial", params)
         self.assertEqual(page.items[0].control_number, "123")
         self.assertEqual(page.items[0].estimated_value, Decimal("10.5"))
         self.assertEqual(page.items[0].uf, "RJ")
@@ -201,15 +222,15 @@ class PncpClientTests(unittest.TestCase):
         session = _Session(lambda params: _Response(200, {"data": []}))
         client = PncpClient(session, use_cache=False)
         with self.assertRaises(PncpError):
-            client.consultar_propostas("2026-10-01", "20261022")
+            client.consultar_propostas("2026-10-01")
         with self.assertRaises(PncpError):
-            client.consultar_propostas("20261340", "20261022")
+            client.consultar_propostas("20261340")
         with self.assertRaises(PncpError):
-            client.consultar_propostas("20261022", "20261001")
+            client.consultar_propostas("20261022", pagina=0)
         with self.assertRaises(PncpError):
-            client.consultar_propostas("20261001", "20261022", pagina=0)
+            client.consultar_propostas("20261022", tamanho_pagina=51)
         with self.assertRaises(PncpError):
-            client.consultar_propostas("20261001", "20261022", tamanho_pagina=51)
+            client.consultar_propostas("20261022", uf="XX")
         self.assertEqual(session.calls, [])
 
     def test_connection_failure(self) -> None:
@@ -218,28 +239,24 @@ class PncpClientTests(unittest.TestCase):
                 raise requests.ConnectionError("offline")
 
         with self.assertRaises(PncpConnectionError):
-            PncpClient(Down(), use_cache=False).consultar_propostas(
-                "20261001", "20261022"
-            )
+            PncpClient(Down(), use_cache=False).consultar_propostas("20261022")
 
     def test_http_error_and_empty_page(self) -> None:
         denied = _Session(lambda params: _Response(500, {"message": "erro"}))
         with self.assertRaises(PncpError) as caught:
-            PncpClient(denied, use_cache=False).consultar_propostas(
-                "20261001", "20261022"
-            )
+            PncpClient(denied, use_cache=False).consultar_propostas("20261022")
         self.assertEqual(caught.exception.status_code, 500)
 
         empty = _Session(lambda params: _Response(204))
-        page = PncpClient(empty, use_cache=False).consultar_propostas(
-            "20261001", "20261022"
-        )
+        page = PncpClient(empty, use_cache=False).consultar_propostas("20261022")
         self.assertEqual(page.items, [])
         self.assertTrue(page.empty)
 
     def test_walks_pages_and_marks_truncation(self) -> None:
         def handler(params):
             page = params["pagina"]
+            self.assertNotIn("dataInicial", params)
+            self.assertEqual(params["dataFinal"], "20261022")
             return _Response(
                 200,
                 {
@@ -252,9 +269,9 @@ class PncpClientTests(unittest.TestCase):
             )
 
         scan = PncpClient(_Session(handler), max_pages=2, use_cache=False).consultar_periodo(
-            "20261001",
             "20261022",
             tamanho_pagina=10,
+            data_inicial="20261001",
         )
         self.assertEqual([item.control_number for item in scan.items], ["1", "2"])
         self.assertTrue(scan.truncated)
@@ -497,7 +514,7 @@ class RateLimitAndCacheTests(unittest.TestCase):
             backoff_base=1.0,
             backoff_cap=30.0,
             sleeper=sleeps.append,
-        ).consultar_propostas("20261001", "20261022")
+        ).consultar_propostas("20261022")
 
         self.assertEqual(page.items[0].control_number, "ok")
         self.assertEqual(page.source, "live")
@@ -512,7 +529,7 @@ class RateLimitAndCacheTests(unittest.TestCase):
                 use_cache=False,
                 max_retries=2,
                 sleeper=sleeps.append,
-            ).consultar_propostas("20261001", "20261022")
+            ).consultar_propostas("20261022")
         self.assertEqual(caught.exception.status_code, 429)
         self.assertEqual(len(session.calls), 3)
         self.assertEqual(len(sleeps), 2)
@@ -542,7 +559,7 @@ class RateLimitAndCacheTests(unittest.TestCase):
                 max_retries=0,
                 sleeper=lambda _s: None,
             )
-            first = client.consultar_propostas("20261001", "20261022")
+            first = client.consultar_propostas("20261022")
             self.assertEqual(first.source, "live")
             self.assertEqual(first.items[0].control_number, "cached")
 
@@ -554,7 +571,7 @@ class RateLimitAndCacheTests(unittest.TestCase):
                 max_retries=0,
                 sleeper=lambda _s: None,
             )
-            second = fallback.consultar_propostas("20261001", "20261022")
+            second = fallback.consultar_propostas("20261022")
             self.assertEqual(second.source, "cache")
             self.assertEqual(second.items[0].control_number, "cached")
 
@@ -566,7 +583,6 @@ class RateLimitAndCacheTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cache = PncpResponseCache(Path(tmp), ttl_seconds=1)
             params = {
-                "dataInicial": "20261001",
                 "dataFinal": "20261022",
                 "pagina": 1,
                 "tamanhoPagina": 10,
@@ -624,6 +640,36 @@ class ArbitrationPanelTests(unittest.TestCase):
         # 10 * 4500 + 2 * 1800 = 48600
         self.assertEqual(estimate.total_cost, Decimal("48600.00"))
         self.assertEqual(len(estimate.line_items), 2)
+        self.assertGreaterEqual(len(estimate.sources), 1)
+
+    def test_qty_unit_cost_margin_for_printers_and_hds(self) -> None:
+        # 10 impressoras × 2200 + 5 HDs × 450 = 22000 + 2250 = 24250
+        estimate = estimate_acquisition_cost(
+            "Aquisição de 10 impressoras e 5 HDs para laboratório"
+        )
+        self.assertEqual(estimate.total_cost, Decimal("24250.00"))
+        self.assertEqual(len(estimate.line_items), 2)
+        edital = Decimal("30000.00")
+        # Margem = ((30000 - 24250) / 30000) × 100 = 19.166… → 19.17
+        margin = compute_margin_pct(edital, estimate.total_cost)
+        self.assertEqual(margin, Decimal("19.17"))
+        panel = build_arbitration_panel(
+            _notice(
+                "ARB-HD",
+                "Aquisição de 10 impressoras e 5 HDs para laboratório",
+                value="30000.00",
+            )
+        )
+        self.assertEqual(panel.estimated_acquisition_cost, Decimal("24250.00"))
+        self.assertEqual(panel.estimated_gross_margin_pct, Decimal("19.17"))
+        self.assertEqual(panel.viability, "media")
+        payload = panel_to_dict(panel)
+        self.assertTrue(payload["market_sources"])
+        stores = {src["store_name"] for src in payload["market_sources"]}
+        self.assertTrue(stores & {"Kabum", "Mercado Livre", "Amazon Brasil"})
+        for src in payload["market_sources"]:
+            self.assertTrue(str(src["url"]).startswith("https://"))
+            self.assertIn("referência", src["note"].casefold())
 
     def test_build_arbitration_panel_margin_and_viability_bands(self) -> None:
         notice = _notice(
@@ -813,7 +859,7 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(title, "Licitações PNCP")
         self.assertEqual(level, SlackLevel.SUCCESS)
         self.assertIn("PNCP-9", message)
-        self.assertEqual(pncp.calls, [("20261001", "20261022", 10)])
+        self.assertEqual(pncp.calls, [("20261001", "20261022", 10, "", "")])
 
     def test_orchestrator_reports_connection_failure(self) -> None:
         class Broken:

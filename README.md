@@ -3,7 +3,7 @@ Central Infrastructure, Automations, MCP Servers & Integrations for Apex Holding
 
 ## Bidding dashboard
 
-Corporate PNCP ops UI: empty-start list + detail page, native search chips, UF/status/value filters, sort, local favorites, financial arbitration panel, Grok margin audit, Slack opportunity dispatch.
+SaaS PNCP ops UI (**Apex Bidding Intelligence**): hero search + explicit 27-UF select, favorites tab, native search chips, value/sort filters, financial arbitration (qty × unit cost + market sources), Grok margin audit, Slack dispatch.
 
 ```bash
 python3 -m src.core.dashboard_app
@@ -21,7 +21,7 @@ APEX_PNCP_SIMULATE=1 python3 -m src.core.dashboard_app 0.0.0.0 8080
 
 | Route | Role |
 |-------|------|
-| `GET /` | List view — opens empty (no auto-fetch); chips, value/sort, favorites |
+| `GET /` | List view — hero + UF select; tabs Explorar / Minhas Licitações Favoritas; no auto-fetch |
 | `GET /bidding/<id>` | Detail view — full object, deadlines, **Painel de Arbitragem Financeira**, Auditar, Despachar Slack |
 | `GET /api/bids` | Filtered list JSON (`search`, `uf`, `status`, `min_value`, `max_value`, `sort`, dates, `it_only`, `mode`) |
 | `GET /api/bids/<id>` | Single notice JSON (full `object_text` + executive summary + `arbitration`) |
@@ -31,7 +31,9 @@ APEX_PNCP_SIMULATE=1 python3 -m src.core.dashboard_app 0.0.0.0 8080
 
 List rows expose `executive_summary` (not the long raw object). Summaries use a fast heuristic by default (qty + product parsing) with disk/memory cache. Optional Grok summaries: `APEX_SUMMARY_GROK=1` (still cached; list stays fast after the first fill).
 
-The list UI does **not** call `/api/bids` on open — metrics stay zeroed until Buscar, Enter, or a strategic chip. When `search` and/or `uf` is set, `/api/bids` calls the PNCP portal search API with native `?q=<term>` and `&uf=<UF>` (server-side state filter), scanning up to **5 pages** so metric cards reflect deep-query volume. Defaults: active bids (`recebendo_proposta`) with proposal closing date ≥ today. Without search/UF, it uses the open-proposals period scan. `sort=close_asc` (urgent first) or `sort=value_desc`. Favorites persist in `localStorage` (`apex.dashboard.favorites`).
+The list UI does **not** call `/api/bids` on open — metrics stay zeroed until Buscar, Enter, or a strategic chip. When `search` and/or `uf` is set, `/api/bids` calls the PNCP portal search API with native `?q=<term>` and `&uf=<UF>` (server-side state filter), scanning up to **5 pages** so metric cards reflect deep-query volume. Defaults: active bids (`recebendo_proposta`) with proposal closing date ≥ today. Without search/UF, it uses `/contratacoes/proposta` with **`dataFinal` + optional `uf`/`q` only** (never `dataInicial`, which triggered government 400s). `sort=close_asc` (urgent first) or `sort=value_desc`. Favorites persist in `localStorage` (`apex.dashboard.favorites` + meta snapshots).
+
+Arbitration: **Custo Total = Σ (Qtd × Preço Unitário)**; **Margem Bruta % = ((Valor Edital − Custo Total) / Valor Edital) × 100**. Detail panel lists consulted market sources (Kabum / Mercado Livre / Amazon — reference catalog URLs, not live purchase links).
 
 ### PNCP modes
 

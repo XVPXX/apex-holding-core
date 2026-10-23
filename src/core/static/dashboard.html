@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Apex Holding · Operações PNCP</title>
+    <title>Apex Bidding Intelligence</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -16,54 +16,102 @@
     <div class="atmosphere" aria-hidden="true"></div>
     <div class="grain" aria-hidden="true"></div>
 
-    <header class="shell-header">
-      <div class="brand-lockup">
+    <nav class="top-tabs" role="tablist" aria-label="Navegação principal">
+      <button
+        type="button"
+        class="top-tab is-active"
+        id="tab-explore"
+        role="tab"
+        aria-selected="true"
+        data-tab="explore"
+      >
+        Explorar
+      </button>
+      <button
+        type="button"
+        class="top-tab"
+        id="tab-favorites"
+        role="tab"
+        aria-selected="false"
+        data-tab="favorites"
+      >
+        Minhas Licitações Favoritas
+      </button>
+      <p class="source-pill" id="summary">Pronto para buscar</p>
+    </nav>
+
+    <header class="hero-banner" id="hero-banner">
+      <div class="hero-copy">
         <p class="brand">Apex Holding</p>
-        <h1>Operações · Licitações PNCP</h1>
+        <h1>Apex Bidding Intelligence</h1>
         <p class="lede">
-          Visão executiva de oportunidades de TI — busca sob demanda no portal,
-          filtros financeiros e favoritos locais.
+          Inteligência comercial sobre editais de TI no PNCP — busca sob demanda,
+          arbitragem de margem e favoritos locais.
         </p>
       </div>
-      <p class="source-pill" id="summary">Pronto para buscar</p>
+      <form class="hero-search glass" id="hero-search" autocomplete="off">
+        <label class="sr-only" for="search">Busca</label>
+        <input
+          id="search"
+          type="search"
+          placeholder="notebook, impressora, nobreak…"
+          autocomplete="off"
+        />
+        <label class="sr-only" for="uf">UF</label>
+        <select id="uf" aria-label="UF">
+          <option value="">Todas as UFs</option>
+          <option value="AC">AC</option>
+          <option value="AL">AL</option>
+          <option value="AP">AP</option>
+          <option value="AM">AM</option>
+          <option value="BA">BA</option>
+          <option value="CE">CE</option>
+          <option value="DF">DF</option>
+          <option value="ES">ES</option>
+          <option value="GO">GO</option>
+          <option value="MA">MA</option>
+          <option value="MT">MT</option>
+          <option value="MS">MS</option>
+          <option value="MG">MG</option>
+          <option value="PA">PA</option>
+          <option value="PB">PB</option>
+          <option value="PR">PR</option>
+          <option value="PE">PE</option>
+          <option value="PI">PI</option>
+          <option value="RJ">RJ</option>
+          <option value="RN">RN</option>
+          <option value="RS">RS</option>
+          <option value="RO">RO</option>
+          <option value="RR">RR</option>
+          <option value="SC">SC</option>
+          <option value="SP">SP</option>
+          <option value="SE">SE</option>
+          <option value="TO">TO</option>
+        </select>
+        <button type="submit" id="reload">Buscar</button>
+      </form>
     </header>
 
     <section class="metrics" id="metrics" aria-label="Indicadores">
-      <div class="metric">
+      <div class="metric glass">
         <span class="metric-label">Exibidas</span>
         <strong id="metric-matched">0</strong>
       </div>
-      <div class="metric">
+      <div class="metric glass">
         <span class="metric-label">Ativas</span>
         <strong id="metric-active">0</strong>
       </div>
-      <div class="metric">
+      <div class="metric glass">
         <span class="metric-label">Estados</span>
         <strong id="metric-ufs">0</strong>
       </div>
-      <div class="metric">
+      <div class="metric glass">
         <span class="metric-label">Valor estimado</span>
         <strong id="metric-value">R$&nbsp;0,00</strong>
       </div>
     </section>
 
-    <section class="filters" aria-label="Filtros">
-      <label class="search-field">
-        Busca
-        <input
-          id="search"
-          type="search"
-          placeholder="notebook, nobreak, impressora…"
-          autocomplete="off"
-        />
-        <span class="hint">PNCP nativo <code>?q=</code> — sem carga automática</span>
-      </label>
-      <label>
-        UF
-        <select id="uf">
-          <option value="">Todas</option>
-        </select>
-      </label>
+    <section class="filters glass" id="filters-panel" aria-label="Filtros avançados">
       <label>
         Status
         <select id="status">
@@ -84,9 +132,9 @@
         Ordenar
         <select id="sort">
           <option value="close_asc" selected>
-            Data de Encerramento (Mais Urgentes First)
+            Encerramento (mais urgentes)
           </option>
-          <option value="value_desc">Valor Estimado (Maior Primeiro)</option>
+          <option value="value_desc">Valor (maior primeiro)</option>
         </select>
       </label>
       <label>
@@ -101,16 +149,10 @@
         <input id="it_only" type="checkbox" checked />
         Somente TI
       </label>
-      <label class="check">
-        <input id="favorites_only" type="checkbox" />
-        Somente favoritos
-      </label>
-      <div class="actions">
-        <button type="button" id="reload">Buscar</button>
-      </div>
+      <input id="favorites_only" type="checkbox" hidden />
     </section>
 
-    <section class="quick-chips" aria-label="Atalhos estratégicos de TI">
+    <section class="quick-chips" id="chips-panel" aria-label="Atalhos estratégicos de TI">
       <p class="chips-label">Atalhos</p>
       <div class="chips" id="search-chips">
         <button type="button" class="chip" data-q="notebooks">Notebooks</button>
@@ -129,7 +171,15 @@
       </div>
     </section>
 
-    <section class="table-wrap" aria-label="Lista de licitações">
+    <section class="favorites-banner glass" id="favorites-banner" hidden>
+      <div>
+        <h2>Minhas Licitações Favoritas</h2>
+        <p>Editais salvos neste navegador (localStorage). Clique ★ na lista para gerenciar.</p>
+      </div>
+      <button type="button" class="ghost" id="clear-favorites">Limpar favoritos</button>
+    </section>
+
+    <section class="table-wrap glass" aria-label="Lista de licitações">
       <table id="bids-table">
         <thead>
           <tr>
@@ -146,15 +196,8 @@
         </thead>
         <tbody id="bids-body">
           <tr>
-            <td colspan="9" class="empty empty-invite">
-              <strong>Dashboard vazio</strong>
-              <span>
-                Nenhuma consulta foi disparada. Use a busca, um atalho estratégico
-                ou o botão Buscar para carregar oportunidades no PNCP.
-              </span>
-              <button type="button" class="ghost empty-cta" id="empty-cta">
-                Começar pela busca
-              </button>
+            <td colspan="9" class="empty">
+              Use a busca ou um atalho para carregar oportunidades no PNCP.
             </td>
           </tr>
         </tbody>

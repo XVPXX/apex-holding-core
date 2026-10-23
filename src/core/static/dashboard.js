@@ -1,5 +1,13 @@
 (() => {
   const FAVORITES_KEY = "apex.dashboard.favorites";
+  const FAVORITES_META_KEY = "apex.dashboard.favorites.meta";
+
+  /** 27 UFs — espelho canônico do select (mantido se o HTML for alterado). */
+  const BRAZIL_UFS = [
+    "AC", "AL", "AP", "AM", "BA", "CE", "DF", "ES", "GO", "MA", "MT", "MS",
+    "MG", "PA", "PB", "PR", "PE", "PI", "RJ", "RN", "RS", "RO", "RR", "SC",
+    "SP", "SE", "TO",
+  ];
 
   const els = {
     search: document.getElementById("search"),
@@ -13,6 +21,7 @@
     sort: document.getElementById("sort"),
     favoritesOnly: document.getElementById("favorites_only"),
     reload: document.getElementById("reload"),
+    heroSearch: document.getElementById("hero-search"),
     body: document.getElementById("bids-body"),
     summary: document.getElementById("summary"),
     error: document.getElementById("error"),
@@ -21,11 +30,18 @@
     metricUfs: document.getElementById("metric-ufs"),
     metricValue: document.getElementById("metric-value"),
     chips: document.getElementById("search-chips"),
-    emptyCta: document.getElementById("empty-cta"),
+    chipsPanel: document.getElementById("chips-panel"),
+    filtersPanel: document.getElementById("filters-panel"),
+    heroBanner: document.getElementById("hero-banner"),
+    favoritesBanner: document.getElementById("favorites-banner"),
+    tabExplore: document.getElementById("tab-explore"),
+    tabFavorites: document.getElementById("tab-favorites"),
+    clearFavorites: document.getElementById("clear-favorites"),
   };
 
   let lastItems = [];
   let hasLoaded = false;
+  let activeTab = "explore";
 
   function ymdToInput(ymd) {
     if (!ymd || ymd.length !== 8) return "";
@@ -77,6 +93,16 @@
     }
   }
 
+  function ensureUfSelect() {
+    const current = els.uf.value || "";
+    const options = ['<option value="">Todas as UFs</option>'];
+    BRAZIL_UFS.forEach((uf) => {
+      const sel = uf === current ? " selected" : "";
+      options.push(`<option value="${uf}"${sel}>${uf}</option>`);
+    });
+    els.uf.innerHTML = options.join("");
+  }
+
   function readFavorites() {
     try {
       const raw = localStorage.getItem(FAVORITES_KEY);
@@ -93,33 +119,70 @@
     localStorage.setItem(FAVORITES_KEY, JSON.stringify([...set]));
   }
 
-  function isFavorite(control) {
-    return readFavorites().has(control);
+  function readFavoritesMeta() {
+    try {
+      const raw = localStorage.getItem(FAVORITES_META_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
   }
 
-  function toggleFavorite(control) {
+  function writeFavoritesMeta(meta) {
+    localStorage.setItem(FAVORITES_META_KEY, JSON.stringify(meta));
+  }
+
+  function snapshotFavorite(item) {
+    const control = item.control_number || "";
+    if (!control) return;
+    const meta = readFavoritesMeta();
+    meta[control] = {
+      control_number: control,
+      executive_summary: item.executive_summary || "",
+      agency_name: item.agency_name || "",
+      uf: item.uf || "",
+      estimated_value: item.estimated_value,
+      proposal_close_at: item.proposal_close_at || "",
+      status: item.status || "active",
+      detail_path: item.detail_path || `/bidding/${encodeURIComponent(control)}`,
+    };
+    writeFavoritesMeta(meta);
+  }
+
+  function removeFavoriteMeta(control) {
+    const meta = readFavoritesMeta();
+    delete meta[control];
+    writeFavoritesMeta(meta);
+  }
+
+  function toggleFavorite(control, item) {
     const set = readFavorites();
-    if (set.has(control)) set.delete(control);
-    else set.add(control);
+    if (set.has(control)) {
+      set.delete(control);
+      removeFavoriteMeta(control);
+    } else {
+      set.add(control);
+      if (item) snapshotFavorite(item);
+      else {
+        const found = lastItems.find((row) => row.control_number === control);
+        if (found) snapshotFavorite(found);
+      }
+    }
     writeFavorites(set);
     return set.has(control);
   }
 
-  function populateUfs(available, selected) {
-    const current = selected || els.uf.value || "";
-    const options = ['<option value="">Todas</option>'];
-    (available || []).forEach((uf) => {
-      const sel = uf === current ? " selected" : "";
-      options.push(
-        `<option value="${escapeHtml(uf)}"${sel}>${escapeHtml(uf)}</option>`
-      );
-    });
-    if (current && !(available || []).includes(current)) {
-      options.push(
-        `<option value="${escapeHtml(current)}" selected>${escapeHtml(current)}</option>`
-      );
-    }
-    els.uf.innerHTML = options.join("");
+  function favoriteItemsFromStorage() {
+    const favs = readFavorites();
+    const meta = readFavoritesMeta();
+    const fromLast = lastItems.filter((item) => favs.has(item.control_number || ""));
+    const seen = new Set(fromLast.map((i) => i.control_number));
+    const extras = [...favs]
+      .filter((c) => !seen.has(c) && meta[c])
+      .map((c) => meta[c]);
+    return [...fromLast, ...extras];
   }
 
   function zeroMetrics() {
@@ -141,56 +204,35 @@
         : money(0);
   }
 
-  function emptyInviteHtml() {
-    return `<tr>
-      <td colspan="9" class="empty empty-invite">
-        <strong>Dashboard vazio</strong>
-        <span>
-          Nenhuma consulta foi disparada. Use a busca, um atalho estratégico
-          ou o botão Buscar para carregar oportunidades no PNCP.
-        </span>
-        <button type="button" class="ghost empty-cta" id="empty-cta">
-          Começar pela busca
-        </button>
-      </td>
-    </tr>`;
-  }
-
-  function bindEmptyCta() {
-    const cta = document.getElementById("empty-cta");
-    if (!cta) return;
-    cta.addEventListener("click", () => {
-      els.search.focus();
-    });
+  function idleMessage() {
+    if (activeTab === "favorites") {
+      return "Nenhum favorito salvo. Marque ★ em um edital na aba Explorar.";
+    }
+    return "Use a busca ou um atalho para carregar oportunidades no PNCP.";
   }
 
   function showIdleState() {
     hasLoaded = false;
     lastItems = [];
     zeroMetrics();
-    els.summary.textContent = "Pronto para buscar";
+    els.summary.textContent =
+      activeTab === "favorites" ? "Favoritos locais" : "Pronto para buscar";
     els.error.hidden = true;
-    els.body.innerHTML = emptyInviteHtml();
-    bindEmptyCta();
+    els.body.innerHTML = `<tr><td colspan="9" class="empty">${idleMessage()}</td></tr>`;
     setActiveChip(null);
   }
 
-  function visibleItems(items) {
-    if (!els.favoritesOnly.checked) return items;
-    const favs = readFavorites();
-    return items.filter((item) => favs.has(item.control_number || ""));
-  }
-
   function renderRows(items) {
-    const rows = visibleItems(items);
-    if (!items.length) {
-      els.body.innerHTML =
-        '<tr><td colspan="9" class="empty">Nenhuma licitação para os filtros atuais.</td></tr>';
-      return;
-    }
+    const rows =
+      activeTab === "favorites" ? favoriteItemsFromStorage() : items;
     if (!rows.length) {
-      els.body.innerHTML =
-        '<tr><td colspan="9" class="empty">Nenhum favorito nesta listagem. Marque ★ nas linhas ou desative “Somente favoritos”.</td></tr>';
+      els.body.innerHTML = `<tr><td colspan="9" class="empty">${
+        activeTab === "favorites"
+          ? idleMessage()
+          : hasLoaded
+            ? "Nenhuma licitação para os filtros atuais."
+            : idleMessage()
+      }</td></tr>`;
       return;
     }
     const favs = readFavorites();
@@ -241,7 +283,38 @@
     });
   }
 
+  function setTab(tab) {
+    activeTab = tab === "favorites" ? "favorites" : "explore";
+    els.favoritesOnly.checked = activeTab === "favorites";
+    els.tabExplore.classList.toggle("is-active", activeTab === "explore");
+    els.tabFavorites.classList.toggle("is-active", activeTab === "favorites");
+    els.tabExplore.setAttribute("aria-selected", activeTab === "explore" ? "true" : "false");
+    els.tabFavorites.setAttribute(
+      "aria-selected",
+      activeTab === "favorites" ? "true" : "false"
+    );
+    const showExplore = activeTab === "explore";
+    if (els.heroBanner) els.heroBanner.hidden = !showExplore;
+    if (els.filtersPanel) els.filtersPanel.hidden = !showExplore;
+    if (els.chipsPanel) els.chipsPanel.hidden = !showExplore;
+    if (els.favoritesBanner) els.favoritesBanner.hidden = showExplore;
+
+    if (activeTab === "favorites") {
+      const favs = favoriteItemsFromStorage();
+      els.summary.textContent = `${favs.length} favorito(s) · localStorage`;
+      els.metricMatched.textContent = String(favs.length);
+      renderRows(favs);
+    } else if (hasLoaded) {
+      renderRows(lastItems);
+    } else {
+      showIdleState();
+    }
+  }
+
   async function loadBids() {
+    if (activeTab === "favorites") {
+      setTab("explore");
+    }
     els.error.hidden = true;
     els.summary.textContent = "Consultando PNCP…";
     els.body.innerHTML =
@@ -269,16 +342,18 @@
       }
       hasLoaded = true;
       lastItems = payload.items || [];
-      populateUfs(payload.available_ufs || [], els.uf.value);
+      // Mantém as 27 UFs explícitas; não substitui pelo subset do payload.
+      ensureUfSelect();
+      if (params.get("uf")) els.uf.value = params.get("uf");
       renderMetrics(payload.metrics);
       renderRows(lastItems);
       const truncated = payload.truncated ? " · truncado" : "";
       const q = els.search.value.trim();
-      const via = q ? ` · q=${q}` : " · período";
+      const uf = els.uf.value.trim();
+      const via = q ? ` · q=${q}` : uf ? ` · uf=${uf}` : " · período";
       const source = payload.source ? ` · ${payload.source}` : "";
       const fallback = payload.fallback_reason ? " · fallback" : "";
-      const favNote = els.favoritesOnly.checked ? " · favoritos" : "";
-      els.summary.textContent = `${payload.matched} · ${payload.scanned} lidas${truncated}${via}${source}${fallback}${favNote}`;
+      els.summary.textContent = `${payload.matched} · ${payload.scanned} lidas${truncated}${via}${source}${fallback}`;
       setActiveChip(q || null);
     } catch (err) {
       els.body.innerHTML =
@@ -294,6 +369,7 @@
   let debounceTimer = null;
   function scheduleReload() {
     if (!hasLoaded && !(els.search.value || "").trim()) return;
+    if (activeTab === "favorites") return;
     clearTimeout(debounceTimer);
     debounceTimer = setTimeout(loadBids, 320);
   }
@@ -307,8 +383,20 @@
   const win = defaultWindow();
   els.dataInicial.value = ymdToInput(win.start);
   els.dataFinal.value = ymdToInput(win.end);
+  ensureUfSelect();
 
-  els.reload.addEventListener("click", loadBids);
+  if (els.heroSearch) {
+    els.heroSearch.addEventListener("submit", (event) => {
+      event.preventDefault();
+      clearTimeout(debounceTimer);
+      loadBids();
+    });
+  }
+  els.reload.addEventListener("click", (event) => {
+    event.preventDefault();
+    clearTimeout(debounceTimer);
+    loadBids();
+  });
   els.search.addEventListener("input", scheduleReload);
   els.search.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
@@ -318,7 +406,7 @@
     }
   });
   els.uf.addEventListener("change", () => {
-    if (hasLoaded) loadBids();
+    if (hasLoaded || els.uf.value) loadBids();
   });
   els.status.addEventListener("change", () => {
     if (hasLoaded) loadBids();
@@ -341,14 +429,16 @@
   els.sort.addEventListener("change", () => {
     if (hasLoaded) loadBids();
   });
-  els.favoritesOnly.addEventListener("change", () => {
-    if (!hasLoaded) return;
-    renderRows(lastItems);
-    const base = els.summary.textContent.replace(/ · favoritos$/, "");
-    els.summary.textContent = els.favoritesOnly.checked
-      ? `${base} · favoritos`
-      : base.replace(/ · favoritos$/, "");
-  });
+
+  els.tabExplore.addEventListener("click", () => setTab("explore"));
+  els.tabFavorites.addEventListener("click", () => setTab("favorites"));
+  if (els.clearFavorites) {
+    els.clearFavorites.addEventListener("click", () => {
+      writeFavorites(new Set());
+      writeFavoritesMeta({});
+      setTab("favorites");
+    });
+  }
 
   if (els.chips) {
     els.chips.addEventListener("click", (event) => {
@@ -364,12 +454,15 @@
     event.preventDefault();
     const control = btn.getAttribute("data-fav") || "";
     if (!control) return;
-    const on = toggleFavorite(control);
+    const item =
+      lastItems.find((row) => row.control_number === control) ||
+      favoriteItemsFromStorage().find((row) => row.control_number === control);
+    const on = toggleFavorite(control, item);
     btn.classList.toggle("is-on", on);
     btn.setAttribute("aria-pressed", on ? "true" : "false");
     btn.title = on ? "Remover dos favoritos" : "Salvar favorito";
     btn.textContent = on ? "★" : "☆";
-    if (els.favoritesOnly.checked) renderRows(lastItems);
+    if (activeTab === "favorites") renderRows([]);
   });
 
   // Carga inicial limpa: sem fetch automático de /api/bids.

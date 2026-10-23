@@ -70,9 +70,9 @@ class Orchestrator:
         client = pncp_client or PncpClient()
         try:
             scan = client.consultar_periodo(
-                data_inicial,
                 data_final,
                 tamanho_pagina=tamanho_pagina,
+                data_inicial=data_inicial,
             )
             notices = scan.items
             start, end = window_bounds(data_inicial, data_final)

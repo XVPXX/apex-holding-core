@@ -23,8 +23,10 @@ AUDIT_SYSTEM = (
     "Você é o analista de editais da Apex Holding (TI e suprimentos de informática). "
     "Responda SOMENTE com JSON válido (sem markdown), em português. "
     "Não invente exigências ou prazos ausentes no texto; use 'não informado no edital' "
-    "quando faltar dado. Para market_estimate_brl, estime um custo de mercado realista "
-    "em BRL com base no objeto; se for impossível, use null."
+    "quando faltar dado. Extraia quantidades unitárias do objeto (ex.: 10 impressoras, 5 HDs). "
+    "Para market_estimate_brl, calcule Custo Total = Σ (Quantidade × Preço Unitário de Mercado) "
+    "em BRL; se for impossível, use null. "
+    "Margem Bruta % = ((Valor Total Edital − Custo Total) / Valor Total Edital) × 100."
 )
 AUDIT_MAX_TOKENS = 900
 _OBJECT_LIMIT = 400
@@ -188,12 +190,16 @@ def build_audit_prompt(
             '  "requisitos_tecnicos": "string",',
             '  "prazos_entrega": "string",',
             '  "riscos": "string",',
+            '  "item_quantities": [{"product": "string", "quantity": number}],',
             '  "market_estimate_brl": number|null,',
             '  "margin_note": "string"',
             "}",
             "",
             "Os três campos de texto devem ser os pontos críticos da auditoria "
             "(Requisitos Técnicos, Prazos de Entrega, Riscos), objetivos e acionáveis.",
+            "Em item_quantities, liste produtos e quantidades extraídos do objeto "
+            "(ex.: impressoras=10, HDs=5). "
+            "market_estimate_brl = Custo Total = Σ (Qtd × Preço Unitário). "
             "Se market_estimate_brl for fornecido pelo usuário, preserve-o; caso contrário estime.",
             "",
             f"Controle PNCP: {notice.control_number or 'não informado'}",
@@ -263,7 +269,10 @@ def compute_margin_pct(
     max_bid_value: Decimal | None,
     market_estimate: Decimal | None,
 ) -> Decimal | None:
-    """Margem estimada = (valor máximo do edital − custo de mercado) / valor máximo × 100."""
+    """Margem Bruta % = ((Valor Total Edital − Custo Total) / Valor Total Edital) × 100.
+
+    `market_estimate` deve ser o Custo Total (= Σ Quantidade × Preço Unitário).
+    """
     if max_bid_value is None or market_estimate is None:
         return None
     if max_bid_value <= 0:

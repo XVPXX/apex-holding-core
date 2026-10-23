@@ -81,11 +81,11 @@
       </header>
       <div class="arbitration-metrics" id="arbitration-metrics">
         <div class="arb-metric">
-          <span class="label">Margem Bruta Estimada</span>
+          <span class="label">Margem Bruta %</span>
           <strong id="arb-margin">—</strong>
         </div>
         <div class="arb-metric">
-          <span class="label">Custo Estimado de Aquisição</span>
+          <span class="label">Custo Total (Qtd × Unitário)</span>
           <strong id="arb-cost">—</strong>
         </div>
         <div class="arb-metric arb-viability-wrap">
@@ -94,6 +94,19 @@
         </div>
       </div>
       <p class="margin-note" id="arb-note"></p>
+      <div class="arb-breakdown" id="arb-breakdown" hidden>
+        <div>
+          <h3>Itens &amp; quantidades</h3>
+          <ul class="arb-lines" id="arb-lines"></ul>
+        </div>
+        <div>
+          <h3>Fontes de mercado consultadas</h3>
+          <ul class="arb-sources" id="arb-sources"></ul>
+          <p class="arb-disclaimer">
+            Links de vitrine/categoria de referência — não são URLs de compra ao vivo.
+          </p>
+        </div>
+      </div>
     </section>
 
     <section class="tactical" aria-label="Ações táticas">

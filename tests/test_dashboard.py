@@ -81,8 +81,17 @@ class _Pncp:
         self.calls: list[tuple] = []
         self.search_calls: list[tuple] = []
 
-    def consultar_periodo(self, data_inicial: str, data_final: str, *, tamanho_pagina: int = 10):
-        self.calls.append((data_inicial, data_final, tamanho_pagina))
+    def consultar_periodo(
+        self,
+        data_final: str,
+        *,
+        q: str = "",
+        uf: str | None = None,
+        tamanho_pagina: int = 10,
+        data_inicial: str | None = None,
+        **_kwargs,
+    ):
+        self.calls.append((data_inicial or "", data_final, tamanho_pagina, q, uf or ""))
         return self.scan
 
     def buscar_periodo(
@@ -378,7 +387,7 @@ class DashboardFilterTests(unittest.TestCase):
         self.assertEqual(result.items[0].control_number, "PNCP-1")
         self.assertTrue(result.items[0].executive_summary)
         self.assertEqual(result.metrics.active, 1)
-        self.assertEqual(pncp.calls, [("20261001", "20261022", 10)])
+        self.assertEqual(pncp.calls, [("20261001", "20261022", 10, "", "")])
         self.assertEqual(pncp.search_calls, [])
 
     def test_load_dashboard_filters_by_uf(self) -> None:
@@ -692,11 +701,21 @@ class DashboardHttpTests(unittest.TestCase):
         assert isinstance(body, bytes)
         html = body.decode("utf-8")
         self.assertIn("Apex Holding", html)
+        self.assertIn("Apex Bidding Intelligence", html)
         self.assertIn("metric-matched", html)
         self.assertIn("search-chips", html)
-        self.assertIn("Dashboard vazio", html)
+        self.assertNotIn("Dashboard vazio", html)
+        self.assertNotIn("Dashboard Vazio", html)
+        self.assertIn("Minhas Licitações Favoritas", html)
         self.assertIn("min_value", html)
         self.assertIn("favorites_only", html)
+        # 27 UFs explícitas no <select id="uf">
+        for uf in (
+            "AC", "AL", "AP", "AM", "BA", "CE", "DF", "ES", "GO", "MA", "MT", "MS",
+            "MG", "PA", "PB", "PR", "PE", "PI", "RJ", "RN", "RS", "RO", "RR", "SC",
+            "SP", "SE", "TO",
+        ):
+            self.assertIn(f'value="{uf}"', html)
         ctype = dict(headers).get("Content-Type", "")
         self.assertIn("text/html", ctype)
 
@@ -707,12 +726,15 @@ class DashboardHttpTests(unittest.TestCase):
         js = body.decode("utf-8")
         self.assertIn("showIdleState()", js)
         self.assertIn("apex.dashboard.favorites", js)
+        self.assertIn("tab-favorites", js)
+        self.assertIn("BRAZIL_UFS", js)
         self.assertNotIn("\n  loadBids();\n})();", js)
         # Sem fetch automático no boot — só após Buscar / chip / Enter.
         static_js = (Path(__file__).resolve().parents[1] / "src/core/static/dashboard.js").read_text(
             encoding="utf-8"
         )
         self.assertTrue(static_js.rstrip().endswith("showIdleState();\n})();"))
+        self.assertNotIn("Dashboard vazio", static_js)
 
     def test_detail_page_route(self) -> None:
         status, body, headers = self._request("/bidding/SIM-PNCP-001", raw=True)

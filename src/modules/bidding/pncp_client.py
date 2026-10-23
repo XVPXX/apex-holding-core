@@ -31,6 +31,37 @@ DEFAULT_SEARCH_DOC_TYPE = "edital"
 # Varredura profunda (termo e/ou UF): até 5 páginas por consulta.
 DEEP_QUERY_MAX_PAGES = 5
 
+# 27 UFs brasileiras (estados + DF) — fonte canônica para o select do dashboard.
+BRAZIL_UFS: tuple[str, ...] = (
+    "AC",
+    "AL",
+    "AP",
+    "AM",
+    "BA",
+    "CE",
+    "DF",
+    "ES",
+    "GO",
+    "MA",
+    "MT",
+    "MS",
+    "MG",
+    "PA",
+    "PB",
+    "PR",
+    "PE",
+    "PI",
+    "RJ",
+    "RN",
+    "RS",
+    "RO",
+    "RR",
+    "SC",
+    "SP",
+    "SE",
+    "TO",
+)
+
 LOGGER = logging.getLogger("src.modules.bidding.pncp_client")
 SleepFn = Callable[[float], None]
 
@@ -227,12 +258,22 @@ def format_pncp_date(value: str) -> str:
     """Aceita somente AAAAMMDD e devolve a mesma forma canônica."""
     text = (value or "").strip()
     if len(text) != 8 or not text.isdigit():
-        raise PncpError("dataInicial e dataFinal devem estar no formato YYYYMMDD.")
+        raise PncpError("Datas PNCP devem estar no formato YYYYMMDD.")
     try:
         parsed = datetime.strptime(text, "%Y%m%d").date()
     except ValueError as exc:
-        raise PncpError("dataInicial ou dataFinal não é uma data válida.") from exc
+        raise PncpError("Data PNCP inválida (use YYYYMMDD).") from exc
     return parsed.strftime("%Y%m%d")
+
+
+def normalize_uf(uf: str | None) -> str:
+    """Normaliza sigla de UF; rejeita valores fora das 27 UFs quando informados."""
+    cleaned = (uf or "").strip().upper()
+    if not cleaned:
+        return ""
+    if cleaned not in BRAZIL_UFS:
+        raise PncpError(f"UF inválida: {cleaned}. Use uma das 27 siglas brasileiras.")
+    return cleaned
 
 
 class PncpClient:
@@ -265,17 +306,23 @@ class PncpClient:
 
     def consultar_propostas(
         self,
-        data_inicial: str,
         data_final: str,
         *,
+        q: str = "",
+        uf: str | None = None,
         pagina: int = 1,
         tamanho_pagina: int = MIN_PAGE_SIZE,
         codigo_modalidade: int | None = None,
     ) -> BiddingPage:
-        """Busca uma página na API de propostas. Datas seguem YYYYMMDD; página começa em 1."""
+        """Busca uma página em `/v1/contratacoes/proposta`.
+
+        Envia somente `dataFinal`, `uf` e `q` (mais paginação). **Não** envia
+        `dataInicial` — a API pública rejeita com HTTP 400 e esvazia buscas.
+        """
         params = self._proposta_params(
-            data_inicial,
             data_final,
+            q=q,
+            uf=uf,
             pagina=pagina,
             tamanho_pagina=tamanho_pagina,
             codigo_modalidade=codigo_modalidade,
@@ -294,16 +341,21 @@ class PncpClient:
 
     def consultar_periodo(
         self,
-        data_inicial: str,
         data_final: str,
         *,
+        q: str = "",
+        uf: str | None = None,
         tamanho_pagina: int = MIN_PAGE_SIZE,
         codigo_modalidade: int | None = None,
+        # Compat: data_inicial é ignorada no HTTP (mantida só para call sites legados).
+        data_inicial: str | None = None,
     ) -> BiddingScan:
-        """Percorre as páginas do período, com teto para não sobrecarregar o PNCP."""
+        """Percorre as páginas da consulta de propostas (sem `dataInicial` no HTTP)."""
+        _ = data_inicial  # legado / filtro local no orquestrador — não vai ao PNCP
         first = self.consultar_propostas(
-            data_inicial,
             data_final,
+            q=q,
+            uf=uf,
             pagina=1,
             tamanho_pagina=tamanho_pagina,
             codigo_modalidade=codigo_modalidade,
@@ -311,8 +363,9 @@ class PncpClient:
         return self._walk_pages(
             first,
             fetch_page=lambda pagina: self.consultar_propostas(
-                data_inicial,
                 data_final,
+                q=q,
+                uf=uf,
                 pagina=pagina,
                 tamanho_pagina=tamanho_pagina,
                 codigo_modalidade=codigo_modalidade,
@@ -447,24 +500,31 @@ class PncpClient:
 
     def _proposta_params(
         self,
-        data_inicial: str,
         data_final: str,
         *,
+        q: str,
+        uf: str | None,
         pagina: int,
         tamanho_pagina: int,
         codigo_modalidade: int | None,
     ) -> dict[str, str | int]:
-        inicial = format_pncp_date(data_inicial)
+        """Params HTTP de `/contratacoes/proposta`: dataFinal + uf + q (+ paginação).
+
+        `dataInicial` é omitida de propósito — causa 400 no PNCP.
+        """
         final = format_pncp_date(data_final)
-        if inicial > final:
-            raise PncpError("dataInicial não pode ser posterior a dataFinal.")
         self._validate_pagination(pagina, tamanho_pagina)
         params: dict[str, str | int] = {
-            "dataInicial": inicial,
             "dataFinal": final,
             "pagina": pagina,
             "tamanhoPagina": tamanho_pagina,
         }
+        query = (q or "").strip()
+        if query:
+            params["q"] = query
+        cleaned_uf = normalize_uf(uf)
+        if cleaned_uf:
+            params["uf"] = cleaned_uf
         if codigo_modalidade is not None:
             params["codigoModalidadeContratacao"] = codigo_modalidade
         return params
@@ -482,7 +542,7 @@ class PncpClient:
         uf: str | None,
     ) -> dict[str, str | int]:
         query = (q or "").strip()
-        cleaned_uf = (uf or "").strip().upper()
+        cleaned_uf = normalize_uf(uf) if (uf or "").strip() else ""
         if not query and not cleaned_uf:
             raise PncpError(
                 "Informe q (termo) e/ou uf para a busca nativa do PNCP."
@@ -845,6 +905,7 @@ def _as_datetime(value: object) -> datetime | None:
 
 
 def window_bounds(data_inicial: str, data_final: str) -> tuple[date, date]:
+    """Janela local (filtros / orquestrador). Independente dos params HTTP da proposta."""
     start = datetime.strptime(format_pncp_date(data_inicial), "%Y%m%d").date()
     end = datetime.strptime(format_pncp_date(data_final), "%Y%m%d").date()
     if start > end:

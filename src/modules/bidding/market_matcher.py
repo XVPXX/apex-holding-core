@@ -39,10 +39,39 @@ _UNIT_COST_BRL: tuple[tuple[str, Decimal], ...] = (
     ("impressora multifuncional", Decimal("2800")),
     ("impressora", Decimal("2200")),
     ("monitor", Decimal("900")),
+    ("disco rigido", Decimal("450")),
+    ("hard disk", Decimal("450")),
+    ("hd ssd", Decimal("520")),
+    ("ssd", Decimal("480")),
+    ("hd", Decimal("450")),
     ("licenca de software", Decimal("800")),
     ("licenca", Decimal("800")),
     ("equipamento de ti", Decimal("2500")),
     ("equipamentos de ti", Decimal("2500")),
+)
+
+# Fontes de mercado de referência (catálogo estruturado — não são URLs de compra ao vivo).
+# Links apontam para vitrines/categorias públicas; preços são estimativas de catálogo Apex.
+_MARKET_SOURCES: tuple[tuple[str, str, str, Decimal], ...] = (
+    # product_key_substring, store_name, reference_url, unit_price_estimate
+    ("notebook", "Kabum", "https://www.kabum.com.br/computadores/notebooks", Decimal("4499.00")),
+    ("notebook", "Mercado Livre", "https://lista.mercadolivre.com.br/notebook", Decimal("4590.00")),
+    ("notebook", "Amazon Brasil", "https://www.amazon.com.br/s?k=notebook", Decimal("4550.00")),
+    ("impressora", "Kabum", "https://www.kabum.com.br/perifericos/impressoras", Decimal("2199.00")),
+    ("impressora", "Mercado Livre", "https://lista.mercadolivre.com.br/impressora", Decimal("2250.00")),
+    ("impressora", "Amazon Brasil", "https://www.amazon.com.br/s?k=impressora", Decimal("2220.00")),
+    ("nobreak", "Kabum", "https://www.kabum.com.br/hardware/nobreaks", Decimal("1799.00")),
+    ("nobreak", "Mercado Livre", "https://lista.mercadolivre.com.br/nobreak", Decimal("1850.00")),
+    ("hd", "Kabum", "https://www.kabum.com.br/hardware/disco-rigido-hd", Decimal("449.00")),
+    ("hd", "Mercado Livre", "https://lista.mercadolivre.com.br/hd", Decimal("459.00")),
+    ("ssd", "Kabum", "https://www.kabum.com.br/hardware/ssd-2-5", Decimal("479.00")),
+    ("ssd", "Amazon Brasil", "https://www.amazon.com.br/s?k=ssd", Decimal("489.00")),
+    ("computador", "Kabum", "https://www.kabum.com.br/computadores", Decimal("3799.00")),
+    ("computador", "Mercado Livre", "https://lista.mercadolivre.com.br/computador", Decimal("3850.00")),
+    ("monitor", "Kabum", "https://www.kabum.com.br/perifericos/monitores", Decimal("899.00")),
+    ("servidor", "Mercado Livre", "https://lista.mercadolivre.com.br/servidor", Decimal("14990.00")),
+    ("licenca", "Amazon Brasil", "https://www.amazon.com.br/s?k=licen%C3%A7a+software", Decimal("799.00")),
+    ("all in one", "Kabum", "https://www.kabum.com.br/computadores/all-in-one", Decimal("4199.00")),
 )
 
 _QTY_PRODUCT = re.compile(
@@ -51,6 +80,7 @@ _QTY_PRODUCT = re.compile(
     r"all[-\s]?in[-\s]?ones?|notebooks?|computadores?|desktops?|"
     r"nobreaks?|no[-\s]?breaks?|impressoras?(?:\s+multifuncionais?)?|"
     r"monitores?|servidores?|workstations?|estações?\s+de\s+trabalho|"
+    r"discos?\s+r[ií]gidos?|hard\s+disks?|hds?|ssds?|"
     r"licenças?(?:\s+de\s+software)?|equipamentos?(?:\s+de\s+ti)?"
     r")",
     re.IGNORECASE,
@@ -59,7 +89,7 @@ _WS = re.compile(r"\s+")
 
 
 class MarketLineItem(BaseModel):
-    """Item detectado no objeto com custo unitário de catálogo."""
+    """Item detectado no objeto: Quantidade × Preço Unitário = linha."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -69,6 +99,18 @@ class MarketLineItem(BaseModel):
     line_total: Decimal
 
 
+class MarketSourceRef(BaseModel):
+    """Fonte de mercado consultada (catálogo de referência, não compra ao vivo)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    product_key: str
+    store_name: str
+    unit_price_estimate: Decimal
+    url: str
+    note: str = "Catálogo de referência Apex — não é URL de compra ao vivo."
+
+
 class MarketEstimate(BaseModel):
     """Estimativa de custo de aquisição a partir do catálogo."""
 
@@ -76,6 +118,7 @@ class MarketEstimate(BaseModel):
 
     total_cost: Decimal | None = None
     line_items: tuple[MarketLineItem, ...] = Field(default_factory=tuple)
+    sources: tuple[MarketSourceRef, ...] = Field(default_factory=tuple)
     note: str = ""
 
 
@@ -91,6 +134,7 @@ class ArbitrationPanel(BaseModel):
     viability_label: str = VIABILITY_LABELS["risco"]
     source: ArbitrationSource = "catalog"
     line_items: tuple[MarketLineItem, ...] = Field(default_factory=tuple)
+    market_sources: tuple[MarketSourceRef, ...] = Field(default_factory=tuple)
     note: str = ""
 
 
@@ -121,15 +165,36 @@ def unit_cost_for_product(product: str) -> Decimal | None:
     return None
 
 
+def market_sources_for_product(product_key: str) -> list[MarketSourceRef]:
+    """Lista fontes de referência (Kabum / ML / Amazon) para um produto detectado."""
+    key = fold_text(_WS.sub(" ", (product_key or "").strip()))
+    if not key:
+        return []
+    refs: list[MarketSourceRef] = []
+    for catalog_key, store, url, price in _MARKET_SOURCES:
+        if catalog_key in key or key in catalog_key or key.rstrip("s") == catalog_key:
+            refs.append(
+                MarketSourceRef(
+                    product_key=key,
+                    store_name=store,
+                    unit_price_estimate=price,
+                    url=url,
+                )
+            )
+    return refs
+
+
 def estimate_acquisition_cost(
     object_text: str,
     *,
     matched_terms: tuple[str, ...] = (),
 ) -> MarketEstimate:
-    """Estima custo de aquisição via quantidades no objeto + catálogo unitário."""
+    """Estima custo: Σ (Quantidade × Preço Unitário de Mercado) via catálogo."""
     text = _WS.sub(" ", (object_text or "").strip())
     items: list[MarketLineItem] = []
+    sources: list[MarketSourceRef] = []
     seen: set[str] = set()
+    seen_sources: set[str] = set()
 
     for match in _QTY_PRODUCT.finditer(text):
         qty = int(match.group("qty"))
@@ -142,16 +207,23 @@ def estimate_acquisition_cost(
         if dedupe in seen:
             continue
         seen.add(dedupe)
+        line_total = (cost * Decimal(qty)).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
         items.append(
             MarketLineItem(
                 product_key=key,
                 quantity=qty,
                 unit_cost=cost,
-                line_total=(cost * Decimal(qty)).quantize(
-                    Decimal("0.01"), rounding=ROUND_HALF_UP
-                ),
+                line_total=line_total,
             )
         )
+        for ref in market_sources_for_product(key):
+            src_key = f"{ref.store_name}:{ref.product_key}"
+            if src_key in seen_sources:
+                continue
+            seen_sources.add(src_key)
+            sources.append(ref)
         if len(items) >= 8:
             break
 
@@ -172,6 +244,12 @@ def estimate_acquisition_cost(
                     line_total=cost.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP),
                 )
             )
+            for ref in market_sources_for_product(key):
+                src_key = f"{ref.store_name}:{ref.product_key}"
+                if src_key in seen_sources:
+                    continue
+                seen_sources.add(src_key)
+                sources.append(ref)
             if len(items) >= 4:
                 break
 
@@ -186,7 +264,11 @@ def estimate_acquisition_cost(
     return MarketEstimate(
         total_cost=total,
         line_items=tuple(items),
-        note=f"Catálogo TI: {len(items)} item(ns) · R$ {total:.2f}",
+        sources=tuple(sources),
+        note=(
+            f"Custo Total = Σ (Qtd × Preço Unitário) · "
+            f"{len(items)} item(ns) · R$ {total:.2f}"
+        ),
     )
 
 
@@ -196,9 +278,13 @@ def build_arbitration_panel(
     market_estimate: Decimal | None = None,
     source: ArbitrationSource | None = None,
 ) -> ArbitrationPanel:
-    """Monta o painel: custo (catálogo ou override) + margem bruta + viabilidade."""
+    """Monta o painel: Custo Total + Margem Bruta % + fontes consultadas.
+
+    Margem Bruta % = ((Valor Total Edital − Custo Total) / Valor Total Edital) × 100
+    """
     max_bid = notice.estimated_value
     line_items: tuple[MarketLineItem, ...] = ()
+    market_sources: tuple[MarketSourceRef, ...] = ()
     note = ""
     resolved_source: ArbitrationSource
     cost = market_estimate
@@ -206,6 +292,13 @@ def build_arbitration_panel(
     if cost is not None:
         resolved_source = source or "manual"
         note = "Custo de aquisição informado externamente."
+        # Ainda extrai linhas/fontes do objeto para transparência no painel.
+        catalog = estimate_acquisition_cost(
+            notice.object_text,
+            matched_terms=notice.matched_terms,
+        )
+        line_items = catalog.line_items
+        market_sources = catalog.sources
     else:
         catalog = estimate_acquisition_cost(
             notice.object_text,
@@ -213,6 +306,7 @@ def build_arbitration_panel(
         )
         cost = catalog.total_cost
         line_items = catalog.line_items
+        market_sources = catalog.sources
         note = catalog.note
         resolved_source = "catalog"
 
@@ -220,8 +314,8 @@ def build_arbitration_panel(
     code, label = classify_viability(margin)
     if margin is not None and not note.startswith("Margem"):
         note = (
-            f"Margem bruta estimada {margin}% "
-            f"(edital R$ {_fmt(max_bid)} vs aquisição R$ {_fmt(cost)}). "
+            f"Margem Bruta {margin}% = "
+            f"((Edital R$ {_fmt(max_bid)} − Custo R$ {_fmt(cost)}) / Edital) × 100. "
             f"{note}"
         ).strip()
 
@@ -233,6 +327,7 @@ def build_arbitration_panel(
         viability_label=label,
         source=resolved_source,
         line_items=line_items,
+        market_sources=market_sources,
         note=note,
     )
 
@@ -279,6 +374,16 @@ def panel_to_dict(panel: ArbitrationPanel) -> dict:
                 "line_total": _dec_str(item.line_total),
             }
             for item in panel.line_items
+        ],
+        "market_sources": [
+            {
+                "product_key": src.product_key,
+                "store_name": src.store_name,
+                "unit_price_estimate": _dec_str(src.unit_price_estimate),
+                "url": src.url,
+                "note": src.note,
+            }
+            for src in panel.market_sources
         ],
         "note": panel.note,
     }
