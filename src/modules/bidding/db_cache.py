@@ -224,6 +224,82 @@ class BiddingDbCache:
             session.execute(delete(CachedNoticeRow))
             session.commit()
 
+    def overview(self, *, today: datetime | None = None) -> dict:
+        """KPIs agregados do cache SQLite para o Dashboard home.
+
+        Retorna counts, UFs distintas, soma de valor estimado, últimos sync e
+        uma amostra de oportunidades de alto sinal (ativas, maior valor).
+        """
+        from src.modules.bidding.filters import is_active
+
+        now = today or datetime.now(BRASILIA)
+        day = now.date() if hasattr(now, "date") else now
+        with self.session() as session:
+            rows = list(session.scalars(select(CachedNoticeRow)).all())
+            last_sync = session.scalar(select(func.max(CachedNoticeRow.updated_at)))
+        notices = [_row_to_notice(row) for row in rows]
+        ufs = sorted(
+            {
+                (n.uf or "").strip().upper()
+                for n in notices
+                if (n.uf or "").strip()
+            }
+        )
+        municipalities = sorted(
+            {
+                (n.municipality or "").strip()
+                for n in notices
+                if (n.municipality or "").strip()
+            },
+            key=lambda name: name.casefold(),
+        )
+        active = [n for n in notices if is_active(n, today=day)]
+        total = sum(
+            (n.estimated_value for n in notices if n.estimated_value is not None),
+            Decimal("0"),
+        )
+        active_total = sum(
+            (n.estimated_value for n in active if n.estimated_value is not None),
+            Decimal("0"),
+        )
+        # High-signal: ativas ordenadas por valor desc, depois encerramento.
+        ranked = sorted(
+            active,
+            key=lambda n: (
+                -(n.estimated_value or Decimal("0")),
+                n.proposal_close_at or datetime.max.replace(tzinfo=BRASILIA),
+            ),
+        )[:8]
+        highlights = [
+            {
+                "control_number": n.control_number,
+                "agency_name": n.agency_name,
+                "uf": n.uf,
+                "municipality": n.municipality,
+                "estimated_value": (
+                    f"{n.estimated_value:.2f}" if n.estimated_value is not None else None
+                ),
+                "proposal_close_at": (
+                    n.proposal_close_at.isoformat() if n.proposal_close_at else None
+                ),
+                "object_preview": (n.object_text or "")[:160],
+                "detail_path": f"/bidding/{n.control_number}",
+            }
+            for n in ranked
+        ]
+        return {
+            "total_count": len(notices),
+            "active_count": len(active),
+            "uf_count": len(ufs),
+            "municipality_count": len(municipalities),
+            "available_ufs": ufs,
+            "available_municipalities": municipalities,
+            "estimated_pipeline_value": f"{total:.2f}" if notices else "0.00",
+            "active_pipeline_value": f"{active_total:.2f}" if active else "0.00",
+            "last_sync": last_sync.isoformat() if last_sync else None,
+            "highlights": highlights,
+        }
+
 
 def _row_to_notice(row: CachedNoticeRow) -> BiddingNotice:
     terms = tuple(

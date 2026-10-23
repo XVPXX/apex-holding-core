@@ -18,84 +18,79 @@
 
     <div class="detail-shell">
       <nav class="detail-nav">
-        <a class="back-link" href="/">← Voltar à lista</a>
+        <a class="back-link" href="/">← Dashboard</a>
         <p class="brand-inline">Apex Holding</p>
       </nav>
 
       <header class="detail-hero">
-        <p class="control-badge" id="detail-control" aria-label="Número de controle">—</p>
+        <div class="detail-hero-top">
+          <p class="control-badge" id="detail-control" aria-label="Número de controle">—</p>
+          <div class="detail-hero-actions">
+            <span class="countdown-pill" id="detail-countdown" hidden>—</span>
+            <a
+              id="pncp-link"
+              class="pncp-btn"
+              href="#"
+              target="_blank"
+              rel="noopener noreferrer"
+              hidden
+            >
+              Abrir no PNCP
+            </a>
+          </div>
+        </div>
         <h1 id="detail-summary">Carregando edital…</h1>
-        <p class="lede" id="detail-meta"></p>
+        <p class="detail-meta-line" id="detail-meta"></p>
+        <dl class="detail-facts" id="detail-facts">
+          <div>
+            <dt>Órgão</dt>
+            <dd id="detail-agency">—</dd>
+          </div>
+          <div>
+            <dt>UF</dt>
+            <dd id="detail-uf">—</dd>
+          </div>
+          <div>
+            <dt>Município</dt>
+            <dd id="detail-municipality">—</dd>
+          </div>
+          <div>
+            <dt>Valor estimado</dt>
+            <dd id="detail-value">—</dd>
+          </div>
+          <div>
+            <dt>Encerramento</dt>
+            <dd id="detail-close">—</dd>
+          </div>
+          <div>
+            <dt>Status</dt>
+            <dd id="detail-status">—</dd>
+          </div>
+        </dl>
       </header>
 
-      <section class="detail-grid" aria-label="Dados do edital">
-        <article class="detail-block">
-          <h2>Prazos</h2>
-          <dl class="kv">
-            <div>
-              <dt>Abertura</dt>
-              <dd id="detail-open">—</dd>
-            </div>
-            <div>
-              <dt>Encerramento</dt>
-              <dd id="detail-close">—</dd>
-            </div>
-            <div>
-              <dt>Status</dt>
-              <dd id="detail-status">—</dd>
-            </div>
-          </dl>
-        </article>
-        <article class="detail-block">
-          <h2>Órgão &amp; modalidade</h2>
-          <dl class="kv">
-            <div>
-              <dt>Órgão</dt>
-              <dd id="detail-agency">—</dd>
-            </div>
-            <div>
-              <dt>UF</dt>
-              <dd id="detail-uf">—</dd>
-            </div>
-            <div>
-              <dt>Município</dt>
-              <dd id="detail-municipality">—</dd>
-            </div>
-            <div>
-              <dt>Logística</dt>
-              <dd id="detail-logistics">—</dd>
-            </div>
-            <div>
-              <dt>Modalidade</dt>
-              <dd id="detail-modality">—</dd>
-            </div>
-            <div>
-              <dt>Valor estimado</dt>
-              <dd id="detail-value">—</dd>
-            </div>
-          </dl>
-        </article>
-      </section>
-
-      <section class="detail-block object-block" aria-label="Objeto completo">
-        <h2>Objeto completo</h2>
-        <p id="detail-object" class="object-full">—</p>
-        <p id="detail-complement" class="muted" hidden></p>
-      </section>
-
       <section class="arbitration-panel" id="arbitration-panel" aria-label="Painel de Arbitragem Financeira">
-        <header>
-          <p class="audit-kicker">Arbitragem financeira</p>
-          <h2>Painel de Arbitragem Financeira</h2>
+        <header class="arb-header">
+          <div>
+            <p class="audit-kicker">Arbitragem financeira</p>
+            <h2>Painel de Arbitragem</h2>
+          </div>
+          <p class="arb-anchor muted" id="arb-anchor">
+            Âncora: valor estimado do edital (máx. do lote)
+          </p>
         </header>
         <div class="arbitration-metrics" id="arbitration-metrics">
           <div class="arb-metric">
-            <span class="label">Margem Bruta % (item-a-item)</span>
-            <strong id="arb-margin">—</strong>
+            <span class="label">Valor Total Edital</span>
+            <strong id="arb-max-bid">—</strong>
           </div>
           <div class="arb-metric">
-            <span class="label">Custo Total (Σ Qtd × Unitário)</span>
+            <span class="label">Custo Total Itens</span>
             <strong id="arb-cost">—</strong>
+          </div>
+          <div class="arb-metric">
+            <span class="label">Margem do Lote</span>
+            <strong id="arb-margin">—</strong>
           </div>
           <div class="arb-metric arb-viability-wrap">
             <span class="label">Viabilidade</span>
@@ -103,32 +98,72 @@
           </div>
         </div>
         <p class="margin-note" id="arb-note"></p>
-        <div class="arb-breakdown" id="arb-breakdown" hidden>
-          <div>
-            <h3>Itens oficiais (qty · unitário órgão · total · margem)</h3>
-            <ul class="arb-lines" id="arb-lines"></ul>
+
+        <div class="arb-table-wrap" id="arb-breakdown" hidden>
+          <h3>Itens oficiais do edital</h3>
+          <div class="arb-table-scroll">
+            <table class="arb-table" id="arb-table">
+              <thead>
+                <tr>
+                  <th class="arb-col-name">Descrição oficial (PNCP)</th>
+                  <th class="arb-col-num">Qtd</th>
+                  <th class="arb-col-num">Unit. órgão</th>
+                  <th class="arb-col-num">Total órgão</th>
+                  <th class="arb-col-num">Unit. mercado</th>
+                  <th class="arb-col-num">Total mercado</th>
+                  <th class="arb-col-num">Margem</th>
+                </tr>
+              </thead>
+              <tbody id="arb-lines"></tbody>
+            </table>
           </div>
-          <div>
-            <h3>Fontes de mercado (busca por produto)</h3>
+
+          <details class="arb-sources-block">
+            <summary>Fontes de mercado (busca por produto)</summary>
             <ul class="arb-sources" id="arb-sources"></ul>
             <p class="arb-disclaimer">
-              Links de busca com a descrição exata do item (KaBuM!, Amazon, Mercado Livre) —
-              sem scrape ao vivo; nunca páginas de categoria genérica.
+              Links de busca derivados da descrição oficial — KaBuM!, Amazon,
+              Mercado Livre. Sem scrape ao vivo.
             </p>
-          </div>
+          </details>
         </div>
       </section>
 
       <section class="tactical" aria-label="Ações táticas">
         <button type="button" id="audit-btn">Auditar Edital &amp; Margem</button>
         <button type="button" id="dispatch-btn" class="secondary-btn">
-          Despachar Oportunidade para o Slack
+          Despachar para o Slack
         </button>
-        <a id="pncp-link" class="ghost-link" href="#" target="_blank" rel="noopener noreferrer" hidden>
-          Abrir no PNCP
-        </a>
       </section>
       <p id="dispatch-status" class="dispatch-status" hidden aria-live="polite"></p>
+
+      <details class="detail-secondary glass" id="detail-secondary">
+        <summary>Dados complementares do edital</summary>
+        <div class="secondary-grid">
+          <div>
+            <h3>Prazos &amp; modalidade</h3>
+            <dl class="kv">
+              <div>
+                <dt>Abertura</dt>
+                <dd id="detail-open">—</dd>
+              </div>
+              <div>
+                <dt>Modalidade</dt>
+                <dd id="detail-modality">—</dd>
+              </div>
+              <div>
+                <dt>Logística</dt>
+                <dd id="detail-logistics">—</dd>
+              </div>
+            </dl>
+          </div>
+          <div>
+            <h3>Objeto completo</h3>
+            <p id="detail-object" class="object-full">—</p>
+            <p id="detail-complement" class="muted" hidden></p>
+          </div>
+        </div>
+      </details>
 
       <section class="audit-panel-inline" id="audit-panel" hidden>
         <header>

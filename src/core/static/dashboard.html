@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Radar de Oportunidades · Apex Holding</title>
+    <title>Dashboard · Apex Holding</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -16,22 +16,44 @@
     <div class="atmosphere" aria-hidden="true"></div>
     <div class="grain" aria-hidden="true"></div>
 
-    <div class="app-shell">
-      <aside class="sidebar glass" aria-label="Navegação Apex">
-        <div class="sidebar-brand">
-          <p class="brand">Apex Holding</p>
-          <p class="sidebar-product">Bidding Intelligence</p>
+    <div class="app-shell" id="app-shell">
+      <aside class="sidebar glass" id="sidebar" aria-label="Navegação Apex">
+        <div class="sidebar-top">
+          <div class="sidebar-brand">
+            <p class="brand">Apex Holding</p>
+            <p class="sidebar-product">Bidding Intelligence</p>
+          </div>
+          <button
+            type="button"
+            class="sidebar-toggle"
+            id="sidebar-toggle"
+            aria-expanded="true"
+            aria-controls="sidebar"
+            title="Recolher menu"
+          >
+            <span class="sr-only">Recolher ou expandir menu</span>
+            <span aria-hidden="true">‹</span>
+          </button>
         </div>
         <nav class="sidebar-nav" role="navigation">
           <button
             type="button"
             class="nav-item is-active"
-            id="nav-radar"
-            data-view="radar"
+            id="nav-home"
+            data-view="home"
             aria-current="page"
           >
-            <span class="nav-ico" aria-hidden="true">🔍</span>
-            Radar de Licitações
+            <span class="nav-ico" aria-hidden="true">◈</span>
+            <span class="nav-label">Dashboard</span>
+          </button>
+          <button
+            type="button"
+            class="nav-item"
+            id="nav-radar"
+            data-view="radar"
+          >
+            <span class="nav-ico" aria-hidden="true">⌕</span>
+            <span class="nav-label">Radar de Licitações</span>
           </button>
           <button
             type="button"
@@ -39,8 +61,8 @@
             id="nav-favorites"
             data-view="favorites"
           >
-            <span class="nav-ico" aria-hidden="true">⭐</span>
-            Minhas Favoritas
+            <span class="nav-ico" aria-hidden="true">★</span>
+            <span class="nav-label">Minhas Favoritas</span>
           </button>
           <button
             type="button"
@@ -48,8 +70,8 @@
             id="nav-pipeline"
             data-view="pipeline"
           >
-            <span class="nav-ico" aria-hidden="true">📊</span>
-            Pipeline de Pregões
+            <span class="nav-ico" aria-hidden="true">▤</span>
+            <span class="nav-label">Pipeline de Pregões</span>
           </button>
           <button
             type="button"
@@ -57,24 +79,100 @@
             id="nav-settings"
             data-view="settings"
           >
-            <span class="nav-ico" aria-hidden="true">⚙️</span>
-            Configurações &amp; Agentes
+            <span class="nav-ico" aria-hidden="true">⚙</span>
+            <span class="nav-label">Configurações &amp; Agentes</span>
           </button>
         </nav>
-        <p class="source-pill" id="summary" aria-live="polite">Pronto para buscar</p>
+        <p class="source-pill" id="summary" aria-live="polite">Visão geral</p>
       </aside>
 
       <main class="main-stage" id="main-stage">
-        <!-- Radar -->
-        <section class="view-panel is-active" id="view-radar" data-view="radar">
-          <header class="hero-banner" id="hero-banner">
-            <div class="hero-copy">
-              <h1>Radar de Oportunidades</h1>
-              <p class="lede">
-                Inteligência comercial e arbitragem de editais em tempo real
+        <!-- Dashboard home -->
+        <section class="view-panel is-active" id="view-home" data-view="home">
+          <header class="home-header">
+            <div>
+              <p class="section-kicker">Visão geral</p>
+              <h1>Dashboard</h1>
+              <p class="lede home-lede">
+                Pipeline sincronizado do cache local — atalhos para Radar,
+                Favoritas e Pipeline.
               </p>
             </div>
-            <form class="hero-search glass" id="hero-search" autocomplete="off">
+            <button type="button" class="ghost" id="home-refresh">
+              Atualizar KPIs
+            </button>
+          </header>
+
+          <section class="home-kpis" id="home-kpis" aria-label="Indicadores do cache">
+            <article class="home-kpi glass">
+              <span class="metric-label">Editais no cache</span>
+              <strong id="home-total">0</strong>
+            </article>
+            <article class="home-kpi glass">
+              <span class="metric-label">Ativas</span>
+              <strong id="home-active">0</strong>
+            </article>
+            <article class="home-kpi glass">
+              <span class="metric-label">UFs</span>
+              <strong id="home-ufs">0</strong>
+            </article>
+            <article class="home-kpi glass">
+              <span class="metric-label">Municípios</span>
+              <strong id="home-munis">0</strong>
+            </article>
+            <article class="home-kpi glass">
+              <span class="metric-label">Pipeline estimado</span>
+              <strong id="home-value">R$&nbsp;0,00</strong>
+            </article>
+            <article class="home-kpi glass">
+              <span class="metric-label">Favoritas</span>
+              <strong id="home-favorites">0</strong>
+            </article>
+          </section>
+
+          <p class="home-sync muted" id="home-sync">Última sincronização: —</p>
+
+          <section class="home-shortcuts" aria-label="Atalhos">
+            <button type="button" class="shortcut glass" data-goto="radar">
+              <span class="shortcut-title">Radar de Licitações</span>
+              <span class="shortcut-meta">Busca híbrida · UF · município · macros</span>
+            </button>
+            <button type="button" class="shortcut glass" data-goto="favorites">
+              <span class="shortcut-title">Minhas Favoritas</span>
+              <span class="shortcut-meta">Editais salvos neste navegador</span>
+            </button>
+            <button type="button" class="shortcut glass" data-goto="pipeline">
+              <span class="shortcut-title">Pipeline de Pregões</span>
+              <span class="shortcut-meta">Kanban comercial local</span>
+            </button>
+            <button type="button" class="shortcut glass" data-goto="settings">
+              <span class="shortcut-title">Configurações</span>
+              <span class="shortcut-meta">Slack · regras de alerta</span>
+            </button>
+          </section>
+
+          <section class="home-highlights glass" aria-label="Oportunidades de alto sinal">
+            <header class="panel-subheader">
+              <h2>Oportunidades recentes</h2>
+              <p class="muted">Ativas no cache, ordenadas por valor estimado</p>
+            </header>
+            <div id="home-highlights">
+              <p class="empty">Nenhum edital no cache ainda. Abra o Radar para buscar.</p>
+            </div>
+          </section>
+        </section>
+
+        <!-- Radar -->
+        <section class="view-panel" id="view-radar" data-view="radar" hidden>
+          <header class="radar-header">
+            <div class="radar-copy">
+              <p class="section-kicker">Busca operacional</p>
+              <h1>Radar de Licitações</h1>
+              <p class="lede">
+                Busca híbrida no PNCP — termo, UF, município e macros.
+              </p>
+            </div>
+            <form class="radar-search glass" id="hero-search" autocomplete="off">
               <label class="sr-only" for="search">Busca</label>
               <input
                 id="search"
@@ -113,11 +211,15 @@
                 <option value="SE">SE</option>
                 <option value="TO">TO</option>
               </select>
+              <label class="sr-only" for="municipality">Município</label>
+              <select id="municipality" aria-label="Município">
+                <option value="">Todos os municípios</option>
+              </select>
               <button type="submit" id="reload">Buscar</button>
             </form>
           </header>
 
-          <section class="metrics" id="metrics" aria-label="Indicadores">
+          <section class="metrics" id="metrics" aria-label="Indicadores da busca">
             <div class="metric glass">
               <span class="metric-label">Exibidas</span>
               <strong id="metric-matched">0</strong>
@@ -219,6 +321,7 @@
                   <th class="col-summary">Resumo</th>
                   <th class="col-agency">Órgão</th>
                   <th class="col-uf">UF</th>
+                  <th class="col-muni">Município</th>
                   <th class="col-logistics">Logística</th>
                   <th class="col-value">Valor</th>
                   <th class="col-close">Encerramento</th>
@@ -228,7 +331,7 @@
               </thead>
               <tbody id="bids-body">
                 <tr>
-                  <td colspan="10" class="empty">
+                  <td colspan="11" class="empty">
                     Use a busca ou um atalho para carregar oportunidades no PNCP.
                   </td>
                 </tr>
@@ -242,8 +345,7 @@
           <header class="panel-header">
             <h1>Minhas Favoritas</h1>
             <p class="lede">
-              Editais salvos neste navegador (localStorage). Clique ★ na lista do Radar
-              para gerenciar.
+              Editais salvos neste navegador. Clique ★ no Radar para gerenciar.
             </p>
             <button type="button" class="ghost" id="clear-favorites">Limpar favoritos</button>
           </header>
@@ -256,6 +358,7 @@
                   <th class="col-summary">Resumo</th>
                   <th class="col-agency">Órgão</th>
                   <th class="col-uf">UF</th>
+                  <th class="col-muni">Município</th>
                   <th class="col-logistics">Logística</th>
                   <th class="col-value">Valor</th>
                   <th class="col-close">Encerramento</th>
@@ -265,7 +368,7 @@
               </thead>
               <tbody id="favorites-body">
                 <tr>
-                  <td colspan="10" class="empty">Nenhum favorito salvo.</td>
+                  <td colspan="11" class="empty">Nenhum favorito salvo.</td>
                 </tr>
               </tbody>
             </table>
@@ -277,8 +380,7 @@
           <header class="panel-header">
             <h1>Pipeline de Pregões</h1>
             <p class="lede">
-              Funil comercial local: Oportunidades · Em Cotação · Proposta Enviada ·
-              Vencidas/Ganhas — arraste os cards ou use os controles (localStorage).
+              Funil comercial local — arraste os cards ou use os controles.
             </p>
           </header>
           <div class="kanban" id="kanban-board" aria-label="Funil de pregões">
@@ -303,36 +405,142 @@
 
         <!-- Settings -->
         <section class="view-panel" id="view-settings" data-view="settings" hidden>
-          <header class="panel-header">
+          <header class="panel-header settings-header">
+            <p class="section-kicker">Operações</p>
             <h1>Configurações &amp; Agentes</h1>
             <p class="lede">
-              Integrações e regras de alerta dos agentes de monitoramento.
+              Integrações Slack, regras de alerta e preferências locais dos agentes.
             </p>
           </header>
-          <div class="settings-grid">
-            <article class="settings-card glass" id="slack-card">
-              <h2>Slack</h2>
-              <p class="settings-meta" id="slack-status">Carregando…</p>
+
+          <div class="settings-stack">
+            <article class="settings-section glass" id="slack-card">
+              <header class="settings-section-head">
+                <div>
+                  <p class="section-kicker">Integração</p>
+                  <h2>Slack Incoming Webhooks</h2>
+                </div>
+                <span class="conn-pill" id="slack-conn-pill" data-state="unknown">…</span>
+              </header>
+              <p class="settings-meta" id="slack-status">Carregando status…</p>
               <p class="settings-webhook">
-                <span class="settings-label">Webhook</span>
+                <span class="settings-label">Webhook (mascarado)</span>
                 <code id="slack-webhook-masked">—</code>
               </p>
               <p class="settings-hint" id="slack-detail"></p>
-            </article>
-            <article class="settings-card glass" id="alerts-card">
-              <h2>Regras de alerta</h2>
-              <p class="settings-meta">
-                Margem mínima para despacho do
-                <code>auto_scanner</code>:
-                <strong id="alert-threshold">&gt; 20%</strong>
-              </p>
-              <label class="alert-stub">
-                Notificar no Slack quando margem &gt; 20%
-                <input type="checkbox" id="alert-rule-margin" checked disabled />
-              </label>
+              <ol class="settings-steps" id="slack-steps"></ol>
+              <div class="settings-cta-row">
+                <a
+                  class="primary-link-btn"
+                  id="slack-connect-btn"
+                  href="https://api.slack.com/apps"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Connect / Configure no Slack
+                </a>
+                <a
+                  class="ghost-link"
+                  id="slack-webhook-create-btn"
+                  href="https://my.slack.com/services/new/incoming-webhook/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Criar Incoming Webhook
+                </a>
+                <a
+                  class="ghost-link"
+                  id="slack-docs-btn"
+                  href="https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Documentação oficial
+                </a>
+              </div>
               <p class="settings-hint">
-                Regra gerenciada via env/settings do worker CLI — edição na UI em breve.
+                Após autorizar no Slack, copie a URL gerada e defina
+                <code>SLACK_WEBHOOK_URL</code> no <code>.env</code> / ambiente do
+                servidor. Reinicie o dashboard — o segredo nunca é exibido por completo.
               </p>
+            </article>
+
+            <article class="settings-section glass" id="alerts-card">
+              <header class="settings-section-head">
+                <div>
+                  <p class="section-kicker">Agente</p>
+                  <h2>Regras de alerta</h2>
+                </div>
+              </header>
+              <p class="settings-meta" id="alerts-server-hint">
+                Padrão do servidor (auto_scanner): margem &gt;
+                <strong id="alert-threshold">20</strong>%.
+              </p>
+              <form class="alert-rules-form" id="alert-rules-form" autocomplete="off">
+                <label class="alert-toggle">
+                  <input type="checkbox" id="alert-enabled" />
+                  <span>Alertas locais ativos</span>
+                </label>
+                <label>
+                  Limiar de margem (%)
+                  <input
+                    id="alert-margin"
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="0.5"
+                    value="20"
+                  />
+                </label>
+                <label>
+                  Keywords (vírgula)
+                  <input
+                    id="alert-keywords"
+                    type="text"
+                    placeholder="ssd, notebook, tecnologia"
+                    autocomplete="off"
+                  />
+                </label>
+                <label>
+                  UFs monitoradas
+                  <input
+                    id="alert-ufs"
+                    type="text"
+                    placeholder="MG, SP, RJ — vazio = todas"
+                    autocomplete="off"
+                  />
+                </label>
+                <div class="settings-cta-row">
+                  <button type="submit" id="alert-save">Salvar preferências</button>
+                  <button type="button" class="secondary-btn" id="alert-reset">
+                    Restaurar padrão
+                  </button>
+                </div>
+                <p class="settings-hint" id="alert-save-status" aria-live="polite"></p>
+              </form>
+            </article>
+
+            <article class="settings-section glass" id="agents-card">
+              <header class="settings-section-head">
+                <div>
+                  <p class="section-kicker">Runtime</p>
+                  <h2>Agentes &amp; sync</h2>
+                </div>
+              </header>
+              <ul class="settings-list">
+                <li>
+                  <strong>pncp_sync_worker</strong> — keywords + UFs → upsert SQLite
+                  (<code>APEX_BIDDING_DB_PATH</code>).
+                </li>
+                <li>
+                  <strong>auto_scanner</strong> — dispara Slack quando margem &gt; limiar
+                  (env / preferências).
+                </li>
+                <li>
+                  <strong>Dashboard home</strong> — KPIs lidos de
+                  <code>/api/cache/overview</code> (sem hit PNCP).
+                </li>
+              </ul>
             </article>
           </div>
         </section>

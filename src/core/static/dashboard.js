@@ -2,8 +2,9 @@
   const FAVORITES_KEY = "apex.dashboard.favorites";
   const FAVORITES_META_KEY = "apex.dashboard.favorites.meta";
   const PIPELINE_KEY = "apex.dashboard.pipeline";
+  const SIDEBAR_KEY = "apex.dashboard.sidebar.collapsed";
+  const ALERT_RULES_KEY = "apex.dashboard.alertRules";
 
-  /** 27 UFs — espelho canônico do select (mantido se o HTML for alterado). */
   const BRAZIL_UFS = [
     "AC", "AL", "AP", "AM", "BA", "CE", "DF", "ES", "GO", "MA", "MT", "MS",
     "MG", "PA", "PB", "PR", "PE", "PI", "RJ", "RN", "RS", "RO", "RR", "SC",
@@ -37,11 +38,19 @@
     vencidas_ganhas: "kanban-vencidas-ganhas",
   };
 
-  const TABLE_COLSPAN = 10;
+  const DEFAULT_ALERT_RULES = {
+    enabled: true,
+    margin_threshold_pct: 20,
+    keywords: "",
+    ufs: "",
+  };
+
+  const TABLE_COLSPAN = 11;
 
   const els = {
     search: document.getElementById("search"),
     uf: document.getElementById("uf"),
+    municipality: document.getElementById("municipality"),
     dataInicial: document.getElementById("data_inicial"),
     dataFinal: document.getElementById("data_final"),
     status: document.getElementById("status"),
@@ -62,31 +71,50 @@
     chips: document.getElementById("search-chips"),
     chipsPanel: document.getElementById("chips-panel"),
     filtersPanel: document.getElementById("filters-panel"),
-    heroBanner: document.getElementById("hero-banner"),
     clearFavorites: document.getElementById("clear-favorites"),
     navItems: document.querySelectorAll(".nav-item"),
     viewPanels: document.querySelectorAll(".view-panel"),
     slackStatus: document.getElementById("slack-status"),
     slackWebhook: document.getElementById("slack-webhook-masked"),
     slackDetail: document.getElementById("slack-detail"),
+    slackConnPill: document.getElementById("slack-conn-pill"),
+    slackConnectBtn: document.getElementById("slack-connect-btn"),
+    slackWebhookCreateBtn: document.getElementById("slack-webhook-create-btn"),
+    slackDocsBtn: document.getElementById("slack-docs-btn"),
+    slackSteps: document.getElementById("slack-steps"),
     alertThreshold: document.getElementById("alert-threshold"),
+    alertEnabled: document.getElementById("alert-enabled"),
+    alertMargin: document.getElementById("alert-margin"),
+    alertKeywords: document.getElementById("alert-keywords"),
+    alertUfs: document.getElementById("alert-ufs"),
+    alertForm: document.getElementById("alert-rules-form"),
+    alertSaveStatus: document.getElementById("alert-save-status"),
+    alertReset: document.getElementById("alert-reset"),
+    appShell: document.getElementById("app-shell"),
+    sidebar: document.getElementById("sidebar"),
+    sidebarToggle: document.getElementById("sidebar-toggle"),
+    homeTotal: document.getElementById("home-total"),
+    homeActive: document.getElementById("home-active"),
+    homeUfs: document.getElementById("home-ufs"),
+    homeMunis: document.getElementById("home-munis"),
+    homeValue: document.getElementById("home-value"),
+    homeFavorites: document.getElementById("home-favorites"),
+    homeSync: document.getElementById("home-sync"),
+    homeHighlights: document.getElementById("home-highlights"),
+    homeRefresh: document.getElementById("home-refresh"),
   };
 
   let lastItems = [];
+  let lastMunicipalities = [];
   let hasLoaded = false;
-  let activeView = "radar";
+  let activeView = "home";
   let dragControl = null;
 
-  /** YYYYMMDD → DD/MM/AAAA (exibição BR na UI). */
   function ymdToBr(ymd) {
     if (!ymd || ymd.length !== 8) return "";
     return `${ymd.slice(6, 8)}/${ymd.slice(4, 6)}/${ymd.slice(0, 4)}`;
   }
 
-  /**
-   * Converte valor do campo de data (DD/MM/AAAA, D/M/AAAA, YYYY-MM-DD ou YYYYMMDD)
-   * para YYYYMMDD canônico enviado à API. Vazio → "".
-   */
   function inputToYmd(value) {
     const text = (value || "").trim();
     if (!text) return "";
@@ -102,7 +130,6 @@
     return text.replaceAll(/[^\d]/g, "").slice(0, 8);
   }
 
-  /** Máscara leve DD/MM/AAAA enquanto digita. */
   function maskBrDate(raw) {
     const digits = String(raw || "").replaceAll(/\D/g, "").slice(0, 8);
     if (digits.length <= 2) return digits;
@@ -153,6 +180,83 @@
     return when || "—";
   }
 
+  function formatSync(iso) {
+    if (!iso) return "Última sincronização: —";
+    try {
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return `Última sincronização: ${iso}`;
+      return `Última sincronização: ${d.toLocaleString("pt-BR")}`;
+    } catch {
+      return `Última sincronização: ${iso}`;
+    }
+  }
+
+  /* —— Sidebar collapse —— */
+  function readSidebarCollapsed() {
+    try {
+      return localStorage.getItem(SIDEBAR_KEY) === "1";
+    } catch {
+      return false;
+    }
+  }
+
+  function writeSidebarCollapsed(collapsed) {
+    try {
+      localStorage.setItem(SIDEBAR_KEY, collapsed ? "1" : "0");
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function applySidebarCollapsed(collapsed) {
+    if (!els.appShell) return;
+    els.appShell.classList.toggle("sidebar-collapsed", collapsed);
+    if (els.sidebarToggle) {
+      els.sidebarToggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
+      els.sidebarToggle.title = collapsed ? "Expandir menu" : "Recolher menu";
+      const icon = els.sidebarToggle.querySelector("[aria-hidden]");
+      if (icon) icon.textContent = collapsed ? "›" : "‹";
+    }
+  }
+
+  function toggleSidebar() {
+    const next = !els.appShell.classList.contains("sidebar-collapsed");
+    applySidebarCollapsed(next);
+    writeSidebarCollapsed(next);
+  }
+
+  /* —— Alert rules (localStorage) —— */
+  function readAlertRules() {
+    try {
+      const raw = localStorage.getItem(ALERT_RULES_KEY);
+      if (!raw) return { ...DEFAULT_ALERT_RULES };
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object") return { ...DEFAULT_ALERT_RULES };
+      return {
+        enabled: parsed.enabled !== false,
+        margin_threshold_pct:
+          Number(parsed.margin_threshold_pct) >= 0
+            ? Number(parsed.margin_threshold_pct)
+            : DEFAULT_ALERT_RULES.margin_threshold_pct,
+        keywords: String(parsed.keywords || ""),
+        ufs: String(parsed.ufs || ""),
+      };
+    } catch {
+      return { ...DEFAULT_ALERT_RULES };
+    }
+  }
+
+  function writeAlertRules(rules) {
+    localStorage.setItem(ALERT_RULES_KEY, JSON.stringify(rules));
+  }
+
+  function fillAlertForm(rules) {
+    if (els.alertEnabled) els.alertEnabled.checked = !!rules.enabled;
+    if (els.alertMargin) els.alertMargin.value = String(rules.margin_threshold_pct);
+    if (els.alertKeywords) els.alertKeywords.value = rules.keywords || "";
+    if (els.alertUfs) els.alertUfs.value = rules.ufs || "";
+  }
+
   function ensureUfSelect() {
     if (!els.uf) return;
     const current = els.uf.value || "";
@@ -162,6 +266,26 @@
       options.push(`<option value="${uf}"${sel}>${uf}</option>`);
     });
     els.uf.innerHTML = options.join("");
+  }
+
+  function ensureMunicipalitySelect(list) {
+    if (!els.municipality) return;
+    const current = els.municipality.value || "";
+    const cities = Array.isArray(list) ? list : lastMunicipalities;
+    lastMunicipalities = cities;
+    const options = ['<option value="">Todos os municípios</option>'];
+    cities.forEach((name) => {
+      const sel = name === current ? " selected" : "";
+      options.push(
+        `<option value="${escapeHtml(name)}"${sel}>${escapeHtml(name)}</option>`
+      );
+    });
+    if (current && !cities.includes(current)) {
+      options.push(
+        `<option value="${escapeHtml(current)}" selected>${escapeHtml(current)}</option>`
+      );
+    }
+    els.municipality.innerHTML = options.join("");
   }
 
   function readFavorites() {
@@ -276,10 +400,7 @@
       Object.keys(parsed).forEach((key) => {
         const entry = parsed[key];
         if (!entry || typeof entry !== "object") {
-          migrated[key] = {
-            control_number: key,
-            stage: "oportunidades",
-          };
+          migrated[key] = { control_number: key, stage: "oportunidades" };
           return;
         }
         migrated[key] = {
@@ -329,10 +450,7 @@
   function setPipelineStage(control, stage) {
     const canonical = normalizePipelineStage(stage);
     if (!control) return;
-    const map = readPipeline();
-    if (!map[control]) {
-      ensurePipelineEntry(control, foundItem(control));
-    }
+    ensurePipelineEntry(control, foundItem(control));
     const next = readPipeline();
     if (!next[control]) return;
     next[control].stage = canonical;
@@ -354,10 +472,6 @@
     if (els.metricValue) els.metricValue.textContent = money(0);
   }
 
-  /**
-   * Atualiza cards de métrica imediatamente a partir do payload da API.
-   * Fallback: top-level matched + agregação dos items quando `metrics` vier incompleto.
-   */
   function renderMetrics(payload) {
     const data = payload && typeof payload === "object" ? payload : {};
     const m = data.metrics && typeof data.metrics === "object" ? data.metrics : {};
@@ -423,7 +537,11 @@
     lastItems = [];
     zeroMetrics();
     setSummary(
-      activeView === "favorites" ? "Favoritos locais" : "Pronto para buscar"
+      activeView === "favorites"
+        ? "Favoritos locais"
+        : activeView === "home"
+          ? "Visão geral"
+          : "Pronto para buscar"
     );
     if (els.error) els.error.hidden = true;
     if (els.body) {
@@ -440,9 +558,6 @@
           : "";
       return `<span class="badge logistics"${dist}>${escapeHtml(item.logistics_badge)}</span>`;
     }
-    if (item.municipality) {
-      return `<span class="badge logistics-muted">${escapeHtml(item.municipality)}</span>`;
-    }
     return `<span class="badge logistics-muted">—</span>`;
   }
 
@@ -454,6 +569,7 @@
     const statusLabel = item.status === "active" ? "Ativa" : "Encerrada";
     const summary = item.executive_summary || "—";
     const starred = favs.has(control);
+    const muni = item.municipality || "—";
     return `<tr data-control="${escapeHtml(control)}">
       <td class="fav-col">
         <button
@@ -472,6 +588,7 @@
       </td>
       <td class="agency-cell col-agency" title="${escapeHtml(item.agency_name || "")}">${escapeHtml(item.agency_name || "—")}</td>
       <td class="col-uf">${escapeHtml(item.uf || "—")}</td>
+      <td class="col-muni" title="${escapeHtml(muni)}">${escapeHtml(muni)}</td>
       <td class="col-logistics">${logisticsCell(item)}</td>
       <td class="col-value">${escapeHtml(money(item.estimated_value))}</td>
       <td class="col-close">${escapeHtml(formatClose(item.proposal_close_at, item.countdown_label))}</td>
@@ -487,9 +604,7 @@
     const favs = readFavorites();
     if (!items.length) {
       els.body.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">${
-        hasLoaded
-          ? "Nenhuma licitação para os filtros atuais."
-          : idleMessage()
+        hasLoaded ? "Nenhuma licitação para os filtros atuais." : idleMessage()
       }</td></tr>`;
       return;
     }
@@ -531,9 +646,10 @@
         .map((entry) => {
           const control = entry.control_number || "";
           const path =
-            entry.detail_path ||
-            `/bidding/${encodeURIComponent(control)}`;
-          const moves = PIPELINE_STAGES.filter((s) => s !== stage)
+            entry.detail_path || `/bidding/${encodeURIComponent(control)}`;
+          const nextStages = PIPELINE_STAGES.filter((s) => s !== stage);
+          const moves = nextStages
+            .slice(0, 2)
             .map(
               (s) =>
                 `<button type="button" class="ghost" data-pipe-move="${escapeHtml(control)}" data-stage="${s}">→ ${escapeHtml(PIPELINE_LABELS[s] || s)}</button>`
@@ -543,9 +659,10 @@
             entry.low_logistics_cost && entry.logistics_badge
               ? `<span class="badge logistics">${escapeHtml(entry.logistics_badge)}</span>`
               : "";
+          const place = [entry.municipality, entry.uf].filter(Boolean).join(" / ") || "—";
           return `<article class="kanban-card" draggable="true" data-control="${escapeHtml(control)}">
             <p class="kc-title">${escapeHtml(entry.executive_summary || control || "—")}</p>
-            <p class="kc-meta">${escapeHtml(control)} · ${escapeHtml(entry.uf || "—")} · ${escapeHtml(money(entry.estimated_value))}</p>
+            <p class="kc-meta">${escapeHtml(control)} · ${escapeHtml(place)} · ${escapeHtml(money(entry.estimated_value))}</p>
             ${badge}
             <div class="kc-actions">
               <a class="ghost-link" href="${escapeHtml(path)}">Abrir</a>
@@ -561,33 +678,116 @@
       const node = document.getElementById(KANBAN_DOM_IDS[stage]);
       if (node) node.innerHTML = cardsHtml(byStage[stage], stage);
     });
-    const total = Object.keys(map).length;
-    setSummary(`${total} no pipeline · localStorage`);
+    setSummary(`${Object.keys(map).length} no pipeline · localStorage`);
+  }
+
+  async function loadHomeOverview() {
+    if (els.homeFavorites) {
+      els.homeFavorites.textContent = String(readFavorites().size);
+    }
+    try {
+      const response = await fetch("/api/cache/overview");
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
+      if (els.homeTotal) els.homeTotal.textContent = String(payload.total_count || 0);
+      if (els.homeActive) els.homeActive.textContent = String(payload.active_count || 0);
+      if (els.homeUfs) els.homeUfs.textContent = String(payload.uf_count || 0);
+      if (els.homeMunis) {
+        els.homeMunis.textContent = String(payload.municipality_count || 0);
+      }
+      if (els.homeValue) {
+        els.homeValue.textContent = money(
+          payload.active_pipeline_value || payload.estimated_pipeline_value || 0
+        );
+      }
+      if (els.homeSync) els.homeSync.textContent = formatSync(payload.last_sync);
+      ensureMunicipalitySelect(payload.available_municipalities || []);
+      renderHomeHighlights(payload.highlights || []);
+      setSummary(
+        `${payload.total_count || 0} no cache · ${payload.active_count || 0} ativas`
+      );
+    } catch (err) {
+      if (els.homeHighlights) {
+        els.homeHighlights.innerHTML = `<p class="empty">Falha ao carregar cache: ${escapeHtml(err.message || String(err))}</p>`;
+      }
+      setSummary("Dashboard · cache indisponível");
+    }
+  }
+
+  function renderHomeHighlights(rows) {
+    if (!els.homeHighlights) return;
+    if (!rows.length) {
+      els.homeHighlights.innerHTML =
+        '<p class="empty">Nenhum edital no cache ainda. Abra o Radar para buscar.</p>';
+      return;
+    }
+    els.homeHighlights.innerHTML = `
+      <ul class="home-hl-list">
+        ${rows
+          .map((row) => {
+            const path =
+              row.detail_path ||
+              `/bidding/${encodeURIComponent(row.control_number || "")}`;
+            const place = [row.municipality, row.uf].filter(Boolean).join(" · ") || "—";
+            const preview = row.object_preview || row.agency_name || "—";
+            return `<li>
+              <a href="${escapeHtml(path)}">
+                <span class="hl-control">${escapeHtml(row.control_number || "—")}</span>
+                <span class="hl-place">${escapeHtml(place)}</span>
+                <span class="hl-value">${escapeHtml(money(row.estimated_value))}</span>
+                <span class="hl-preview">${escapeHtml(preview)}</span>
+              </a>
+            </li>`;
+          })
+          .join("")}
+      </ul>`;
   }
 
   async function loadIntegrations() {
     if (!els.slackStatus) return;
+    fillAlertForm(readAlertRules());
     try {
       const response = await fetch("/api/integrations");
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
       const slack = payload.slack || {};
-      els.slackStatus.textContent = slack.configured
-        ? "Status: configurado"
+      const connected = !!slack.configured;
+      els.slackStatus.textContent = connected
+        ? "Status: conectado (env)"
         : `Status: ${slack.status || "ausente"}`;
       if (els.slackWebhook) {
         els.slackWebhook.textContent = slack.webhook_masked || "(não configurado)";
       }
       if (els.slackDetail) els.slackDetail.textContent = slack.detail || "";
+      if (els.slackConnPill) {
+        els.slackConnPill.dataset.state = connected ? "ok" : "off";
+        els.slackConnPill.textContent = connected ? "Connected" : "Not connected";
+      }
+      if (els.slackConnectBtn && slack.connect_url) {
+        els.slackConnectBtn.href = slack.connect_url;
+      }
+      if (els.slackWebhookCreateBtn && slack.webhook_create_url) {
+        els.slackWebhookCreateBtn.href = slack.webhook_create_url;
+      }
+      if (els.slackDocsBtn && slack.docs_url) {
+        els.slackDocsBtn.href = slack.docs_url;
+      }
+      if (els.slackSteps && Array.isArray(slack.setup_steps)) {
+        els.slackSteps.innerHTML = slack.setup_steps
+          .map((step) => `<li>${escapeHtml(step)}</li>`)
+          .join("");
+      }
       const rules = payload.alert_rules || {};
       if (els.alertThreshold && rules.margin_threshold_pct != null) {
-        els.alertThreshold.textContent = `> ${rules.margin_threshold_pct}%`;
+        els.alertThreshold.textContent = String(rules.margin_threshold_pct);
       }
-      setSummary("Integrações · status seguro");
+      setSummary("Configurações · status seguro");
     } catch (err) {
       els.slackStatus.textContent = "Status: erro ao carregar";
-      if (els.slackDetail) {
-        els.slackDetail.textContent = err.message || String(err);
+      if (els.slackDetail) els.slackDetail.textContent = err.message || String(err);
+      if (els.slackConnPill) {
+        els.slackConnPill.dataset.state = "err";
+        els.slackConnPill.textContent = "Erro";
       }
     }
   }
@@ -600,9 +800,20 @@
     });
   }
 
+  function setDocumentTitle(view) {
+    const titles = {
+      home: "Dashboard · Apex Holding",
+      radar: "Radar de Licitações · Apex Holding",
+      favorites: "Favoritas · Apex Holding",
+      pipeline: "Pipeline · Apex Holding",
+      settings: "Configurações · Apex Holding",
+    };
+    document.title = titles[view] || titles.home;
+  }
+
   function setView(view) {
-    const allowed = ["radar", "favorites", "pipeline", "settings"];
-    activeView = allowed.includes(view) ? view : "radar";
+    const allowed = ["home", "radar", "favorites", "pipeline", "settings"];
+    activeView = allowed.includes(view) ? view : "home";
     if (els.favoritesOnly) {
       els.favoritesOnly.checked = activeView === "favorites";
     }
@@ -617,8 +828,11 @@
       panel.hidden = !on;
       panel.classList.toggle("is-active", on);
     });
+    setDocumentTitle(activeView);
 
-    if (activeView === "favorites") {
+    if (activeView === "home") {
+      loadHomeOverview();
+    } else if (activeView === "favorites") {
       renderFavorites();
     } else if (activeView === "pipeline") {
       renderPipeline();
@@ -671,15 +885,16 @@
     }
 
     const params = new URLSearchParams({
-      data_inicial: inputToYmd(els.dataInicial.value),
-      data_final: inputToYmd(els.dataFinal.value),
-      search: els.search.value.trim(),
-      status: els.status.value,
-      uf: els.uf.value.trim(),
-      sort: els.sort.value || "close_asc",
+      data_inicial: inputToYmd(els.dataInicial ? els.dataInicial.value : ""),
+      data_final: inputToYmd(els.dataFinal ? els.dataFinal.value : ""),
+      search: els.search ? els.search.value.trim() : "",
+      status: els.status ? els.status.value : "active",
+      uf: els.uf ? els.uf.value.trim() : "",
+      municipality: els.municipality ? els.municipality.value.trim() : "",
+      sort: (els.sort && els.sort.value) || "close_asc",
     });
-    const minVal = (els.minValue.value || "").trim();
-    const maxVal = (els.maxValue.value || "").trim();
+    const minVal = els.minValue ? (els.minValue.value || "").trim() : "";
+    const maxVal = els.maxValue ? (els.maxValue.value || "").trim() : "";
     if (minVal) params.set("min_value", minVal);
     if (maxVal) params.set("max_value", maxVal);
 
@@ -692,136 +907,102 @@
       hasLoaded = true;
       lastItems = payload.items || [];
       ensureUfSelect();
-      if (params.get("uf")) els.uf.value = params.get("uf");
-      // Métricas imediatamente do response (metrics + matched + items)
+      if (params.get("uf") && els.uf) els.uf.value = params.get("uf");
+      ensureMunicipalitySelect(payload.available_municipalities || []);
+      if (params.get("municipality") && els.municipality) {
+        els.municipality.value = params.get("municipality");
+      }
       renderMetrics(payload);
       renderRows(lastItems);
       const truncated = payload.truncated ? " · truncado" : "";
-      const q = els.search.value.trim();
-      const uf = els.uf.value.trim();
-      const via = q ? ` · q=${q}` : uf ? ` · uf=${uf}` : " · período";
-      const source = payload.source ? ` · ${payload.source}` : "";
-      const liveTag =
+      const live =
         payload.live_fetch || payload.hydrated_from_live
-          ? " · live"
-          : "";
-      const fallback = payload.fallback_reason ? " · fallback" : "";
-      const matchedCount =
-        payload.metrics && payload.metrics.matched != null
-          ? payload.metrics.matched
-          : payload.matched;
-      setSummary(
-        `${matchedCount} · ${payload.scanned} lidas${truncated}${via}${source}${liveTag}${fallback}`
-      );
-      setActiveChip(q || null);
+          ? " · live PNCP"
+          : payload.source
+            ? ` · ${payload.source}`
+            : "";
+      setSummary(`${payload.matched || lastItems.length} resultado(s)${live}${truncated}`);
       if (payload.fallback_reason && els.error) {
         els.error.hidden = false;
         els.error.classList.add("is-soft");
         els.error.textContent = payload.fallback_reason;
       }
     } catch (err) {
-      if (els.body) {
-        els.body.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">Falha ao carregar.</td></tr>`;
-      }
-      setSummary("Erro na consulta");
+      hasLoaded = false;
       zeroMetrics();
-      lastItems = [];
+      if (els.body) {
+        els.body.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">Falha na busca.</td></tr>`;
+      }
       if (els.error) {
         els.error.hidden = false;
         els.error.classList.remove("is-soft");
         els.error.textContent = err.message || String(err);
       }
+      setSummary("Erro na busca");
     }
-  }
-
-  let debounceTimer = null;
-  function scheduleReload() {
-    if (!hasLoaded && !(els.search.value || "").trim()) return;
-    if (activeView !== "radar") return;
-    clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(loadBids, 320);
   }
 
   function runChipSearch(query) {
-    els.search.value = query;
-    setActiveChip(query);
+    if (els.search) els.search.value = query || "";
+    setActiveChip(query || null);
     loadBids();
   }
 
-  function onFavClick(event, container) {
-    const btn = event.target.closest(".fav-btn");
-    if (!btn || !container.contains(btn)) return;
-    event.preventDefault();
+  function onFavClick(event, root) {
+    const btn = event.target.closest("[data-fav]");
+    if (!btn || !root.contains(btn)) return;
     const control = btn.getAttribute("data-fav") || "";
     if (!control) return;
-    const item = foundItem(control);
-    const on = toggleFavorite(control, item);
+    const on = toggleFavorite(control, foundItem(control));
     btn.classList.toggle("is-on", on);
     btn.setAttribute("aria-pressed", on ? "true" : "false");
-    btn.title = on ? "Remover dos favoritos" : "Salvar favorito";
     btn.textContent = on ? "★" : "☆";
     if (activeView === "favorites") renderFavorites();
-    if (activeView === "pipeline") renderPipeline();
+    if (activeView === "home") loadHomeOverview();
   }
 
-  // Data Inicial e Data Final vazias — filtro de data só se o usuário digitar.
-  if (els.dataInicial) els.dataInicial.value = "";
-  if (els.dataFinal) els.dataFinal.value = "";
-  ensureUfSelect();
-
-  function onDateInput(event) {
-    const el = event.target;
-    const start = el.selectionStart;
-    const before = el.value;
-    el.value = maskBrDate(el.value);
-    if (typeof start === "number" && el.value.length >= before.length) {
-      el.setSelectionRange(el.value.length, el.value.length);
-    }
+  /* —— Events —— */
+  if (els.sidebarToggle) {
+    els.sidebarToggle.addEventListener("click", toggleSidebar);
   }
-  if (els.dataInicial) els.dataInicial.addEventListener("input", onDateInput);
-  if (els.dataFinal) els.dataFinal.addEventListener("input", onDateInput);
+  applySidebarCollapsed(readSidebarCollapsed());
 
   if (els.heroSearch) {
     els.heroSearch.addEventListener("submit", (event) => {
       event.preventDefault();
-      clearTimeout(debounceTimer);
       loadBids();
     });
   }
   if (els.reload) {
     els.reload.addEventListener("click", (event) => {
       event.preventDefault();
-      clearTimeout(debounceTimer);
       loadBids();
     });
   }
-  if (els.search) {
-    els.search.addEventListener("input", scheduleReload);
-    els.search.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") {
-        event.preventDefault();
-        clearTimeout(debounceTimer);
-        loadBids();
-      }
+
+  ["dataInicial", "dataFinal"].forEach((key) => {
+    const node = els[key];
+    if (!node) return;
+    node.addEventListener("input", () => {
+      node.value = maskBrDate(node.value);
     });
-  }
-  if (els.uf) {
-    els.uf.addEventListener("change", () => {
-      if (hasLoaded || els.uf.value) loadBids();
+    node.addEventListener("change", () => {
+      if (hasLoaded) loadBids();
     });
-  }
+  });
+
   if (els.status) {
     els.status.addEventListener("change", () => {
       if (hasLoaded) loadBids();
     });
   }
-  if (els.dataInicial) {
-    els.dataInicial.addEventListener("change", () => {
+  if (els.uf) {
+    els.uf.addEventListener("change", () => {
       if (hasLoaded) loadBids();
     });
   }
-  if (els.dataFinal) {
-    els.dataFinal.addEventListener("change", () => {
+  if (els.municipality) {
+    els.municipality.addEventListener("change", () => {
       if (hasLoaded) loadBids();
     });
   }
@@ -842,8 +1023,16 @@
   }
 
   els.navItems.forEach((btn) => {
-    btn.addEventListener("click", () => setView(btn.dataset.view || "radar"));
+    btn.addEventListener("click", () => setView(btn.dataset.view || "home"));
   });
+
+  document.querySelectorAll("[data-goto]").forEach((btn) => {
+    btn.addEventListener("click", () => setView(btn.getAttribute("data-goto") || "home"));
+  });
+
+  if (els.homeRefresh) {
+    els.homeRefresh.addEventListener("click", () => loadHomeOverview());
+  }
 
   if (els.clearFavorites) {
     els.clearFavorites.addEventListener("click", () => {
@@ -868,6 +1057,32 @@
     els.favoritesBody.addEventListener("click", (event) =>
       onFavClick(event, els.favoritesBody)
     );
+  }
+
+  if (els.alertForm) {
+    els.alertForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const rules = {
+        enabled: !!(els.alertEnabled && els.alertEnabled.checked),
+        margin_threshold_pct: Number(els.alertMargin && els.alertMargin.value) || 20,
+        keywords: (els.alertKeywords && els.alertKeywords.value.trim()) || "",
+        ufs: (els.alertUfs && els.alertUfs.value.trim()) || "",
+      };
+      writeAlertRules(rules);
+      if (els.alertSaveStatus) {
+        els.alertSaveStatus.textContent =
+          "Preferências salvas neste navegador (localStorage).";
+      }
+    });
+  }
+  if (els.alertReset) {
+    els.alertReset.addEventListener("click", () => {
+      writeAlertRules({ ...DEFAULT_ALERT_RULES });
+      fillAlertForm(DEFAULT_ALERT_RULES);
+      if (els.alertSaveStatus) {
+        els.alertSaveStatus.textContent = "Padrão restaurado (margem 20%).";
+      }
+    });
   }
 
   const kanbanBoard = document.getElementById("kanban-board");
@@ -941,7 +1156,10 @@
     });
   }
 
-  // Carga inicial limpa: sem fetch automático de /api/bids.
-  setView("radar");
-  showIdleState();
+  // Boot: Dashboard home (not Radar). Dates empty. No auto /api/bids.
+  if (els.dataInicial) els.dataInicial.value = "";
+  if (els.dataFinal) els.dataFinal.value = "";
+  ensureUfSelect();
+  ensureMunicipalitySelect([]);
+  setView("home");
 })();

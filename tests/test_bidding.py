@@ -1388,6 +1388,39 @@ class PncpOfficialItemsTests(unittest.TestCase):
         self.assertIn("camera", keys)
         self.assertIn("cartao", keys)
 
+    def test_official_description_is_exact_pncp_descricao_not_product_key(self) -> None:
+        """UI display name must be character-faithful PNCP descricao."""
+        items = parse_lot_items(self.fixture)
+        lines = isolate_official_items(items)
+        self.assertEqual(len(lines), 7)
+        for line, official in zip(lines, items, strict=True):
+            self.assertEqual(line.official_description, official.description)
+            # product_key is a short fold key — must NOT be the display name.
+            self.assertNotEqual(line.official_description.casefold(), line.product_key)
+            self.assertGreater(len(line.official_description), len(line.product_key))
+        # Explicit PMMG labels: never show just "bolsa" / "camera".
+        self.assertTrue(lines[0].official_description.startswith("BOLSA EQUIP"))
+        self.assertTrue(lines[1].official_description.startswith("CAMERA FOTOGRAFICA"))
+        self.assertIn("128 GB", lines[4].official_description)
+
+        notice = BiddingNotice(
+            control_number=PMMG_CONTROL,
+            object_text="PMMG foto",
+            estimated_value=sum(
+                (i.line_total for i in items if i.line_total is not None),
+                Decimal("0"),
+            ),
+            agency_name="PMMG",
+            uf="MG",
+        )
+        payload = panel_to_dict(build_arbitration_panel(notice, official_items=items))
+        for row, official in zip(payload["line_items"], items, strict=True):
+            self.assertEqual(row["official_description"], official.description)
+            self.assertNotEqual(
+                row["official_description"].casefold(),
+                row["product_key"],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

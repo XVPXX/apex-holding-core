@@ -81,6 +81,7 @@ class DashboardFilters(BaseModel):
     search: str = ""
     status: StatusFilter = "active"
     uf: str = ""
+    municipality: str = ""
     it_only: bool = False
     tamanho_pagina: int = 10
     min_value: Decimal | None = None
@@ -141,6 +142,7 @@ class DashboardResult(BaseModel):
     fallback_reason: str | None = None
     metrics: DashboardMetrics = Field(default_factory=DashboardMetrics)
     available_ufs: tuple[str, ...] = Field(default_factory=tuple)
+    available_municipalities: tuple[str, ...] = Field(default_factory=tuple)
     # Hybrid search: true when empty SQLite miss triggered an immediate PNCP call.
     live_fetch: bool = False
     # True when live results were upserted into SQLite during this request.
@@ -213,6 +215,14 @@ def matches_status(
     if status == "all":
         return True
     return notice_status(notice, today=today) == status
+
+
+def matches_municipality(notice: BiddingNotice, municipality: str) -> bool:
+    """Filtro por município (casefold / fold accents). Vazio = sem filtro."""
+    wanted = fold_text((municipality or "").strip())
+    if not wanted:
+        return True
+    return fold_text(notice.municipality or "") == wanted
 
 
 def matches_uf(notice: BiddingNotice, uf: str) -> bool:
@@ -480,6 +490,8 @@ def apply_dashboard_filters(
             continue
         if not matches_uf(notice, filters.uf):
             continue
+        if not matches_municipality(notice, filters.municipality):
+            continue
         if local_search and not matches_search(notice, filters.search):
             continue
         if not matches_value_range(
@@ -550,6 +562,19 @@ def available_ufs(notices: list[BiddingNotice]) -> tuple[str, ...]:
         }
     )
     return tuple(values) if values else BRAZIL_UFS
+
+
+def available_municipalities(notices: list[BiddingNotice]) -> tuple[str, ...]:
+    """Municípios distintos presentes no pool (ordenados), para o filtro do Radar."""
+    values = sorted(
+        {
+            (notice.municipality or "").strip()
+            for notice in notices
+            if (notice.municipality or "").strip()
+        },
+        key=lambda name: fold_text(name),
+    )
+    return tuple(values)
 
 
 def brazil_ufs() -> tuple[str, ...]:
@@ -1113,12 +1138,13 @@ def _result_from_notices(
     hydrated_from_live: bool = False,
 ) -> DashboardResult:
     remember_notices(notices)
-    # UFs disponíveis a partir do pool pré-filtro de UF (após TI/status/search)
-    pre_uf = [
+    # UFs / municípios disponíveis a partir do pool pré-filtro geo
+    # (após TI/status/search; sem UF nem município).
+    pre_geo = [
         notice
         for notice in apply_dashboard_filters(
             notices,
-            filters.model_copy(update={"uf": ""}),
+            filters.model_copy(update={"uf": "", "municipality": ""}),
             today=today,
             local_search=local_search,
         )
@@ -1147,7 +1173,8 @@ def _result_from_notices(
         mode=mode,
         fallback_reason=fallback_reason,
         metrics=build_metrics(matched, today=today),
-        available_ufs=available_ufs(pre_uf),
+        available_ufs=available_ufs(pre_geo),
+        available_municipalities=available_municipalities(pre_geo),
         live_fetch=live_fetch,
         hydrated_from_live=hydrated_from_live,
     )
@@ -1215,6 +1242,7 @@ def parse_dashboard_filters(
     search: str = "",
     status: str = "active",
     uf: str = "",
+    municipality: str = "",
     it_only: bool | str = False,
     tamanho_pagina: int | str = 10,
     min_value: str | Decimal | None = None,
@@ -1247,6 +1275,9 @@ def parse_dashboard_filters(
     cleaned_uf = (uf or "").strip().upper()
     if cleaned_uf in ("ALL", "*"):
         cleaned_uf = ""
+    cleaned_muni = (municipality or "").strip()
+    if cleaned_muni.casefold() in ("all", "*", "todas", "todos"):
+        cleaned_muni = ""
     parsed_min = _optional_money(min_value, field="min_value")
     parsed_max = _optional_money(max_value, field="max_value")
     if (
@@ -1261,6 +1292,7 @@ def parse_dashboard_filters(
         search=sanitize_search_term(search),
         status=cleaned_status,  # type: ignore[arg-type]
         uf=cleaned_uf,
+        municipality=cleaned_muni,
         it_only=it_flag,
         tamanho_pagina=page_size,
         min_value=parsed_min,

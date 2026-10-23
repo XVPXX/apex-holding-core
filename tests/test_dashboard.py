@@ -1021,21 +1021,27 @@ class DashboardHttpTests(unittest.TestCase):
         assert isinstance(body, bytes)
         html = body.decode("utf-8")
         self.assertIn("Apex Holding", html)
-        self.assertIn("Radar de Oportunidades", html)
-        self.assertIn(
-            "Inteligência comercial e arbitragem de editais em tempo real",
-            html,
-        )
+        # Home = Dashboard / Visão geral — nunca landar em "Radar de Oportunidades".
+        self.assertIn("Dashboard", html)
+        self.assertIn("Visão geral", html)
+        self.assertIn('data-view="home"', html)
+        self.assertIn('id="view-home"', html)
+        self.assertNotIn("Radar de Oportunidades", html)
         self.assertNotIn("Apex Bidding Intelligence", html)
         self.assertIn("metric-matched", html)
         self.assertIn("search-chips", html)
         self.assertNotIn("Dashboard vazio", html)
         self.assertNotIn("Dashboard Vazio", html)
         self.assertIn("sidebar", html)
+        self.assertIn("sidebar-toggle", html)
         self.assertIn("Radar de Licitações", html)
+        self.assertIn("municipality", html)
         self.assertIn("Minhas Favoritas", html)
         self.assertIn("Pipeline de Pregões", html)
         self.assertIn("Configurações &amp; Agentes", html)
+        self.assertIn("Connect / Configure no Slack", html)
+        self.assertIn("api.slack.com/apps", html)
+        self.assertIn("alert-rules-form", html)
         self.assertIn("kanban-board", html)
         self.assertIn("Oportunidades", html)
         self.assertIn("Em Cotação", html)
@@ -1102,6 +1108,7 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertNotIn("DEFAULT_END_HORIZON_DAYS", js)
         self.assertNotIn("defaultEndYmd", js)
         self.assertIn("setView(", js)
+        self.assertIn('setView("home")', js)
         self.assertIn("renderPipeline", js)
         self.assertIn("BRAZIL_UFS", js)
         self.assertIn("oportunidades", js)
@@ -1111,6 +1118,10 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("renderMetrics(payload)", js)
         self.assertIn("low_logistics_cost", js)
         self.assertIn("draggable", js)
+        self.assertIn("sidebar-collapsed", js)
+        self.assertIn("loadHomeOverview", js)
+        self.assertIn("municipality", js)
+        self.assertIn("ALERT_RULES_KEY", js)
         self.assertNotIn("\n  loadBids();\n})();", js)
         self.assertNotIn("itOnly", js)
         self.assertNotIn("it_only", js)
@@ -1118,13 +1129,13 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn('els.dataFinal.value = ""', js)
         self.assertIn("ymdToBr", js)
         self.assertIn("maskBrDate", js)
-        self.assertIn("DD/MM/AAAA", js)
-        # Sem fetch automático no boot — só após Buscar / chip / Enter.
+        # Boot = Dashboard home (não Radar) — sem fetch automático de /api/bids.
         static_js = (Path(__file__).resolve().parents[1] / "src/core/static/dashboard.js").read_text(
             encoding="utf-8"
         )
-        self.assertTrue(static_js.rstrip().endswith("showIdleState();\n})();"))
+        self.assertTrue(static_js.rstrip().endswith('setView("home");\n})();'))
         self.assertNotIn("Dashboard vazio", static_js)
+        self.assertNotIn("Radar de Oportunidades", static_js)
         html_path = Path(__file__).resolve().parents[1] / "src/core/static/dashboard.html"
         html = html_path.read_text(encoding="utf-8")
         self.assertIn('placeholder="DD/MM/AAAA"', html)
@@ -1145,11 +1156,40 @@ class DashboardHttpTests(unittest.TestCase):
         assert isinstance(body, bytes)
         html = body.decode("utf-8")
         self.assertIn("Auditar Edital", html)
-        self.assertIn("Painel de Arbitragem Financeira", html)
-        self.assertIn("Despachar Oportunidade para o Slack", html)
+        self.assertIn("Painel de Arbitragem", html)
+        self.assertIn("Despachar para o Slack", html)
+        self.assertIn("arb-table", html)
+        self.assertIn("oficial", html.casefold())
         self.assertIn("detail.js", html)
+        self.assertIn("detail-secondary", html)
+        detail_js = (
+            Path(__file__).resolve().parents[1] / "src/core/static/detail.js"
+        ).read_text(encoding="utf-8")
+        self.assertIn("official_description", detail_js)
+        self.assertIn("itemDisplayName", detail_js)
         ctype = dict(headers).get("Content-Type", "")
         self.assertIn("text/html", ctype)
+
+    def test_cache_overview_endpoint(self) -> None:
+        status, payload, _ = self._request("/api/cache/overview")
+        self.assertEqual(status, 200)
+        assert isinstance(payload, dict)
+        self.assertTrue(payload.get("ok"))
+        self.assertIn("total_count", payload)
+        self.assertIn("active_count", payload)
+        self.assertIn("available_municipalities", payload)
+        self.assertIn("highlights", payload)
+
+    def test_integrations_exposes_slack_connect_urls(self) -> None:
+        status, payload, _ = self._request("/api/integrations")
+        self.assertEqual(status, 200)
+        assert isinstance(payload, dict)
+        slack = payload["slack"]
+        self.assertIn("connect_url", slack)
+        self.assertIn("api.slack.com/apps", slack["connect_url"])
+        self.assertIn("webhook_create_url", slack)
+        self.assertEqual(slack["env_var"], "SLACK_WEBHOOK_URL")
+        self.assertTrue(payload["alert_rules"]["editable"])
 
     def test_bids_endpoint_sim_mode_query(self) -> None:
         status, payload, _ = self._request(

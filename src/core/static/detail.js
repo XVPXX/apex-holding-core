@@ -14,6 +14,7 @@
     value: document.getElementById("detail-value"),
     object: document.getElementById("detail-object"),
     complement: document.getElementById("detail-complement"),
+    countdown: document.getElementById("detail-countdown"),
     auditBtn: document.getElementById("audit-btn"),
     dispatchBtn: document.getElementById("dispatch-btn"),
     pncpLink: document.getElementById("pncp-link"),
@@ -21,8 +22,10 @@
     auditBody: document.getElementById("audit-body"),
     arbMargin: document.getElementById("arb-margin"),
     arbCost: document.getElementById("arb-cost"),
+    arbMaxBid: document.getElementById("arb-max-bid"),
     arbViability: document.getElementById("arb-viability"),
     arbNote: document.getElementById("arb-note"),
+    arbAnchor: document.getElementById("arb-anchor"),
     arbBreakdown: document.getElementById("arb-breakdown"),
     arbLines: document.getElementById("arb-lines"),
     arbSources: document.getElementById("arb-sources"),
@@ -81,11 +84,26 @@
     return path.slice(prefix.length).replace(/\/$/, "");
   }
 
+  function itemDisplayName(item) {
+    // Official PNCP descricao only — never product_key shortcuts like "bolsa".
+    const official = (item.official_description || "").trim();
+    if (official) return official;
+    const query = (item.query_string || "").trim();
+    if (query) return query;
+    return item.product_key || "item";
+  }
+
   function renderArbitration(panel) {
     arbitration = panel || null;
     const data = panel || {};
     els.arbMargin.textContent = pct(data.estimated_gross_margin_pct);
     els.arbCost.textContent = money(data.estimated_acquisition_cost);
+    if (els.arbMaxBid) {
+      els.arbMaxBid.textContent = money(data.max_bid_value);
+    }
+    if (els.arbAnchor && data.max_bid_value != null) {
+      els.arbAnchor.textContent = `Âncora: valor estimado do edital ${money(data.max_bid_value)}`;
+    }
     const code = data.viability || "risco";
     const label = data.viability_label || "Risco";
     els.arbViability.textContent = label;
@@ -115,14 +133,16 @@
           const marketUnit = money(item.unit_cost);
           const marketTotal = money(item.line_total);
           const mPct = pct(item.margin_pct);
-          const label = item.query_string || item.product_key || "item";
-          return `<li>
-            <span>
-              ${escapeHtml(label)} · qtd ${escapeHtml(String(qty))}
-              <span class="src-meta">órgão ${escapeHtml(organUnit)}/un · total ${escapeHtml(organTotal)} · mercado ${escapeHtml(marketUnit)} · margem ${escapeHtml(mPct)}</span>
-            </span>
-            <strong>${escapeHtml(marketTotal)}</strong>
-          </li>`;
+          const name = itemDisplayName(item);
+          return `<tr>
+            <td class="arb-col-name" title="${escapeHtml(name)}">${escapeHtml(name)}</td>
+            <td class="arb-col-num">${escapeHtml(String(qty))}</td>
+            <td class="arb-col-num">${escapeHtml(organUnit)}</td>
+            <td class="arb-col-num">${escapeHtml(organTotal)}</td>
+            <td class="arb-col-num">${escapeHtml(marketUnit)}</td>
+            <td class="arb-col-num">${escapeHtml(marketTotal)}</td>
+            <td class="arb-col-num arb-margin-cell">${escapeHtml(mPct)}</td>
+          </tr>`;
         })
         .join("");
     }
@@ -132,9 +152,10 @@
           const store = src.store_name || "Fonte";
           const price = money(src.unit_price_estimate);
           const href = src.url || "#";
+          const q = src.query_string || src.product_key || "";
           return `<li>
             <a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(store)}</a>
-            <span class="src-meta">${escapeHtml(src.product_key || "")} · est. ${escapeHtml(price)}</span>
+            <span class="src-meta">${escapeHtml(q)} · est. ${escapeHtml(price)}</span>
           </li>`;
         })
         .join("");
@@ -148,15 +169,29 @@
     els.summary.textContent = item.executive_summary || item.object_text || "Edital";
     const bits = [];
     if (item.agency_name) bits.push(item.agency_name);
+    if (item.municipality) bits.push(item.municipality);
     if (item.uf) bits.push(item.uf);
     if (item.source) bits.push(`fonte ${item.source}`);
     els.meta.textContent = bits.join(" · ");
+
+    if (els.countdown) {
+      const cd = (item.countdown_label || "").trim();
+      if (cd && cd !== "—") {
+        els.countdown.hidden = false;
+        els.countdown.textContent = cd;
+      } else {
+        els.countdown.hidden = true;
+      }
+    }
+
     els.open.textContent = formatDt(item.proposal_open_at);
-    const closeBase = formatDt(item.proposal_close_at);
-    const cd = (item.countdown_label || "").trim();
-    els.close.textContent =
-      cd && cd !== "—" ? (closeBase !== "—" ? `${closeBase} · ${cd}` : cd) : closeBase;
-    const statusLabel = item.status === "active" ? "Ativa" : item.status === "closed" ? "Encerrada" : item.status_name || "—";
+    els.close.textContent = formatDt(item.proposal_close_at);
+    const statusLabel =
+      item.status === "active"
+        ? "Ativa"
+        : item.status === "closed"
+          ? "Encerrada"
+          : item.status_name || "—";
     els.status.innerHTML = `<span class="badge ${item.status === "active" ? "active" : "closed"}">${escapeHtml(statusLabel)}</span>`;
     els.agency.textContent = item.agency_name || "—";
     els.uf.textContent = item.uf || "—";
@@ -173,7 +208,7 @@
       } else if (item.distance_km != null) {
         els.logistics.textContent = `${Number(item.distance_km).toLocaleString("pt-BR")} km de Muriaé/MG`;
       } else {
-        els.logistics.textContent = "Município fora do dataset / sem estimativa";
+        els.logistics.textContent = "Sem estimativa logística";
       }
     }
     els.modality.textContent = item.modality_name || "—";

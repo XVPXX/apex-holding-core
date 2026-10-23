@@ -60,7 +60,11 @@ __all__ = [
 
 
 class MarketLineItem(BaseModel):
-    """Item detectado no objeto: Quantidade × Preço Unitário = linha."""
+    """Item detectado no objeto: Quantidade × Preço Unitário = linha.
+
+    ``official_description`` is the UI display name (PNCP ``descricao`` when
+    available). ``query_string`` is only for market-search URLs.
+    """
 
     model_config = ConfigDict(frozen=True)
 
@@ -71,9 +75,11 @@ class MarketLineItem(BaseModel):
     estimated_unit_value: Decimal | None = None
     estimated_line_value: Decimal | None = None
     margin_pct: Decimal | None = None
+    official_description: str = ""
     query_string: str = ""
     organ_unit_estimate: Decimal | None = None
     organ_line_total: Decimal | None = None
+    item_number: int = 0
 
 
 class MarketSourceRef(BaseModel):
@@ -265,6 +271,7 @@ def panel_to_dict(panel: ArbitrationPanel) -> dict:
         "line_items": [
             {
                 "product_key": item.product_key,
+                "item_number": item.item_number,
                 "quantity": item.quantity,
                 "unit_cost": _dec_str(item.unit_cost),
                 "line_total": _dec_str(item.line_total),
@@ -281,6 +288,11 @@ def panel_to_dict(panel: ArbitrationPanel) -> dict:
                     else item.estimated_line_value
                 ),
                 "margin_pct": _dec_str(item.margin_pct),
+                # Display name for UI — exact PNCP descricao when from official items.
+                "official_description": item.official_description
+                or item.query_string
+                or item.product_key,
+                # Market search query only (may be shortened / enriched).
                 "query_string": item.query_string,
             }
             for item in panel.line_items
@@ -292,6 +304,7 @@ def panel_to_dict(panel: ArbitrationPanel) -> dict:
                 "unit_price_estimate": _dec_str(src.unit_price_estimate),
                 "url": src.url,
                 "note": src.note,
+                "query_string": src.product_key,
             }
             for src in panel.market_sources
         ],
@@ -334,7 +347,11 @@ def _arb_line_to_market(line: ArbitrageLineItem) -> MarketLineItem:
         organ_unit_estimate=line.estimated_unit_value,
         organ_line_total=line.estimated_line_value,
         margin_pct=line.margin_pct,
+        official_description=line.official_description
+        or line.query_string
+        or line.product_key,
         query_string=line.query_string or line.product_key,
+        item_number=line.item_number,
     )
 
 

@@ -77,7 +77,13 @@ _BARE_PRODUCT = re.compile(
 
 
 class ArbitrageLineItem(BaseModel):
-    """Linha isolada do lote com valor estimado próprio e custo de mercado."""
+    """Linha isolada do lote com valor estimado próprio e custo de mercado.
+
+    ``official_description`` is the character-faithful PNCP ``descricao`` (or the
+    best parsed body when official items are unavailable). ``query_string`` is
+    derived for market search only — never use it as the UI display name.
+    ``product_key`` remains a short internal fold key (e.g. bolsa, camera).
+    """
 
     model_config = ConfigDict(frozen=True)
 
@@ -89,9 +95,11 @@ class ArbitrageLineItem(BaseModel):
     market_line_cost: Decimal | None = None
     margin_pct: Decimal | None = None
     attributes: ProductAttributes | None = None
+    official_description: str = ""
     query_string: str = ""
     sources: tuple[StoreSearchLink, ...] = Field(default_factory=tuple)
     note: str = ""
+    item_number: int = 0
 
 
 class ArbitrageResult(BaseModel):
@@ -205,9 +213,12 @@ def isolate_official_items(
                 market_line_cost=market_line,
                 margin_pct=margin,
                 attributes=attrs,
+                # Display name = exact PNCP descricao (never short_label / product_key).
+                official_description=item.description or "",
                 query_string=query,
                 sources=tuple(quote.sources if quote else ()),
                 note=note,
+                item_number=int(item.item_number or 0),
             )
         )
     return lines
@@ -321,6 +332,7 @@ def isolate_lot_items(
                 f"Margem item = ((R$ {_fmt(est_line)} − R$ {_fmt(row['market_line'])})"
                 f" / R$ {_fmt(est_line)}) × 100"
             )
+        body_text = str(row.get("body") or "").strip()
         lines.append(
             ArbitrageLineItem(
                 product_key=row["product_key"],
@@ -331,6 +343,8 @@ def isolate_lot_items(
                 market_line_cost=row["market_line"],
                 margin_pct=margin,
                 attributes=row["attrs"],
+                # Parsed object body — not PNCP oficial, but better than product_key.
+                official_description=body_text,
                 query_string=row["query"] or row["product_key"],
                 sources=tuple(row["sources"] or ()),
                 note=note,

@@ -20,6 +20,7 @@ from src.modules.bidding.dashboard import (
     parse_dashboard_filters,
     resolve_dashboard_mode,
 )
+from src.modules.bidding.db_cache import BiddingDbCache
 from src.modules.bidding.market_matcher import (
     arbitration_from_audit,
     build_arbitration_panel,
@@ -85,6 +86,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if path == "/api/integrations":
                 self._handle_integrations()
                 return
+            if path == "/api/cache/overview":
+                self._handle_cache_overview()
+                return
             if path == "/api/bids":
                 self._handle_bids(parse_qs(parsed.query))
                 return
@@ -132,6 +136,34 @@ class DashboardHandler(BaseHTTPRequestHandler):
         """Status de integrações (Slack mascarado — nunca expõe o segredo completo)."""
         self._send_json(integrations_status())
 
+    def _handle_cache_overview(self) -> None:
+        """KPIs do SQLite para o Dashboard home (sem hit PNCP)."""
+        try:
+            cache = BiddingDbCache()
+            payload = cache.overview()
+            payload["ok"] = True
+            payload["source"] = "sqlite"
+            self._send_json(payload)
+        except Exception as exc:  # pragma: no cover - soft degrade
+            LOGGER.warning("dashboard.cache_overview_failed error=%s", exc)
+            self._send_json(
+                {
+                    "ok": True,
+                    "source": "sqlite",
+                    "total_count": 0,
+                    "active_count": 0,
+                    "uf_count": 0,
+                    "municipality_count": 0,
+                    "available_ufs": [],
+                    "available_municipalities": [],
+                    "estimated_pipeline_value": "0.00",
+                    "active_pipeline_value": "0.00",
+                    "last_sync": None,
+                    "highlights": [],
+                    "fallback_reason": str(exc),
+                }
+            )
+
     def _handle_bids(self, query: dict[str, list[str]]) -> None:
         # Data Inicial / Data Final vazias por padrão — filtro em memória só se
         # o usuário enviar datas explícitas (sem forçar +60d).
@@ -141,6 +173,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             search=_first(query, "search", ""),
             status=_first(query, "status", "active"),
             uf=_first(query, "uf", ""),
+            municipality=_first(query, "municipality", "")
+            or _first(query, "municipio", ""),
             it_only=_first(query, "it_only", "0"),
             tamanho_pagina=_first(query, "tamanho_pagina", "10"),
             min_value=_first(query, "min_value", ""),
@@ -464,6 +498,15 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+# Official Slack entry points for Incoming Webhooks (create app → enable → authorize).
+SLACK_APPS_URL = "https://api.slack.com/apps"
+SLACK_INCOMING_WEBHOOKS_DOCS = (
+    "https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/"
+)
+# Classic workspace shortcut still used by many orgs to pick a channel + authorize.
+SLACK_INCOMING_WEBHOOK_NEW = "https://my.slack.com/services/new/incoming-webhook/"
+
+
 def integrations_status() -> dict[str, Any]:
     """Resumo seguro das integrações (webhook Slack mascarado)."""
     configured = False
@@ -479,7 +522,10 @@ def integrations_status() -> dict[str, Any]:
             configured = True
             masked = mask_webhook_url(raw)
             status = "configurado"
-            detail = "Webhook carregado do ambiente (valor mascarado)."
+            detail = (
+                "Webhook carregado de SLACK_WEBHOOK_URL no ambiente "
+                "(valor mascarado — nunca exibido por completo)."
+            )
     except SettingsError as exc:
         status = "erro"
         detail = str(exc)
@@ -490,13 +536,26 @@ def integrations_status() -> dict[str, Any]:
             "status": status,
             "webhook_masked": masked,
             "detail": detail,
+            "connect_url": SLACK_APPS_URL,
+            "webhook_create_url": SLACK_INCOMING_WEBHOOK_NEW,
+            "docs_url": SLACK_INCOMING_WEBHOOKS_DOCS,
+            "env_var": "SLACK_WEBHOOK_URL",
+            "setup_steps": [
+                "Abra Slack Apps e crie (ou selecione) um app.",
+                "Em Incoming Webhooks, ative e autorize um canal.",
+                "Copie a URL gerada e defina SLACK_WEBHOOK_URL no ambiente/.env.",
+                "Reinicie o dashboard — o status passa a Connected (mascarado).",
+            ],
         },
         "alert_rules": {
             "margin_threshold_pct": 20,
             "description": (
-                "Alertas do auto_scanner quando margem bruta estimada > 20%."
+                "Padrão do auto_scanner: alerta quando margem bruta estimada > 20%. "
+                "Preferências da UI (limiar, keywords, UFs, enable) ficam em "
+                "localStorage; o worker CLI continua lendo o env."
             ),
-            "editable": False,
+            "editable": True,
+            "server_default_threshold_pct": 20,
         },
     }
 
