@@ -417,6 +417,25 @@ class DashboardFilterTests(unittest.TestCase):
         self.assertNotIn("object_text", dumped)
         self.assertIn("executive_summary", dumped)
 
+    def test_serialize_adds_low_logistics_badge_for_muriae(self) -> None:
+        notice = BiddingNotice(
+            control_number="PNCP-MUR",
+            object_text="Aquisição de SSD",
+            estimated_value=Decimal("10000.00"),
+            proposal_open_at=_at("2026-10-01T08:00:00"),
+            proposal_close_at=_at("2026-10-30T18:00:00"),
+            agency_name="Prefeitura Municipal de Muriaé",
+            uf="MG",
+            municipality="Muriaé",
+            modality_name="Pregão",
+            status_name="Divulgada no PNCP",
+        )
+        row = serialize_notice(notice, today=datetime(2026, 10, 22).date())
+        self.assertTrue(row.low_logistics_cost)
+        self.assertEqual(row.logistics_badge, "Baixo Custo Logístico")
+        self.assertEqual(row.municipality, "Muriaé")
+        self.assertIsNotNone(row.distance_km)
+
     def test_serialize_and_load_dashboard(self) -> None:
         notice = _notice("PNCP-1", "Fornecimento de notebook", value="2500.5")
         row = serialize_notice(notice, today=datetime(2026, 10, 22).date())
@@ -903,9 +922,13 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("Pipeline de Pregões", html)
         self.assertIn("Configurações &amp; Agentes", html)
         self.assertIn("kanban-board", html)
-        self.assertIn("Identificada", html)
-        self.assertIn("Cotada", html)
+        self.assertIn("Oportunidades", html)
+        self.assertIn("Em Cotação", html)
         self.assertIn("Proposta Enviada", html)
+        self.assertIn("Vencidas/Ganhas", html)
+        self.assertIn('data-stage="oportunidades"', html)
+        self.assertIn("col-logistics", html)
+        self.assertNotIn("Identificada", html)
         self.assertIn("min_value", html)
         self.assertIn("favorites_only", html)
         self.assertNotIn("Somente TI", html)
@@ -955,6 +978,13 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("setView(", js)
         self.assertIn("renderPipeline", js)
         self.assertIn("BRAZIL_UFS", js)
+        self.assertIn("oportunidades", js)
+        self.assertIn("em_cotacao", js)
+        self.assertIn("proposta_enviada", js)
+        self.assertIn("vencidas_ganhas", js)
+        self.assertIn("renderMetrics(payload)", js)
+        self.assertIn("low_logistics_cost", js)
+        self.assertIn("draggable", js)
         self.assertNotIn("\n  loadBids();\n})();", js)
         self.assertNotIn("itOnly", js)
         self.assertNotIn("it_only", js)

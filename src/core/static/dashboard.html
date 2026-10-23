@@ -237,19 +237,20 @@
               <thead>
                 <tr>
                   <th class="fav-col" title="Favoritos">★</th>
-                  <th>Controle</th>
-                  <th>Resumo</th>
-                  <th>Órgão</th>
-                  <th>UF</th>
-                  <th>Valor</th>
-                  <th>Encerramento</th>
-                  <th>Status</th>
-                  <th></th>
+                  <th class="col-control">Controle</th>
+                  <th class="col-summary">Resumo</th>
+                  <th class="col-agency">Órgão</th>
+                  <th class="col-uf">UF</th>
+                  <th class="col-logistics">Logística</th>
+                  <th class="col-value">Valor</th>
+                  <th class="col-close">Encerramento</th>
+                  <th class="col-status">Status</th>
+                  <th class="col-action"></th>
                 </tr>
               </thead>
               <tbody id="bids-body">
                 <tr>
-                  <td colspan="9" class="empty">
+                  <td colspan="10" class="empty">
                     Use a busca ou um atalho para carregar oportunidades no PNCP.
                   </td>
                 </tr>
@@ -273,19 +274,20 @@
               <thead>
                 <tr>
                   <th class="fav-col">★</th>
-                  <th>Controle</th>
-                  <th>Resumo</th>
-                  <th>Órgão</th>
-                  <th>UF</th>
-                  <th>Valor</th>
-                  <th>Encerramento</th>
-                  <th>Status</th>
-                  <th></th>
+                  <th class="col-control">Controle</th>
+                  <th class="col-summary">Resumo</th>
+                  <th class="col-agency">Órgão</th>
+                  <th class="col-uf">UF</th>
+                  <th class="col-logistics">Logística</th>
+                  <th class="col-value">Valor</th>
+                  <th class="col-close">Encerramento</th>
+                  <th class="col-status">Status</th>
+                  <th class="col-action"></th>
                 </tr>
               </thead>
               <tbody id="favorites-body">
                 <tr>
-                  <td colspan="9" class="empty">Nenhum favorito salvo.</td>
+                  <td colspan="10" class="empty">Nenhum favorito salvo.</td>
                 </tr>
               </tbody>
             </table>
@@ -297,22 +299,26 @@
           <header class="panel-header">
             <h1>Pipeline de Pregões</h1>
             <p class="lede">
-              Funil comercial local: Identificada · Cotada · Proposta Enviada
-              (persistido em localStorage).
+              Funil comercial local: Oportunidades · Em Cotação · Proposta Enviada ·
+              Vencidas/Ganhas — arraste os cards ou use os controles (localStorage).
             </p>
           </header>
           <div class="kanban" id="kanban-board" aria-label="Funil de pregões">
-            <div class="kanban-col glass" data-stage="identificada">
-              <h2>Identificada</h2>
-              <div class="kanban-cards" id="kanban-identificada"></div>
+            <div class="kanban-col glass" data-stage="oportunidades">
+              <h2>Oportunidades</h2>
+              <div class="kanban-cards" id="kanban-oportunidades"></div>
             </div>
-            <div class="kanban-col glass" data-stage="cotada">
-              <h2>Cotada</h2>
-              <div class="kanban-cards" id="kanban-cotada"></div>
+            <div class="kanban-col glass" data-stage="em_cotacao">
+              <h2>Em Cotação</h2>
+              <div class="kanban-cards" id="kanban-em-cotacao"></div>
             </div>
-            <div class="kanban-col glass" data-stage="proposta">
+            <div class="kanban-col glass" data-stage="proposta_enviada">
               <h2>Proposta Enviada</h2>
-              <div class="kanban-cards" id="kanban-proposta"></div>
+              <div class="kanban-cards" id="kanban-proposta-enviada"></div>
+            </div>
+            <div class="kanban-col glass" data-stage="vencidas_ganhas">
+              <h2>Vencidas/Ganhas</h2>
+              <div class="kanban-cards" id="kanban-vencidas-ganhas"></div>
             </div>
           </div>
         </section>

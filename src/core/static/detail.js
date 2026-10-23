@@ -8,6 +8,8 @@
     status: document.getElementById("detail-status"),
     agency: document.getElementById("detail-agency"),
     uf: document.getElementById("detail-uf"),
+    municipality: document.getElementById("detail-municipality"),
+    logistics: document.getElementById("detail-logistics"),
     modality: document.getElementById("detail-modality"),
     value: document.getElementById("detail-value"),
     object: document.getElementById("detail-object"),
@@ -140,6 +142,22 @@
     els.status.innerHTML = `<span class="badge ${item.status === "active" ? "active" : "closed"}">${escapeHtml(statusLabel)}</span>`;
     els.agency.textContent = item.agency_name || "—";
     els.uf.textContent = item.uf || "—";
+    if (els.municipality) {
+      els.municipality.textContent = item.municipality || "—";
+    }
+    if (els.logistics) {
+      if (item.low_logistics_cost && item.logistics_badge) {
+        const dist =
+          item.distance_km != null
+            ? ` · ${Number(item.distance_km).toLocaleString("pt-BR")} km de Muriaé/MG`
+            : "";
+        els.logistics.innerHTML = `<span class="badge logistics">${escapeHtml(item.logistics_badge)}</span><span class="muted">${escapeHtml(dist)}</span>`;
+      } else if (item.distance_km != null) {
+        els.logistics.textContent = `${Number(item.distance_km).toLocaleString("pt-BR")} km de Muriaé/MG`;
+      } else {
+        els.logistics.textContent = "Município fora do dataset / sem estimativa";
+      }
+    }
     els.modality.textContent = item.modality_name || "—";
     els.value.textContent = money(item.estimated_value);
     els.object.textContent = item.object_text || "—";

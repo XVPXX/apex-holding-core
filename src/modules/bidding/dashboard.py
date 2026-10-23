@@ -33,6 +33,7 @@ from src.modules.bidding.pncp_client import (
     simulated_notices,
     window_bounds,
 )
+from src.modules.bidding.geo_matcher import logistics_fields_for_notice
 from src.modules.bidding.market_matcher import (
     ArbitrationPanel,
     build_arbitration_panel,
@@ -79,6 +80,7 @@ class DashboardRow(BaseModel):
     summary_source: str = "heuristic"
     agency_name: str
     uf: str
+    municipality: str = ""
     modality_name: str
     status_name: str
     status: StatusFilter
@@ -88,6 +90,9 @@ class DashboardRow(BaseModel):
     source_url: str = ""
     matched_terms: tuple[str, ...] = Field(default_factory=tuple)
     detail_path: str = ""
+    distance_km: float | None = None
+    low_logistics_cost: bool = False
+    logistics_badge: str = ""
 
 
 class DashboardMetrics(BaseModel):
@@ -130,6 +135,7 @@ class NoticeDetail(BaseModel):
     complementary_info: str = ""
     agency_name: str = ""
     uf: str = ""
+    municipality: str = ""
     modality_name: str = ""
     status_name: str = ""
     status: StatusFilter = "all"
@@ -141,6 +147,9 @@ class NoticeDetail(BaseModel):
     detail_path: str = ""
     source: DataSource = "live"
     arbitration: dict = Field(default_factory=dict)
+    distance_km: float | None = None
+    low_logistics_cost: bool = False
+    logistics_badge: str = ""
 
 
 def notice_status(notice: BiddingNotice, *, today: date | None = None) -> StatusFilter:
@@ -274,12 +283,18 @@ def serialize_notice(
     summary = summarize_object(notice.object_text, grok_client=grok_client)
     # Listagem não inclui object_text longo — só o resumo executivo.
     _ = include_object  # reservado / API estável
+    logistics = logistics_fields_for_notice(
+        municipality=notice.municipality,
+        agency_name=notice.agency_name,
+        uf=notice.uf,
+    )
     return DashboardRow(
         control_number=notice.control_number,
         executive_summary=summary.text,
         summary_source=summary.source,
         agency_name=notice.agency_name,
         uf=notice.uf,
+        municipality=str(logistics["municipality"] or notice.municipality or ""),
         modality_name=notice.modality_name,
         status_name=notice.status_name or status,
         status=status,
@@ -289,6 +304,9 @@ def serialize_notice(
         source_url=notice.source_url,
         matched_terms=notice.matched_terms,
         detail_path=detail_path_for(notice.control_number),
+        distance_km=logistics["distance_km"],  # type: ignore[arg-type]
+        low_logistics_cost=bool(logistics["low_logistics_cost"]),
+        logistics_badge=str(logistics["logistics_badge"] or ""),
     )
 
 
@@ -306,6 +324,11 @@ def serialize_notice_detail(
         value = f"{notice.estimated_value:.2f}"
     summary = summarize_object(notice.object_text, grok_client=grok_client)
     panel = arbitration or build_arbitration_panel(notice)
+    logistics = logistics_fields_for_notice(
+        municipality=notice.municipality,
+        agency_name=notice.agency_name,
+        uf=notice.uf,
+    )
     return NoticeDetail(
         control_number=notice.control_number,
         executive_summary=summary.text,
@@ -314,6 +337,7 @@ def serialize_notice_detail(
         complementary_info=notice.complementary_info,
         agency_name=notice.agency_name,
         uf=notice.uf,
+        municipality=str(logistics["municipality"] or notice.municipality or ""),
         modality_name=notice.modality_name,
         status_name=notice.status_name or status,
         status=status,
@@ -325,6 +349,9 @@ def serialize_notice_detail(
         detail_path=detail_path_for(notice.control_number),
         source=source,
         arbitration=panel_to_dict(panel),
+        distance_km=logistics["distance_km"],  # type: ignore[arg-type]
+        low_logistics_cost=bool(logistics["low_logistics_cost"]),
+        logistics_badge=str(logistics["logistics_badge"] or ""),
     )
 
 

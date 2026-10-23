@@ -10,7 +10,34 @@
     "SP", "SE", "TO",
   ];
 
-  const PIPELINE_STAGES = ["identificada", "cotada", "proposta"];
+  const PIPELINE_STAGES = [
+    "oportunidades",
+    "em_cotacao",
+    "proposta_enviada",
+    "vencidas_ganhas",
+  ];
+
+  const PIPELINE_LABELS = {
+    oportunidades: "Oportunidades",
+    em_cotacao: "Em Cotação",
+    proposta_enviada: "Proposta Enviada",
+    vencidas_ganhas: "Vencidas/Ganhas",
+  };
+
+  const PIPELINE_STAGE_ALIASES = {
+    identificada: "oportunidades",
+    cotada: "em_cotacao",
+    proposta: "proposta_enviada",
+  };
+
+  const KANBAN_DOM_IDS = {
+    oportunidades: "kanban-oportunidades",
+    em_cotacao: "kanban-em-cotacao",
+    proposta_enviada: "kanban-proposta-enviada",
+    vencidas_ganhas: "kanban-vencidas-ganhas",
+  };
+
+  const TABLE_COLSPAN = 10;
 
   const els = {
     search: document.getElementById("search"),
@@ -39,9 +66,6 @@
     clearFavorites: document.getElementById("clear-favorites"),
     navItems: document.querySelectorAll(".nav-item"),
     viewPanels: document.querySelectorAll(".view-panel"),
-    kanbanIdentificada: document.getElementById("kanban-identificada"),
-    kanbanCotada: document.getElementById("kanban-cotada"),
-    kanbanProposta: document.getElementById("kanban-proposta"),
     slackStatus: document.getElementById("slack-status"),
     slackWebhook: document.getElementById("slack-webhook-masked"),
     slackDetail: document.getElementById("slack-detail"),
@@ -51,6 +75,7 @@
   let lastItems = [];
   let hasLoaded = false;
   let activeView = "radar";
+  let dragControl = null;
 
   /** YYYYMMDD → DD/MM/AAAA (exibição BR na UI). */
   function ymdToBr(ymd) {
@@ -118,6 +143,7 @@
   }
 
   function ensureUfSelect() {
+    if (!els.uf) return;
     const current = els.uf.value || "";
     const options = ['<option value="">Todas as UFs</option>'];
     BRAZIL_UFS.forEach((uf) => {
@@ -167,10 +193,14 @@
       executive_summary: item.executive_summary || "",
       agency_name: item.agency_name || "",
       uf: item.uf || "",
+      municipality: item.municipality || "",
       estimated_value: item.estimated_value,
       proposal_close_at: item.proposal_close_at || "",
       status: item.status || "active",
       detail_path: item.detail_path || `/bidding/${encodeURIComponent(control)}`,
+      low_logistics_cost: !!item.low_logistics_cost,
+      logistics_badge: item.logistics_badge || "",
+      distance_km: item.distance_km != null ? item.distance_km : null,
     };
     writeFavoritesMeta(meta);
   }
@@ -190,7 +220,7 @@
       set.add(control);
       if (item) snapshotFavorite(item);
       else {
-        const found = lastItems.find((row) => row.control_number === control);
+        const found = foundItem(control);
         if (found) snapshotFavorite(found);
       }
       ensurePipelineEntry(control, item || foundItem(control));
@@ -218,12 +248,36 @@
     return [...fromLast, ...extras];
   }
 
+  function normalizePipelineStage(stage) {
+    const raw = String(stage || "").trim().toLowerCase();
+    if (PIPELINE_STAGES.includes(raw)) return raw;
+    if (PIPELINE_STAGE_ALIASES[raw]) return PIPELINE_STAGE_ALIASES[raw];
+    return "oportunidades";
+  }
+
   function readPipeline() {
     try {
       const raw = localStorage.getItem(PIPELINE_KEY);
       if (!raw) return {};
       const parsed = JSON.parse(raw);
-      return parsed && typeof parsed === "object" ? parsed : {};
+      if (!parsed || typeof parsed !== "object") return {};
+      const migrated = {};
+      Object.keys(parsed).forEach((key) => {
+        const entry = parsed[key];
+        if (!entry || typeof entry !== "object") {
+          migrated[key] = {
+            control_number: key,
+            stage: "oportunidades",
+          };
+          return;
+        }
+        migrated[key] = {
+          ...entry,
+          control_number: entry.control_number || key,
+          stage: normalizePipelineStage(entry.stage),
+        };
+      });
+      return migrated;
     } catch {
       return {};
     }
@@ -239,11 +293,14 @@
     if (map[control]) return;
     map[control] = {
       control_number: control,
-      stage: "identificada",
+      stage: "oportunidades",
       executive_summary: (item && item.executive_summary) || "",
       agency_name: (item && item.agency_name) || "",
       uf: (item && item.uf) || "",
+      municipality: (item && item.municipality) || "",
       estimated_value: item ? item.estimated_value : null,
+      low_logistics_cost: !!(item && item.low_logistics_cost),
+      logistics_badge: (item && item.logistics_badge) || "",
       detail_path:
         (item && item.detail_path) ||
         `/bidding/${encodeURIComponent(control)}`,
@@ -251,15 +308,23 @@
     writePipeline(map);
   }
 
+  function syncFavoritesIntoPipeline() {
+    const favs = readFavorites();
+    favs.forEach((control) => {
+      ensurePipelineEntry(control, foundItem(control));
+    });
+  }
+
   function setPipelineStage(control, stage) {
-    if (!PIPELINE_STAGES.includes(stage)) return;
+    const canonical = normalizePipelineStage(stage);
+    if (!control) return;
     const map = readPipeline();
     if (!map[control]) {
       ensurePipelineEntry(control, foundItem(control));
     }
     const next = readPipeline();
     if (!next[control]) return;
-    next[control].stage = stage;
+    next[control].stage = canonical;
     writePipeline(next);
     renderPipeline();
   }
@@ -272,22 +337,63 @@
   }
 
   function zeroMetrics() {
-    els.metricMatched.textContent = "0";
-    els.metricActive.textContent = "0";
-    els.metricUfs.textContent = "0";
-    els.metricValue.textContent = money(0);
+    if (els.metricMatched) els.metricMatched.textContent = "0";
+    if (els.metricActive) els.metricActive.textContent = "0";
+    if (els.metricUfs) els.metricUfs.textContent = "0";
+    if (els.metricValue) els.metricValue.textContent = money(0);
   }
 
-  function renderMetrics(metrics) {
-    const m = metrics || {};
-    els.metricMatched.textContent =
-      m.matched != null ? String(m.matched) : "0";
-    els.metricActive.textContent = m.active != null ? String(m.active) : "0";
-    els.metricUfs.textContent = m.uf_count != null ? String(m.uf_count) : "0";
-    els.metricValue.textContent =
-      m.total_estimated_value != null
-        ? money(m.total_estimated_value)
-        : money(0);
+  /**
+   * Atualiza cards de métrica imediatamente a partir do payload da API.
+   * Fallback: top-level matched + agregação dos items quando `metrics` vier incompleto.
+   */
+  function renderMetrics(payload) {
+    const data = payload && typeof payload === "object" ? payload : {};
+    const m = data.metrics && typeof data.metrics === "object" ? data.metrics : {};
+    const items = Array.isArray(data.items) ? data.items : [];
+
+    let matched =
+      m.matched != null
+        ? Number(m.matched)
+        : data.matched != null
+          ? Number(data.matched)
+          : items.length;
+    if (Number.isNaN(matched)) matched = items.length;
+
+    let active =
+      m.active != null
+        ? Number(m.active)
+        : items.filter((row) => row.status === "active").length;
+    if (Number.isNaN(active)) active = 0;
+
+    let ufCount = m.uf_count != null ? Number(m.uf_count) : NaN;
+    if (Number.isNaN(ufCount)) {
+      ufCount = new Set(
+        items.map((row) => String(row.uf || "").trim().toUpperCase()).filter(Boolean)
+      ).size;
+    }
+
+    let totalValue = m.total_estimated_value;
+    if (totalValue == null || totalValue === "") {
+      let sum = 0;
+      let has = false;
+      items.forEach((row) => {
+        const n = Number(row.estimated_value);
+        if (!Number.isNaN(n)) {
+          sum += n;
+          has = true;
+        }
+      });
+      totalValue = has ? sum : null;
+    }
+
+    if (els.metricMatched) els.metricMatched.textContent = String(matched);
+    if (els.metricActive) els.metricActive.textContent = String(active);
+    if (els.metricUfs) els.metricUfs.textContent = String(ufCount);
+    if (els.metricValue) {
+      els.metricValue.textContent =
+        totalValue != null && totalValue !== "" ? money(totalValue) : money(0);
+    }
   }
 
   function idleMessage() {
@@ -308,9 +414,25 @@
     setSummary(
       activeView === "favorites" ? "Favoritos locais" : "Pronto para buscar"
     );
-    els.error.hidden = true;
-    els.body.innerHTML = `<tr><td colspan="9" class="empty">${idleMessage()}</td></tr>`;
+    if (els.error) els.error.hidden = true;
+    if (els.body) {
+      els.body.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">${idleMessage()}</td></tr>`;
+    }
     setActiveChip(null);
+  }
+
+  function logisticsCell(item) {
+    if (item.low_logistics_cost && item.logistics_badge) {
+      const dist =
+        item.distance_km != null
+          ? ` title="${escapeHtml(String(item.distance_km))} km de Muriaé/MG"`
+          : "";
+      return `<span class="badge logistics"${dist}>${escapeHtml(item.logistics_badge)}</span>`;
+    }
+    if (item.municipality) {
+      return `<span class="badge logistics-muted">${escapeHtml(item.municipality)}</span>`;
+    }
+    return `<span class="badge logistics-muted">—</span>`;
   }
 
   function rowHtml(item, favs) {
@@ -331,27 +453,29 @@
           title="${starred ? "Remover dos favoritos" : "Salvar favorito"}"
         >${starred ? "★" : "☆"}</button>
       </td>
-      <td class="control">
+      <td class="control col-control">
         <a class="control-link" href="${escapeHtml(path)}">${escapeHtml(control || "—")}</a>
       </td>
-      <td class="summary">
-        <a class="control-link" href="${escapeHtml(path)}">${escapeHtml(summary)}</a>
+      <td class="summary col-summary">
+        <a class="control-link" href="${escapeHtml(path)}" title="${escapeHtml(summary)}">${escapeHtml(summary)}</a>
       </td>
-      <td>${escapeHtml(item.agency_name || "—")}</td>
-      <td>${escapeHtml(item.uf || "—")}</td>
-      <td>${escapeHtml(money(item.estimated_value))}</td>
-      <td>${escapeHtml(formatClose(item.proposal_close_at))}</td>
-      <td><span class="badge ${statusClass}">${statusLabel}</span></td>
-      <td>
+      <td class="agency-cell col-agency" title="${escapeHtml(item.agency_name || "")}">${escapeHtml(item.agency_name || "—")}</td>
+      <td class="col-uf">${escapeHtml(item.uf || "—")}</td>
+      <td class="col-logistics">${logisticsCell(item)}</td>
+      <td class="col-value">${escapeHtml(money(item.estimated_value))}</td>
+      <td class="col-close">${escapeHtml(formatClose(item.proposal_close_at))}</td>
+      <td class="col-status"><span class="badge ${statusClass}">${statusLabel}</span></td>
+      <td class="col-action">
         <a class="ghost-link row-action" href="${escapeHtml(path)}">Abrir</a>
       </td>
     </tr>`;
   }
 
   function renderRows(items) {
+    if (!els.body) return;
     const favs = readFavorites();
     if (!items.length) {
-      els.body.innerHTML = `<tr><td colspan="9" class="empty">${
+      els.body.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">${
         hasLoaded
           ? "Nenhuma licitação para os filtros atuais."
           : idleMessage()
@@ -366,7 +490,7 @@
     const rows = favoriteItemsFromStorage();
     const favs = readFavorites();
     if (!rows.length) {
-      els.favoritesBody.innerHTML = `<tr><td colspan="9" class="empty">${idleMessage()}</td></tr>`;
+      els.favoritesBody.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">${idleMessage()}</td></tr>`;
       setSummary("0 favorito(s) · localStorage");
       return;
     }
@@ -375,12 +499,16 @@
   }
 
   function renderPipeline() {
+    syncFavoritesIntoPipeline();
     const map = readPipeline();
-    const byStage = { identificada: [], cotada: [], proposta: [] };
+    const byStage = {
+      oportunidades: [],
+      em_cotacao: [],
+      proposta_enviada: [],
+      vencidas_ganhas: [],
+    };
     Object.values(map).forEach((entry) => {
-      const stage = PIPELINE_STAGES.includes(entry.stage)
-        ? entry.stage
-        : "identificada";
+      const stage = normalizePipelineStage(entry.stage);
       byStage[stage].push(entry);
     });
 
@@ -397,18 +525,17 @@
           const moves = PIPELINE_STAGES.filter((s) => s !== stage)
             .map(
               (s) =>
-                `<button type="button" class="ghost" data-pipe-move="${escapeHtml(control)}" data-stage="${s}">→ ${
-                  s === "identificada"
-                    ? "Identificada"
-                    : s === "cotada"
-                      ? "Cotada"
-                      : "Proposta"
-                }</button>`
+                `<button type="button" class="ghost" data-pipe-move="${escapeHtml(control)}" data-stage="${s}">→ ${escapeHtml(PIPELINE_LABELS[s] || s)}</button>`
             )
             .join("");
-          return `<article class="kanban-card" data-control="${escapeHtml(control)}">
+          const badge =
+            entry.low_logistics_cost && entry.logistics_badge
+              ? `<span class="badge logistics">${escapeHtml(entry.logistics_badge)}</span>`
+              : "";
+          return `<article class="kanban-card" draggable="true" data-control="${escapeHtml(control)}">
             <p class="kc-title">${escapeHtml(entry.executive_summary || control || "—")}</p>
             <p class="kc-meta">${escapeHtml(control)} · ${escapeHtml(entry.uf || "—")} · ${escapeHtml(money(entry.estimated_value))}</p>
+            ${badge}
             <div class="kc-actions">
               <a class="ghost-link" href="${escapeHtml(path)}">Abrir</a>
               ${moves}
@@ -419,18 +546,10 @@
         .join("");
     }
 
-    if (els.kanbanIdentificada) {
-      els.kanbanIdentificada.innerHTML = cardsHtml(
-        byStage.identificada,
-        "identificada"
-      );
-    }
-    if (els.kanbanCotada) {
-      els.kanbanCotada.innerHTML = cardsHtml(byStage.cotada, "cotada");
-    }
-    if (els.kanbanProposta) {
-      els.kanbanProposta.innerHTML = cardsHtml(byStage.proposta, "proposta");
-    }
+    PIPELINE_STAGES.forEach((stage) => {
+      const node = document.getElementById(KANBAN_DOM_IDS[stage]);
+      if (node) node.innerHTML = cardsHtml(byStage[stage], stage);
+    });
     const total = Object.keys(map).length;
     setSummary(`${total} no pipeline · localStorage`);
   }
@@ -445,7 +564,9 @@
       els.slackStatus.textContent = slack.configured
         ? "Status: configurado"
         : `Status: ${slack.status || "ausente"}`;
-      els.slackWebhook.textContent = slack.webhook_masked || "(não configurado)";
+      if (els.slackWebhook) {
+        els.slackWebhook.textContent = slack.webhook_masked || "(não configurado)";
+      }
       if (els.slackDetail) els.slackDetail.textContent = slack.detail || "";
       const rules = payload.alert_rules || {};
       if (els.alertThreshold && rules.margin_threshold_pct != null) {
@@ -504,10 +625,11 @@
     if (activeView !== "radar") {
       setView("radar");
     }
-    els.error.hidden = true;
+    if (els.error) els.error.hidden = true;
     setSummary("Consultando PNCP…");
-    els.body.innerHTML =
-      '<tr><td colspan="9" class="empty">Carregando…</td></tr>';
+    if (els.body) {
+      els.body.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">Carregando…</td></tr>`;
+    }
 
     const params = new URLSearchParams({
       data_inicial: inputToYmd(els.dataInicial.value),
@@ -532,7 +654,8 @@
       lastItems = payload.items || [];
       ensureUfSelect();
       if (params.get("uf")) els.uf.value = params.get("uf");
-      renderMetrics(payload.metrics);
+      // Métricas imediatamente do response (metrics + matched + items)
+      renderMetrics(payload);
       renderRows(lastItems);
       const truncated = payload.truncated ? " · truncado" : "";
       const q = els.search.value.trim();
@@ -540,18 +663,25 @@
       const via = q ? ` · q=${q}` : uf ? ` · uf=${uf}` : " · período";
       const source = payload.source ? ` · ${payload.source}` : "";
       const fallback = payload.fallback_reason ? " · fallback" : "";
+      const matchedCount =
+        payload.metrics && payload.metrics.matched != null
+          ? payload.metrics.matched
+          : payload.matched;
       setSummary(
-        `${payload.matched} · ${payload.scanned} lidas${truncated}${via}${source}${fallback}`
+        `${matchedCount} · ${payload.scanned} lidas${truncated}${via}${source}${fallback}`
       );
       setActiveChip(q || null);
     } catch (err) {
-      els.body.innerHTML =
-        '<tr><td colspan="9" class="empty">Falha ao carregar.</td></tr>';
+      if (els.body) {
+        els.body.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">Falha ao carregar.</td></tr>`;
+      }
       setSummary("Erro na consulta");
       zeroMetrics();
       lastItems = [];
-      els.error.hidden = false;
-      els.error.textContent = err.message || String(err);
+      if (els.error) {
+        els.error.hidden = false;
+        els.error.textContent = err.message || String(err);
+      }
     }
   }
 
@@ -586,8 +716,8 @@
   }
 
   // Data Inicial e Data Final vazias — filtro de data só se o usuário digitar.
-  els.dataInicial.value = "";
-  els.dataFinal.value = "";
+  if (els.dataInicial) els.dataInicial.value = "";
+  if (els.dataFinal) els.dataFinal.value = "";
   ensureUfSelect();
 
   function onDateInput(event) {
@@ -599,8 +729,8 @@
       el.setSelectionRange(el.value.length, el.value.length);
     }
   }
-  els.dataInicial.addEventListener("input", onDateInput);
-  els.dataFinal.addEventListener("input", onDateInput);
+  if (els.dataInicial) els.dataInicial.addEventListener("input", onDateInput);
+  if (els.dataFinal) els.dataFinal.addEventListener("input", onDateInput);
 
   if (els.heroSearch) {
     els.heroSearch.addEventListener("submit", (event) => {
@@ -609,40 +739,58 @@
       loadBids();
     });
   }
-  els.reload.addEventListener("click", (event) => {
-    event.preventDefault();
-    clearTimeout(debounceTimer);
-    loadBids();
-  });
-  els.search.addEventListener("input", scheduleReload);
-  els.search.addEventListener("keydown", (event) => {
-    if (event.key === "Enter") {
+  if (els.reload) {
+    els.reload.addEventListener("click", (event) => {
       event.preventDefault();
       clearTimeout(debounceTimer);
       loadBids();
-    }
-  });
-  els.uf.addEventListener("change", () => {
-    if (hasLoaded || els.uf.value) loadBids();
-  });
-  els.status.addEventListener("change", () => {
-    if (hasLoaded) loadBids();
-  });
-  els.dataInicial.addEventListener("change", () => {
-    if (hasLoaded) loadBids();
-  });
-  els.dataFinal.addEventListener("change", () => {
-    if (hasLoaded) loadBids();
-  });
-  els.minValue.addEventListener("change", () => {
-    if (hasLoaded) loadBids();
-  });
-  els.maxValue.addEventListener("change", () => {
-    if (hasLoaded) loadBids();
-  });
-  els.sort.addEventListener("change", () => {
-    if (hasLoaded) loadBids();
-  });
+    });
+  }
+  if (els.search) {
+    els.search.addEventListener("input", scheduleReload);
+    els.search.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        clearTimeout(debounceTimer);
+        loadBids();
+      }
+    });
+  }
+  if (els.uf) {
+    els.uf.addEventListener("change", () => {
+      if (hasLoaded || els.uf.value) loadBids();
+    });
+  }
+  if (els.status) {
+    els.status.addEventListener("change", () => {
+      if (hasLoaded) loadBids();
+    });
+  }
+  if (els.dataInicial) {
+    els.dataInicial.addEventListener("change", () => {
+      if (hasLoaded) loadBids();
+    });
+  }
+  if (els.dataFinal) {
+    els.dataFinal.addEventListener("change", () => {
+      if (hasLoaded) loadBids();
+    });
+  }
+  if (els.minValue) {
+    els.minValue.addEventListener("change", () => {
+      if (hasLoaded) loadBids();
+    });
+  }
+  if (els.maxValue) {
+    els.maxValue.addEventListener("change", () => {
+      if (hasLoaded) loadBids();
+    });
+  }
+  if (els.sort) {
+    els.sort.addEventListener("change", () => {
+      if (hasLoaded) loadBids();
+    });
+  }
 
   els.navItems.forEach((btn) => {
     btn.addEventListener("click", () => setView(btn.dataset.view || "radar"));
@@ -664,7 +812,9 @@
     });
   }
 
-  els.body.addEventListener("click", (event) => onFavClick(event, els.body));
+  if (els.body) {
+    els.body.addEventListener("click", (event) => onFavClick(event, els.body));
+  }
   if (els.favoritesBody) {
     els.favoritesBody.addEventListener("click", (event) =>
       onFavClick(event, els.favoritesBody)
@@ -678,7 +828,7 @@
       if (move) {
         setPipelineStage(
           move.getAttribute("data-pipe-move") || "",
-          move.getAttribute("data-stage") || "identificada"
+          move.getAttribute("data-stage") || "oportunidades"
         );
         return;
       }
@@ -686,6 +836,59 @@
       if (remove) {
         removePipelineEntry(remove.getAttribute("data-pipe-remove") || "");
       }
+    });
+
+    kanbanBoard.addEventListener("dragstart", (event) => {
+      const card = event.target.closest(".kanban-card");
+      if (!card || !kanbanBoard.contains(card)) return;
+      dragControl = card.getAttribute("data-control") || "";
+      card.classList.add("is-dragging");
+      if (event.dataTransfer) {
+        event.dataTransfer.effectAllowed = "move";
+        event.dataTransfer.setData("text/plain", dragControl);
+      }
+    });
+
+    kanbanBoard.addEventListener("dragend", (event) => {
+      const card = event.target.closest(".kanban-card");
+      if (card) card.classList.remove("is-dragging");
+      kanbanBoard.querySelectorAll(".kanban-col.is-drag-over").forEach((col) => {
+        col.classList.remove("is-drag-over");
+      });
+      dragControl = null;
+    });
+
+    kanbanBoard.addEventListener("dragover", (event) => {
+      const col = event.target.closest(".kanban-col");
+      if (!col || !kanbanBoard.contains(col)) return;
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+      kanbanBoard.querySelectorAll(".kanban-col.is-drag-over").forEach((node) => {
+        if (node !== col) node.classList.remove("is-drag-over");
+      });
+      col.classList.add("is-drag-over");
+    });
+
+    kanbanBoard.addEventListener("dragleave", (event) => {
+      const col = event.target.closest(".kanban-col");
+      if (!col) return;
+      if (!col.contains(event.relatedTarget)) {
+        col.classList.remove("is-drag-over");
+      }
+    });
+
+    kanbanBoard.addEventListener("drop", (event) => {
+      const col = event.target.closest(".kanban-col");
+      if (!col || !kanbanBoard.contains(col)) return;
+      event.preventDefault();
+      col.classList.remove("is-drag-over");
+      const control =
+        dragControl ||
+        (event.dataTransfer && event.dataTransfer.getData("text/plain")) ||
+        "";
+      const stage = col.getAttribute("data-stage") || "oportunidades";
+      if (control) setPipelineStage(control, stage);
+      dragControl = null;
     });
   }
 

@@ -107,6 +107,7 @@ class BiddingNotice(BaseModel):
     modality_name: str = ""
     agency_name: str = ""
     uf: str = ""
+    municipality: str = ""
     source_url: str = ""
     matched_terms: tuple[str, ...] = Field(default_factory=tuple)
 
@@ -718,6 +719,23 @@ def parse_bidding_page(payload: dict, *, page: int, page_size: int) -> BiddingPa
     )
 
 
+def _municipality_from_payload(item: dict, unit: dict | None = None) -> str:
+    """Extrai município de campos comuns do PNCP (consulta ou search)."""
+    unit = unit or {}
+    for key in (
+        "municipioNome",
+        "municipio_nome",
+        "nomeMunicipio",
+        "municipio",
+        "cidade",
+    ):
+        raw = unit.get(key) if key in unit else item.get(key)
+        text = str(raw or "").strip()
+        if text:
+            return text
+    return ""
+
+
 def parse_notice(item: dict) -> BiddingNotice:
     agency = item.get("orgaoEntidade") if isinstance(item.get("orgaoEntidade"), dict) else {}
     unit = item.get("unidadeOrgao") if isinstance(item.get("unidadeOrgao"), dict) else {}
@@ -732,6 +750,7 @@ def parse_notice(item: dict) -> BiddingNotice:
         modality_name=str(item.get("modalidadeNome") or "").strip(),
         agency_name=str(agency.get("razaoSocial") or "").strip(),
         uf=str(unit.get("ufSigla") or "").strip(),
+        municipality=_municipality_from_payload(item, unit),
         source_url=str(item.get("linkSistemaOrigem") or "").strip(),
     )
 
@@ -820,6 +839,7 @@ def parse_search_notice(item: dict, *, query: str = "") -> BiddingNotice:
         ).strip(),
         agency_name=str(item.get("orgao_nome") or "").strip(),
         uf=str(item.get("uf") or "").strip(),
+        municipality=_municipality_from_payload(item),
         source_url=source_url,
         matched_terms=matched,
     )
@@ -883,8 +903,9 @@ def simulated_notices(*, today: date | None = None) -> list[BiddingNotice]:
             proposal_close_at=close_at + timedelta(days=7),
             status_name="Divulgada no PNCP",
             modality_name="Pregão Eletrônico",
-            agency_name="Instituto Simulado de Pesquisa",
+            agency_name="Prefeitura Municipal de Muriaé",
             uf="MG",
+            municipality="Muriaé",
             source_url="https://pncp.gov.br/",
             matched_terms=("impressora",),
         ),

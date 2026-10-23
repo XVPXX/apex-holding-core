@@ -145,7 +145,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             mode=mode,
             grok_client=self._optional_grok(),
         )
-        self._send_json(result.model_dump())
+        self._send_json(result.model_dump(mode="json"))
 
     def _handle_bid_detail(self, control: str, query: dict[str, list[str]]) -> None:
         if not control:
@@ -169,7 +169,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             status = 404 if "não encontrado" in message.casefold() else 400
             self._send_json({"error": message}, status=status)
             return
-        self._send_json(detail.model_dump())
+        self._send_json(detail.model_dump(mode="json"))
 
     def _handle_audit(self) -> None:
         payload = self._read_json_body()
