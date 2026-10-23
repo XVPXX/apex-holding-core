@@ -37,7 +37,7 @@
       >
         Minhas Licitações Favoritas
       </button>
-      <p class="source-pill" id="summary">Pronto para buscar</p>
+      <p class="source-pill" id="summary" aria-live="polite">Pronto para buscar</p>
     </nav>
 
     <header class="hero-banner" id="hero-banner">
@@ -45,8 +45,8 @@
         <p class="brand">Apex Holding</p>
         <h1>Apex Bidding Intelligence</h1>
         <p class="lede">
-          Inteligência comercial sobre editais de TI no PNCP — busca sob demanda,
-          arbitragem de margem e favoritos locais.
+          Inteligência comercial multisectorial sobre editais do PNCP — busca sob
+          demanda, arbitragem de margem e favoritos locais.
         </p>
       </div>
       <form class="hero-search glass" id="hero-search" autocomplete="off">
@@ -54,7 +54,7 @@
         <input
           id="search"
           type="search"
-          placeholder="notebook, impressora, nobreak…"
+          placeholder="tecnologia, obras, saúde, veículos…"
           autocomplete="off"
         />
         <label class="sr-only" for="uf">UF</label>
@@ -145,28 +145,46 @@
         Data final
         <input id="data_final" type="date" />
       </label>
-      <label class="check">
-        <input id="it_only" type="checkbox" checked />
-        Somente TI
-      </label>
       <input id="favorites_only" type="checkbox" hidden />
     </section>
 
-    <section class="quick-chips" id="chips-panel" aria-label="Atalhos estratégicos de TI">
+    <section class="quick-chips" id="chips-panel" aria-label="Atalhos por macro-categoria">
       <p class="chips-label">Atalhos</p>
       <div class="chips" id="search-chips">
-        <button type="button" class="chip" data-q="notebooks">Notebooks</button>
-        <button type="button" class="chip" data-q="servidores redes">
-          Servidores &amp; Redes
+        <button
+          type="button"
+          class="chip"
+          data-q="tecnologia informática notebook computador software"
+        >
+          Tecnologia &amp; TI
         </button>
-        <button type="button" class="chip" data-q="nobreaks energia">
-          Nobreaks &amp; Energia
+        <button
+          type="button"
+          class="chip"
+          data-q="obras engenharia construção reforma"
+        >
+          Obras &amp; Engenharia
         </button>
-        <button type="button" class="chip" data-q="impressoras toner">
-          Impressoras/Toner
+        <button
+          type="button"
+          class="chip"
+          data-q="veículos automóveis autopeças"
+        >
+          Veículos &amp; Autopeças
         </button>
-        <button type="button" class="chip" data-q="licenciamento software">
-          Licenciamento Software
+        <button
+          type="button"
+          class="chip"
+          data-q="saúde medicamentos insumos hospitalar"
+        >
+          Saúde &amp; Insumos
+        </button>
+        <button
+          type="button"
+          class="chip"
+          data-q="serviços gerais limpeza vigilância"
+        >
+          Serviços Gerais
         </button>
       </div>
     </section>

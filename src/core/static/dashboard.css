@@ -172,7 +172,7 @@ body {
 
 .hero-search {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 7.5rem auto;
+  grid-template-columns: minmax(0, 1fr) minmax(10.5rem, 12rem) auto;
   gap: 0.65rem;
   align-items: stretch;
   padding: 0.7rem;
@@ -183,6 +183,21 @@ body {
 .hero-search select,
 .hero-search button {
   height: 2.85rem;
+}
+
+/* Evita sobreposição da seta nativa sobre "Todas as UFs". */
+.hero-search select#uf,
+select#uf {
+  appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  padding-right: 2.35rem;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath fill='%23c4a86e' d='M1.2 1.3L6 6.1l4.8-4.8L12 2.4 6 8.4 0 2.4z'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.75rem center;
+  background-size: 0.75rem 0.5rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .hero-search button {
@@ -262,7 +277,9 @@ h1 {
   font-size: 0.98rem;
 }
 
+/* Badge de debug/logs: oculto em produção; só com body.debug-logs (APEX_DASHBOARD_DEBUG). */
 .source-pill {
+  display: none;
   margin: 0;
   padding: 0.55rem 0.85rem;
   border: 1px solid var(--line);
@@ -272,6 +289,10 @@ h1 {
   max-width: 28rem;
   text-align: right;
   background: rgba(0, 0, 0, 0.25);
+}
+
+body.debug-logs .source-pill {
+  display: block;
 }
 
 .metrics {

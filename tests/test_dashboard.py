@@ -506,7 +506,49 @@ class DashboardFilterTests(unittest.TestCase):
     def test_default_date_window(self) -> None:
         start, end = default_date_window(today=datetime(2026, 10, 22).date())
         self.assertEqual(end, "20261022")
-        self.assertEqual(start, "20261002")
+        self.assertEqual(start, "")
+
+    def test_parse_filters_defaults_multisector_empty_start(self) -> None:
+        filters = parse_dashboard_filters(
+            data_inicial="",
+            data_final="20261022",
+        )
+        self.assertEqual(filters.data_inicial, "")
+        self.assertFalse(filters.it_only)
+        filters_off = parse_dashboard_filters(
+            data_inicial="",
+            data_final="20261022",
+            it_only="0",
+        )
+        self.assertFalse(filters_off.it_only)
+        filters_on = parse_dashboard_filters(
+            data_inicial="20261001",
+            data_final="20261022",
+            it_only="1",
+        )
+        self.assertTrue(filters_on.it_only)
+
+    def test_apply_filters_without_it_only_keeps_all_sectors(self) -> None:
+        notices = [
+            _notice("nb", "Aquisição de notebooks"),
+            _notice("chair", "Cadeiras de escritório"),
+            _notice("obra", "Obra de reforma predial"),
+        ]
+        filters = DashboardFilters(
+            data_inicial="",
+            data_final="20261022",
+            status="active",
+            it_only=False,
+        )
+        selected = apply_dashboard_filters(
+            notices,
+            filters,
+            today=datetime(2026, 10, 22).date(),
+        )
+        self.assertEqual(
+            {item.control_number for item in selected},
+            {"nb", "chair", "obra"},
+        )
 
     def test_sim_mode_skips_pncp(self) -> None:
         pncp = _Pncp(BiddingScan(items=[], pages_read=0))
@@ -709,6 +751,16 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("Minhas Licitações Favoritas", html)
         self.assertIn("min_value", html)
         self.assertIn("favorites_only", html)
+        self.assertNotIn("Somente TI", html)
+        self.assertNotIn('id="it_only"', html)
+        self.assertNotIn("debug-logs", html)
+        self.assertIn("Tecnologia &amp; TI", html)
+        self.assertIn("Obras &amp; Engenharia", html)
+        self.assertIn("Veículos &amp; Autopeças", html)
+        self.assertIn("Saúde &amp; Insumos", html)
+        self.assertIn("Serviços Gerais", html)
+        self.assertIn("tecnologia informática notebook computador software", html)
+        self.assertIn("obras engenharia construção reforma", html)
         # 27 UFs explícitas no <select id="uf">
         for uf in (
             "AC", "AL", "AP", "AM", "BA", "CE", "DF", "ES", "GO", "MA", "MT", "MS",
@@ -718,6 +770,20 @@ class DashboardHttpTests(unittest.TestCase):
             self.assertIn(f'value="{uf}"', html)
         ctype = dict(headers).get("Content-Type", "")
         self.assertIn("text/html", ctype)
+
+    def test_list_page_debug_badge_opt_in(self) -> None:
+        previous = os.environ.get("APEX_DASHBOARD_DEBUG")
+        try:
+            os.environ["APEX_DASHBOARD_DEBUG"] = "1"
+            status, body, _ = self._request("/", raw=True)
+            self.assertEqual(status, 200)
+            assert isinstance(body, bytes)
+            self.assertIn('class="view-list debug-logs"', body.decode("utf-8"))
+        finally:
+            if previous is None:
+                os.environ.pop("APEX_DASHBOARD_DEBUG", None)
+            else:
+                os.environ["APEX_DASHBOARD_DEBUG"] = previous
 
     def test_list_js_has_clean_initial_load(self) -> None:
         status, body, _ = self._request("/static/dashboard.js", raw=True)
@@ -729,12 +795,24 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("tab-favorites", js)
         self.assertIn("BRAZIL_UFS", js)
         self.assertNotIn("\n  loadBids();\n})();", js)
+        self.assertNotIn("itOnly", js)
+        self.assertNotIn("it_only", js)
+        self.assertIn('els.dataInicial.value = ""', js)
         # Sem fetch automático no boot — só após Buscar / chip / Enter.
         static_js = (Path(__file__).resolve().parents[1] / "src/core/static/dashboard.js").read_text(
             encoding="utf-8"
         )
         self.assertTrue(static_js.rstrip().endswith("showIdleState();\n})();"))
         self.assertNotIn("Dashboard vazio", static_js)
+
+    def test_list_css_uf_select_arrow_spacing(self) -> None:
+        status, body, _ = self._request("/static/dashboard.css", raw=True)
+        self.assertEqual(status, 200)
+        assert isinstance(body, bytes)
+        css = body.decode("utf-8")
+        self.assertIn("select#uf", css)
+        self.assertIn("padding-right: 2.35rem", css)
+        self.assertIn("body.debug-logs .source-pill", css)
 
     def test_detail_page_route(self) -> None:
         status, body, headers = self._request("/bidding/SIM-PNCP-001", raw=True)
@@ -761,6 +839,17 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("executive_summary", item)
         self.assertNotIn("object_text", item)
         self.assertIn("metrics", payload)
+        self.assertFalse(payload["filters"]["it_only"])
+
+    def test_bids_endpoint_empty_start_default_no_it_only(self) -> None:
+        status, payload, _ = self._request(
+            "/api/bids?mode=sim&status=active"
+        )
+        self.assertEqual(status, 200)
+        assert isinstance(payload, dict)
+        self.assertEqual(payload["filters"]["data_inicial"], "")
+        self.assertFalse(payload["filters"]["it_only"])
+        self.assertTrue(payload["filters"]["data_final"])
 
     def test_bids_endpoint_uf_filter(self) -> None:
         status, payload, _ = self._request(

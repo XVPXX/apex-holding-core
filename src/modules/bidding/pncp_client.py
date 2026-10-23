@@ -905,9 +905,23 @@ def _as_datetime(value: object) -> datetime | None:
 
 
 def window_bounds(data_inicial: str, data_final: str) -> tuple[date, date]:
-    """Janela local (filtros / orquestrador). Independente dos params HTTP da proposta."""
-    start = datetime.strptime(format_pncp_date(data_inicial), "%Y%m%d").date()
-    end = datetime.strptime(format_pncp_date(data_final), "%Y%m%d").date()
+    """Janela local (filtros / orquestrador). Independente dos params HTTP da proposta.
+
+    `data_inicial` vazia = sem limite inferior (não estrangula a busca).
+    `data_final` vazia = hoje (Brasília).
+    """
+    end_raw = (data_final or "").strip()
+    start_raw = (data_inicial or "").strip()
+    current = datetime.now(BRASILIA).date()
+    end = (
+        datetime.strptime(format_pncp_date(end_raw), "%Y%m%d").date()
+        if end_raw
+        else current
+    )
+    if start_raw:
+        start = datetime.strptime(format_pncp_date(start_raw), "%Y%m%d").date()
+    else:
+        start = date(2000, 1, 1)
     if start > end:
         raise PncpError("dataInicial não pode ser posterior a dataFinal.")
     return start, end

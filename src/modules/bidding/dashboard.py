@@ -60,7 +60,7 @@ class DashboardFilters(BaseModel):
     search: str = ""
     status: StatusFilter = "active"
     uf: str = ""
-    it_only: bool = True
+    it_only: bool = False
     tamanho_pagina: int = 10
     min_value: Decimal | None = None
     max_value: Decimal | None = None
@@ -333,13 +333,14 @@ def apply_dashboard_filters(
     today: date | None = None,
     local_search: bool = True,
 ) -> list[BiddingNotice]:
-    """Aplica escopo TI (opcional), status, UF e, se pedido, busca local.
+    """Aplica filtros de listagem (multisector por padrão).
 
+    `it_only` é opcional (análise); a lista/busca do dashboard não força TI.
     Quando a listagem veio da busca nativa `?q=`, use `local_search=False`
     para não re-filtrar o termo no cliente.
     """
-    start, end = window_bounds(filters.data_inicial, filters.data_final)
     if filters.it_only:
+        start, end = window_bounds(filters.data_inicial, filters.data_final)
         pool = filter_it_opportunities(notices, start=start, end=end, today=today)
     else:
         pool = list(notices)
@@ -763,7 +764,7 @@ def parse_dashboard_filters(
     search: str = "",
     status: str = "active",
     uf: str = "",
-    it_only: bool | str = True,
+    it_only: bool | str = False,
     tamanho_pagina: int | str = 10,
     min_value: str | Decimal | None = None,
     max_value: str | Decimal | None = None,
@@ -779,7 +780,13 @@ def parse_dashboard_filters(
             "sort deve ser close_asc (encerramento) ou value_desc (valor)."
         )
     if isinstance(it_only, str):
-        it_flag = it_only.strip().casefold() not in ("0", "false", "no", "off")
+        cleaned_it = it_only.strip().casefold()
+        if cleaned_it in ("", "0", "false", "no", "off"):
+            it_flag = False
+        elif cleaned_it in ("1", "true", "yes", "on"):
+            it_flag = True
+        else:
+            it_flag = False
     else:
         it_flag = bool(it_only)
     try:
@@ -836,10 +843,13 @@ def _optional_money(value: str | Decimal | None, *, field: str) -> Decimal | Non
 
 
 def default_date_window(*, today: date | None = None) -> tuple[str, str]:
-    """Janela padrão: últimos 21 dias até hoje (Brasília)."""
+    """Janela padrão da UI/API: data inicial vazia; data final = hoje (Brasília).
+
+    Lista ativa: status `recebendo_proposta` / encerramento >= hoje
+    (`somente_ativas`). Não pré-preenche data inicial (evita estrangular resultados).
+    """
     current = today or datetime.now(BRASILIA).date()
-    start = current.fromordinal(current.toordinal() - 20)
-    return start.strftime("%Y%m%d"), current.strftime("%Y%m%d")
+    return "", current.strftime("%Y%m%d")
 
 
 def _fmt_dt(value: datetime | None) -> str | None:

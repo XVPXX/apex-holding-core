@@ -57,7 +57,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         path = parsed.path or "/"
         try:
             if path == "/":
-                self._send_file(STATIC_DIR / "dashboard.html", "text/html; charset=utf-8")
+                self._send_dashboard_html()
                 return
             if path.startswith("/bidding/"):
                 # Página de detalhe — o id é resolvido no cliente via /api/bids/<id>
@@ -115,14 +115,18 @@ class DashboardHandler(BaseHTTPRequestHandler):
         LOGGER.info("%s - %s", self.address_string(), format % args)
 
     def _handle_bids(self, query: dict[str, list[str]]) -> None:
-        data_inicial, data_final = default_date_window()
+        # data_inicial padrão vazio (não estrangular); data_final = hoje.
+        _, data_final_default = default_date_window()
+        data_final = (_first(query, "data_final", data_final_default) or "").strip()
+        if not data_final:
+            data_final = data_final_default
         filters = parse_dashboard_filters(
-            data_inicial=_first(query, "data_inicial", data_inicial),
-            data_final=_first(query, "data_final", data_final),
+            data_inicial=_first(query, "data_inicial", ""),
+            data_final=data_final,
             search=_first(query, "search", ""),
             status=_first(query, "status", "active"),
             uf=_first(query, "uf", ""),
-            it_only=_first(query, "it_only", "1"),
+            it_only=_first(query, "it_only", "0"),
             tamanho_pagina=_first(query, "tamanho_pagina", "10"),
             min_value=_first(query, "min_value", ""),
             max_value=_first(query, "max_value", ""),
@@ -278,6 +282,27 @@ class DashboardHandler(BaseHTTPRequestHandler):
         content_type = _guess_type(safe)
         self._send_file(target, content_type)
 
+    def _send_dashboard_html(self) -> None:
+        """Serve a listagem; badge de debug/logs só com `APEX_DASHBOARD_DEBUG=1`."""
+        path = STATIC_DIR / "dashboard.html"
+        if not path.is_file():
+            self._send_json({"error": "não encontrado"}, status=404)
+            return
+        html = path.read_text(encoding="utf-8")
+        if _dashboard_debug_enabled():
+            html = html.replace(
+                '<body class="view-list">',
+                '<body class="view-list debug-logs">',
+                1,
+            )
+        body = html.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
     def _send_file(self, path: Path, content_type: str) -> None:
         if not path.is_file():
             self._send_json({"error": "não encontrado"}, status=404)
@@ -413,6 +438,11 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         server.server_close()
     return 0
+
+
+def _dashboard_debug_enabled() -> bool:
+    flag = (os_env("APEX_DASHBOARD_DEBUG") or "").strip().casefold()
+    return flag in ("1", "true", "yes", "on")
 
 
 def _first(query: dict[str, list[str]], key: str, default: str) -> str:

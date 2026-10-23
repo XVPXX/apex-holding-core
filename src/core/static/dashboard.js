@@ -15,7 +15,6 @@
     dataInicial: document.getElementById("data_inicial"),
     dataFinal: document.getElementById("data_final"),
     status: document.getElementById("status"),
-    itOnly: document.getElementById("it_only"),
     minValue: document.getElementById("min_value"),
     maxValue: document.getElementById("max_value"),
     sort: document.getElementById("sort"),
@@ -52,13 +51,10 @@
     return (value || "").replaceAll("-", "");
   }
 
-  function defaultWindow() {
+  /** Data final = hoje; data inicial permanece vazia (não estrangular). */
+  function defaultEndYmd() {
     const end = new Date();
-    const start = new Date();
-    start.setDate(end.getDate() - 20);
-    const fmt = (d) =>
-      `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
-    return { start: fmt(start), end: fmt(end) };
+    return `${end.getFullYear()}${String(end.getMonth() + 1).padStart(2, "0")}${String(end.getDate()).padStart(2, "0")}`;
   }
 
   function money(value) {
@@ -211,12 +207,17 @@
     return "Use a busca ou um atalho para carregar oportunidades no PNCP.";
   }
 
+  function setSummary(text) {
+    if (els.summary) els.summary.textContent = text;
+  }
+
   function showIdleState() {
     hasLoaded = false;
     lastItems = [];
     zeroMetrics();
-    els.summary.textContent =
-      activeTab === "favorites" ? "Favoritos locais" : "Pronto para buscar";
+    setSummary(
+      activeTab === "favorites" ? "Favoritos locais" : "Pronto para buscar"
+    );
     els.error.hidden = true;
     els.body.innerHTML = `<tr><td colspan="9" class="empty">${idleMessage()}</td></tr>`;
     setActiveChip(null);
@@ -301,7 +302,7 @@
 
     if (activeTab === "favorites") {
       const favs = favoriteItemsFromStorage();
-      els.summary.textContent = `${favs.length} favorito(s) · localStorage`;
+      setSummary(`${favs.length} favorito(s) · localStorage`);
       els.metricMatched.textContent = String(favs.length);
       renderRows(favs);
     } else if (hasLoaded) {
@@ -316,17 +317,18 @@
       setTab("explore");
     }
     els.error.hidden = true;
-    els.summary.textContent = "Consultando PNCP…";
+    setSummary("Consultando PNCP…");
     els.body.innerHTML =
       '<tr><td colspan="9" class="empty">Carregando…</td></tr>';
 
+    const dataFinal =
+      inputToYmd(els.dataFinal.value) || defaultEndYmd();
     const params = new URLSearchParams({
       data_inicial: inputToYmd(els.dataInicial.value),
-      data_final: inputToYmd(els.dataFinal.value),
+      data_final: dataFinal,
       search: els.search.value.trim(),
       status: els.status.value,
       uf: els.uf.value.trim(),
-      it_only: els.itOnly.checked ? "1" : "0",
       sort: els.sort.value || "close_asc",
     });
     const minVal = (els.minValue.value || "").trim();
@@ -353,12 +355,14 @@
       const via = q ? ` · q=${q}` : uf ? ` · uf=${uf}` : " · período";
       const source = payload.source ? ` · ${payload.source}` : "";
       const fallback = payload.fallback_reason ? " · fallback" : "";
-      els.summary.textContent = `${payload.matched} · ${payload.scanned} lidas${truncated}${via}${source}${fallback}`;
+      setSummary(
+        `${payload.matched} · ${payload.scanned} lidas${truncated}${via}${source}${fallback}`
+      );
       setActiveChip(q || null);
     } catch (err) {
       els.body.innerHTML =
         '<tr><td colspan="9" class="empty">Falha ao carregar.</td></tr>';
-      els.summary.textContent = "Erro na consulta";
+      setSummary("Erro na consulta");
       zeroMetrics();
       lastItems = [];
       els.error.hidden = false;
@@ -380,9 +384,9 @@
     loadBids();
   }
 
-  const win = defaultWindow();
-  els.dataInicial.value = ymdToInput(win.start);
-  els.dataFinal.value = ymdToInput(win.end);
+  // DATA INICIAL vazia; DATA FINAL = hoje (encerramento ativo a partir de hoje).
+  els.dataInicial.value = "";
+  els.dataFinal.value = ymdToInput(defaultEndYmd());
   ensureUfSelect();
 
   if (els.heroSearch) {
@@ -409,9 +413,6 @@
     if (hasLoaded || els.uf.value) loadBids();
   });
   els.status.addEventListener("change", () => {
-    if (hasLoaded) loadBids();
-  });
-  els.itOnly.addEventListener("change", () => {
     if (hasLoaded) loadBids();
   });
   els.dataInicial.addEventListener("change", () => {
