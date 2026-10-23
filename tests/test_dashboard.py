@@ -1023,6 +1023,53 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertEqual(start, "")
         self.assertEqual(end, "")
 
+    def test_bids_endpoint_sim_search_hd_empty_dates(self) -> None:
+        """Fallback sim + search=hd com datas vazias deve devolver itens (não matched=0)."""
+        status, payload, _ = self._request(
+            "/api/bids?search=hd&mode=sim&status=active"
+        )
+        self.assertEqual(status, 200)
+        assert isinstance(payload, dict)
+        self.assertEqual(payload["source"], "sim")
+        self.assertEqual(payload["filters"]["data_inicial"], "")
+        self.assertEqual(payload["filters"]["data_final"], "")
+        self.assertGreater(payload["matched"], 0)
+        self.assertGreaterEqual(len(payload["items"]), 1)
+        controls = {row["control_number"] for row in payload["items"]}
+        self.assertIn("SIM-PNCP-005", controls)
+
+    def test_sim_mode_search_ssd_and_notebook(self) -> None:
+        result_ssd = load_dashboard(
+            DashboardFilters(
+                data_inicial="",
+                data_final="",
+                search="ssd",
+                status="active",
+                it_only=False,
+            ),
+            today=datetime(2026, 10, 22).date(),
+            mode="sim",
+        )
+        self.assertGreater(result_ssd.matched, 0)
+        self.assertIn(
+            "SIM-PNCP-006", {row.control_number for row in result_ssd.items}
+        )
+        result_nb = load_dashboard(
+            DashboardFilters(
+                data_inicial="",
+                data_final="",
+                search="notebook",
+                status="active",
+                it_only=False,
+            ),
+            today=datetime(2026, 10, 22).date(),
+            mode="sim",
+        )
+        self.assertGreater(result_nb.matched, 0)
+        self.assertIn(
+            "SIM-PNCP-001", {row.control_number for row in result_nb.items}
+        )
+
     def test_integrations_endpoint_masks_webhook(self) -> None:
         previous = os.environ.get("SLACK_WEBHOOK_URL")
         try:
