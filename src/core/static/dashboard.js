@@ -1,6 +1,8 @@
 (() => {
   const FAVORITES_KEY = "apex.dashboard.favorites";
   const FAVORITES_META_KEY = "apex.dashboard.favorites.meta";
+  const PIPELINE_KEY = "apex.dashboard.pipeline";
+  const DEFAULT_END_HORIZON_DAYS = 60;
 
   /** 27 UFs — espelho canônico do select (mantido se o HTML for alterado). */
   const BRAZIL_UFS = [
@@ -8,6 +10,8 @@
     "MG", "PA", "PB", "PR", "PE", "PI", "RJ", "RN", "RS", "RO", "RR", "SC",
     "SP", "SE", "TO",
   ];
+
+  const PIPELINE_STAGES = ["identificada", "cotada", "proposta"];
 
   const els = {
     search: document.getElementById("search"),
@@ -22,6 +26,7 @@
     reload: document.getElementById("reload"),
     heroSearch: document.getElementById("hero-search"),
     body: document.getElementById("bids-body"),
+    favoritesBody: document.getElementById("favorites-body"),
     summary: document.getElementById("summary"),
     error: document.getElementById("error"),
     metricMatched: document.getElementById("metric-matched"),
@@ -32,15 +37,21 @@
     chipsPanel: document.getElementById("chips-panel"),
     filtersPanel: document.getElementById("filters-panel"),
     heroBanner: document.getElementById("hero-banner"),
-    favoritesBanner: document.getElementById("favorites-banner"),
-    tabExplore: document.getElementById("tab-explore"),
-    tabFavorites: document.getElementById("tab-favorites"),
     clearFavorites: document.getElementById("clear-favorites"),
+    navItems: document.querySelectorAll(".nav-item"),
+    viewPanels: document.querySelectorAll(".view-panel"),
+    kanbanIdentificada: document.getElementById("kanban-identificada"),
+    kanbanCotada: document.getElementById("kanban-cotada"),
+    kanbanProposta: document.getElementById("kanban-proposta"),
+    slackStatus: document.getElementById("slack-status"),
+    slackWebhook: document.getElementById("slack-webhook-masked"),
+    slackDetail: document.getElementById("slack-detail"),
+    alertThreshold: document.getElementById("alert-threshold"),
   };
 
   let lastItems = [];
   let hasLoaded = false;
-  let activeTab = "explore";
+  let activeView = "radar";
 
   function ymdToInput(ymd) {
     if (!ymd || ymd.length !== 8) return "";
@@ -51,9 +62,10 @@
     return (value || "").replaceAll("-", "");
   }
 
-  /** Data final = hoje; data inicial permanece vazia (não estrangular). */
+  /** Data final padrão = hoje + 60 dias (PNCP YYYYMMDD). */
   function defaultEndYmd() {
     const end = new Date();
+    end.setDate(end.getDate() + DEFAULT_END_HORIZON_DAYS);
     return `${end.getFullYear()}${String(end.getMonth() + 1).padStart(2, "0")}${String(end.getDate()).padStart(2, "0")}`;
   }
 
@@ -165,9 +177,18 @@
         const found = lastItems.find((row) => row.control_number === control);
         if (found) snapshotFavorite(found);
       }
+      ensurePipelineEntry(control, item || foundItem(control));
     }
     writeFavorites(set);
     return set.has(control);
+  }
+
+  function foundItem(control) {
+    return (
+      lastItems.find((row) => row.control_number === control) ||
+      favoriteItemsFromStorage().find((row) => row.control_number === control) ||
+      null
+    );
   }
 
   function favoriteItemsFromStorage() {
@@ -179,6 +200,59 @@
       .filter((c) => !seen.has(c) && meta[c])
       .map((c) => meta[c]);
     return [...fromLast, ...extras];
+  }
+
+  function readPipeline() {
+    try {
+      const raw = localStorage.getItem(PIPELINE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function writePipeline(map) {
+    localStorage.setItem(PIPELINE_KEY, JSON.stringify(map));
+  }
+
+  function ensurePipelineEntry(control, item) {
+    if (!control) return;
+    const map = readPipeline();
+    if (map[control]) return;
+    map[control] = {
+      control_number: control,
+      stage: "identificada",
+      executive_summary: (item && item.executive_summary) || "",
+      agency_name: (item && item.agency_name) || "",
+      uf: (item && item.uf) || "",
+      estimated_value: item ? item.estimated_value : null,
+      detail_path:
+        (item && item.detail_path) ||
+        `/bidding/${encodeURIComponent(control)}`,
+    };
+    writePipeline(map);
+  }
+
+  function setPipelineStage(control, stage) {
+    if (!PIPELINE_STAGES.includes(stage)) return;
+    const map = readPipeline();
+    if (!map[control]) {
+      ensurePipelineEntry(control, foundItem(control));
+    }
+    const next = readPipeline();
+    if (!next[control]) return;
+    next[control].stage = stage;
+    writePipeline(next);
+    renderPipeline();
+  }
+
+  function removePipelineEntry(control) {
+    const map = readPipeline();
+    delete map[control];
+    writePipeline(map);
+    renderPipeline();
   }
 
   function zeroMetrics() {
@@ -201,8 +275,8 @@
   }
 
   function idleMessage() {
-    if (activeTab === "favorites") {
-      return "Nenhum favorito salvo. Marque ★ em um edital na aba Explorar.";
+    if (activeView === "favorites") {
+      return "Nenhum favorito salvo. Marque ★ em um edital no Radar.";
     }
     return "Use a busca ou um atalho para carregar oportunidades no PNCP.";
   }
@@ -216,64 +290,158 @@
     lastItems = [];
     zeroMetrics();
     setSummary(
-      activeTab === "favorites" ? "Favoritos locais" : "Pronto para buscar"
+      activeView === "favorites" ? "Favoritos locais" : "Pronto para buscar"
     );
     els.error.hidden = true;
     els.body.innerHTML = `<tr><td colspan="9" class="empty">${idleMessage()}</td></tr>`;
     setActiveChip(null);
   }
 
+  function rowHtml(item, favs) {
+    const control = item.control_number || "";
+    const path =
+      item.detail_path || `/bidding/${encodeURIComponent(control)}`;
+    const statusClass = item.status === "active" ? "active" : "closed";
+    const statusLabel = item.status === "active" ? "Ativa" : "Encerrada";
+    const summary = item.executive_summary || "—";
+    const starred = favs.has(control);
+    return `<tr data-control="${escapeHtml(control)}">
+      <td class="fav-col">
+        <button
+          type="button"
+          class="fav-btn${starred ? " is-on" : ""}"
+          data-fav="${escapeHtml(control)}"
+          aria-pressed="${starred ? "true" : "false"}"
+          title="${starred ? "Remover dos favoritos" : "Salvar favorito"}"
+        >${starred ? "★" : "☆"}</button>
+      </td>
+      <td class="control">
+        <a class="control-link" href="${escapeHtml(path)}">${escapeHtml(control || "—")}</a>
+      </td>
+      <td class="summary">
+        <a class="control-link" href="${escapeHtml(path)}">${escapeHtml(summary)}</a>
+      </td>
+      <td>${escapeHtml(item.agency_name || "—")}</td>
+      <td>${escapeHtml(item.uf || "—")}</td>
+      <td>${escapeHtml(money(item.estimated_value))}</td>
+      <td>${escapeHtml(formatClose(item.proposal_close_at))}</td>
+      <td><span class="badge ${statusClass}">${statusLabel}</span></td>
+      <td>
+        <a class="ghost-link row-action" href="${escapeHtml(path)}">Abrir</a>
+      </td>
+    </tr>`;
+  }
+
   function renderRows(items) {
-    const rows =
-      activeTab === "favorites" ? favoriteItemsFromStorage() : items;
-    if (!rows.length) {
+    const favs = readFavorites();
+    if (!items.length) {
       els.body.innerHTML = `<tr><td colspan="9" class="empty">${
-        activeTab === "favorites"
-          ? idleMessage()
-          : hasLoaded
-            ? "Nenhuma licitação para os filtros atuais."
-            : idleMessage()
+        hasLoaded
+          ? "Nenhuma licitação para os filtros atuais."
+          : idleMessage()
       }</td></tr>`;
       return;
     }
+    els.body.innerHTML = items.map((item) => rowHtml(item, favs)).join("");
+  }
+
+  function renderFavorites() {
+    if (!els.favoritesBody) return;
+    const rows = favoriteItemsFromStorage();
     const favs = readFavorites();
-    els.body.innerHTML = rows
-      .map((item) => {
-        const control = item.control_number || "";
-        const path =
-          item.detail_path ||
-          `/bidding/${encodeURIComponent(control)}`;
-        const statusClass = item.status === "active" ? "active" : "closed";
-        const statusLabel = item.status === "active" ? "Ativa" : "Encerrada";
-        const summary = item.executive_summary || "—";
-        const starred = favs.has(control);
-        return `<tr data-control="${escapeHtml(control)}">
-          <td class="fav-col">
-            <button
-              type="button"
-              class="fav-btn${starred ? " is-on" : ""}"
-              data-fav="${escapeHtml(control)}"
-              aria-pressed="${starred ? "true" : "false"}"
-              title="${starred ? "Remover dos favoritos" : "Salvar favorito"}"
-            >${starred ? "★" : "☆"}</button>
-          </td>
-          <td class="control">
-            <a class="control-link" href="${escapeHtml(path)}">${escapeHtml(control || "—")}</a>
-          </td>
-          <td class="summary">
-            <a class="control-link" href="${escapeHtml(path)}">${escapeHtml(summary)}</a>
-          </td>
-          <td>${escapeHtml(item.agency_name || "—")}</td>
-          <td>${escapeHtml(item.uf || "—")}</td>
-          <td>${escapeHtml(money(item.estimated_value))}</td>
-          <td>${escapeHtml(formatClose(item.proposal_close_at))}</td>
-          <td><span class="badge ${statusClass}">${statusLabel}</span></td>
-          <td>
-            <a class="ghost-link row-action" href="${escapeHtml(path)}">Abrir</a>
-          </td>
-        </tr>`;
-      })
-      .join("");
+    if (!rows.length) {
+      els.favoritesBody.innerHTML = `<tr><td colspan="9" class="empty">${idleMessage()}</td></tr>`;
+      setSummary("0 favorito(s) · localStorage");
+      return;
+    }
+    els.favoritesBody.innerHTML = rows.map((item) => rowHtml(item, favs)).join("");
+    setSummary(`${rows.length} favorito(s) · localStorage`);
+  }
+
+  function renderPipeline() {
+    const map = readPipeline();
+    const byStage = { identificada: [], cotada: [], proposta: [] };
+    Object.values(map).forEach((entry) => {
+      const stage = PIPELINE_STAGES.includes(entry.stage)
+        ? entry.stage
+        : "identificada";
+      byStage[stage].push(entry);
+    });
+
+    function cardsHtml(list, stage) {
+      if (!list.length) {
+        return '<p class="kanban-empty">Nenhum pregão nesta etapa.</p>';
+      }
+      return list
+        .map((entry) => {
+          const control = entry.control_number || "";
+          const path =
+            entry.detail_path ||
+            `/bidding/${encodeURIComponent(control)}`;
+          const moves = PIPELINE_STAGES.filter((s) => s !== stage)
+            .map(
+              (s) =>
+                `<button type="button" class="ghost" data-pipe-move="${escapeHtml(control)}" data-stage="${s}">→ ${
+                  s === "identificada"
+                    ? "Identificada"
+                    : s === "cotada"
+                      ? "Cotada"
+                      : "Proposta"
+                }</button>`
+            )
+            .join("");
+          return `<article class="kanban-card" data-control="${escapeHtml(control)}">
+            <p class="kc-title">${escapeHtml(entry.executive_summary || control || "—")}</p>
+            <p class="kc-meta">${escapeHtml(control)} · ${escapeHtml(entry.uf || "—")} · ${escapeHtml(money(entry.estimated_value))}</p>
+            <div class="kc-actions">
+              <a class="ghost-link" href="${escapeHtml(path)}">Abrir</a>
+              ${moves}
+              <button type="button" class="ghost" data-pipe-remove="${escapeHtml(control)}">Remover</button>
+            </div>
+          </article>`;
+        })
+        .join("");
+    }
+
+    if (els.kanbanIdentificada) {
+      els.kanbanIdentificada.innerHTML = cardsHtml(
+        byStage.identificada,
+        "identificada"
+      );
+    }
+    if (els.kanbanCotada) {
+      els.kanbanCotada.innerHTML = cardsHtml(byStage.cotada, "cotada");
+    }
+    if (els.kanbanProposta) {
+      els.kanbanProposta.innerHTML = cardsHtml(byStage.proposta, "proposta");
+    }
+    const total = Object.keys(map).length;
+    setSummary(`${total} no pipeline · localStorage`);
+  }
+
+  async function loadIntegrations() {
+    if (!els.slackStatus) return;
+    try {
+      const response = await fetch("/api/integrations");
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
+      const slack = payload.slack || {};
+      els.slackStatus.textContent = slack.configured
+        ? "Status: configurado"
+        : `Status: ${slack.status || "ausente"}`;
+      els.slackWebhook.textContent = slack.webhook_masked || "(não configurado)";
+      if (els.slackDetail) els.slackDetail.textContent = slack.detail || "";
+      const rules = payload.alert_rules || {};
+      if (els.alertThreshold && rules.margin_threshold_pct != null) {
+        els.alertThreshold.textContent = `> ${rules.margin_threshold_pct}%`;
+      }
+      setSummary("Integrações · status seguro");
+    } catch (err) {
+      els.slackStatus.textContent = "Status: erro ao carregar";
+      if (els.slackDetail) {
+        els.slackDetail.textContent = err.message || String(err);
+      }
+    }
   }
 
   function setActiveChip(query) {
@@ -284,37 +452,41 @@
     });
   }
 
-  function setTab(tab) {
-    activeTab = tab === "favorites" ? "favorites" : "explore";
-    els.favoritesOnly.checked = activeTab === "favorites";
-    els.tabExplore.classList.toggle("is-active", activeTab === "explore");
-    els.tabFavorites.classList.toggle("is-active", activeTab === "favorites");
-    els.tabExplore.setAttribute("aria-selected", activeTab === "explore" ? "true" : "false");
-    els.tabFavorites.setAttribute(
-      "aria-selected",
-      activeTab === "favorites" ? "true" : "false"
-    );
-    const showExplore = activeTab === "explore";
-    if (els.heroBanner) els.heroBanner.hidden = !showExplore;
-    if (els.filtersPanel) els.filtersPanel.hidden = !showExplore;
-    if (els.chipsPanel) els.chipsPanel.hidden = !showExplore;
-    if (els.favoritesBanner) els.favoritesBanner.hidden = showExplore;
+  function setView(view) {
+    const allowed = ["radar", "favorites", "pipeline", "settings"];
+    activeView = allowed.includes(view) ? view : "radar";
+    if (els.favoritesOnly) {
+      els.favoritesOnly.checked = activeView === "favorites";
+    }
+    els.navItems.forEach((btn) => {
+      const on = btn.dataset.view === activeView;
+      btn.classList.toggle("is-active", on);
+      if (on) btn.setAttribute("aria-current", "page");
+      else btn.removeAttribute("aria-current");
+    });
+    els.viewPanels.forEach((panel) => {
+      const on = panel.dataset.view === activeView;
+      panel.hidden = !on;
+      panel.classList.toggle("is-active", on);
+    });
 
-    if (activeTab === "favorites") {
-      const favs = favoriteItemsFromStorage();
-      setSummary(`${favs.length} favorito(s) · localStorage`);
-      els.metricMatched.textContent = String(favs.length);
-      renderRows(favs);
+    if (activeView === "favorites") {
+      renderFavorites();
+    } else if (activeView === "pipeline") {
+      renderPipeline();
+    } else if (activeView === "settings") {
+      loadIntegrations();
     } else if (hasLoaded) {
       renderRows(lastItems);
+      setSummary("Radar · resultados em memória");
     } else {
       showIdleState();
     }
   }
 
   async function loadBids() {
-    if (activeTab === "favorites") {
-      setTab("explore");
+    if (activeView !== "radar") {
+      setView("radar");
     }
     els.error.hidden = true;
     setSummary("Consultando PNCP…");
@@ -344,7 +516,6 @@
       }
       hasLoaded = true;
       lastItems = payload.items || [];
-      // Mantém as 27 UFs explícitas; não substitui pelo subset do payload.
       ensureUfSelect();
       if (params.get("uf")) els.uf.value = params.get("uf");
       renderMetrics(payload.metrics);
@@ -373,7 +544,7 @@
   let debounceTimer = null;
   function scheduleReload() {
     if (!hasLoaded && !(els.search.value || "").trim()) return;
-    if (activeTab === "favorites") return;
+    if (activeView !== "radar") return;
     clearTimeout(debounceTimer);
     debounceTimer = setTimeout(loadBids, 320);
   }
@@ -384,7 +555,23 @@
     loadBids();
   }
 
-  // DATA INICIAL vazia; DATA FINAL = hoje (encerramento ativo a partir de hoje).
+  function onFavClick(event, container) {
+    const btn = event.target.closest(".fav-btn");
+    if (!btn || !container.contains(btn)) return;
+    event.preventDefault();
+    const control = btn.getAttribute("data-fav") || "";
+    if (!control) return;
+    const item = foundItem(control);
+    const on = toggleFavorite(control, item);
+    btn.classList.toggle("is-on", on);
+    btn.setAttribute("aria-pressed", on ? "true" : "false");
+    btn.title = on ? "Remover dos favoritos" : "Salvar favorito";
+    btn.textContent = on ? "★" : "☆";
+    if (activeView === "favorites") renderFavorites();
+    if (activeView === "pipeline") renderPipeline();
+  }
+
+  // DATA INICIAL vazia; DATA FINAL = hoje + 60 dias.
   els.dataInicial.value = "";
   els.dataFinal.value = ymdToInput(defaultEndYmd());
   ensureUfSelect();
@@ -431,13 +618,15 @@
     if (hasLoaded) loadBids();
   });
 
-  els.tabExplore.addEventListener("click", () => setTab("explore"));
-  els.tabFavorites.addEventListener("click", () => setTab("favorites"));
+  els.navItems.forEach((btn) => {
+    btn.addEventListener("click", () => setView(btn.dataset.view || "radar"));
+  });
+
   if (els.clearFavorites) {
     els.clearFavorites.addEventListener("click", () => {
       writeFavorites(new Set());
       writeFavoritesMeta({});
-      setTab("favorites");
+      setView("favorites");
     });
   }
 
@@ -449,23 +638,32 @@
     });
   }
 
-  els.body.addEventListener("click", (event) => {
-    const btn = event.target.closest(".fav-btn");
-    if (!btn || !els.body.contains(btn)) return;
-    event.preventDefault();
-    const control = btn.getAttribute("data-fav") || "";
-    if (!control) return;
-    const item =
-      lastItems.find((row) => row.control_number === control) ||
-      favoriteItemsFromStorage().find((row) => row.control_number === control);
-    const on = toggleFavorite(control, item);
-    btn.classList.toggle("is-on", on);
-    btn.setAttribute("aria-pressed", on ? "true" : "false");
-    btn.title = on ? "Remover dos favoritos" : "Salvar favorito";
-    btn.textContent = on ? "★" : "☆";
-    if (activeTab === "favorites") renderRows([]);
-  });
+  els.body.addEventListener("click", (event) => onFavClick(event, els.body));
+  if (els.favoritesBody) {
+    els.favoritesBody.addEventListener("click", (event) =>
+      onFavClick(event, els.favoritesBody)
+    );
+  }
+
+  const kanbanBoard = document.getElementById("kanban-board");
+  if (kanbanBoard) {
+    kanbanBoard.addEventListener("click", (event) => {
+      const move = event.target.closest("[data-pipe-move]");
+      if (move) {
+        setPipelineStage(
+          move.getAttribute("data-pipe-move") || "",
+          move.getAttribute("data-stage") || "identificada"
+        );
+        return;
+      }
+      const remove = event.target.closest("[data-pipe-remove]");
+      if (remove) {
+        removePipelineEntry(remove.getAttribute("data-pipe-remove") || "");
+      }
+    });
+  }
 
   // Carga inicial limpa: sem fetch automático de /api/bids.
+  setView("radar");
   showIdleState();
 })();

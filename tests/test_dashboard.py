@@ -504,8 +504,9 @@ class DashboardFilterTests(unittest.TestCase):
         )
 
     def test_default_date_window(self) -> None:
+        # DATA FINAL padrão = hoje + 60 dias (YYYYMMDD); DATA INICIAL vazia.
         start, end = default_date_window(today=datetime(2026, 10, 22).date())
-        self.assertEqual(end, "20261022")
+        self.assertEqual(end, "20261221")
         self.assertEqual(start, "")
 
     def test_parse_filters_defaults_multisector_empty_start(self) -> None:
@@ -748,7 +749,15 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("search-chips", html)
         self.assertNotIn("Dashboard vazio", html)
         self.assertNotIn("Dashboard Vazio", html)
-        self.assertIn("Minhas Licitações Favoritas", html)
+        self.assertIn("sidebar", html)
+        self.assertIn("Radar de Licitações", html)
+        self.assertIn("Minhas Favoritas", html)
+        self.assertIn("Pipeline de Pregões", html)
+        self.assertIn("Configurações &amp; Agentes", html)
+        self.assertIn("kanban-board", html)
+        self.assertIn("Identificada", html)
+        self.assertIn("Cotada", html)
+        self.assertIn("Proposta Enviada", html)
         self.assertIn("min_value", html)
         self.assertIn("favorites_only", html)
         self.assertNotIn("Somente TI", html)
@@ -792,7 +801,10 @@ class DashboardHttpTests(unittest.TestCase):
         js = body.decode("utf-8")
         self.assertIn("showIdleState()", js)
         self.assertIn("apex.dashboard.favorites", js)
-        self.assertIn("tab-favorites", js)
+        self.assertIn("apex.dashboard.pipeline", js)
+        self.assertIn("DEFAULT_END_HORIZON_DAYS = 60", js)
+        self.assertIn("setView(", js)
+        self.assertIn("renderPipeline", js)
         self.assertIn("BRAZIL_UFS", js)
         self.assertNotIn("\n  loadBids();\n})();", js)
         self.assertNotIn("itOnly", js)
@@ -849,7 +861,36 @@ class DashboardHttpTests(unittest.TestCase):
         assert isinstance(payload, dict)
         self.assertEqual(payload["filters"]["data_inicial"], "")
         self.assertFalse(payload["filters"]["it_only"])
+        # data_final default = hoje + 60 dias (não "hoje")
         self.assertTrue(payload["filters"]["data_final"])
+        _, expected_end = default_date_window()
+        self.assertEqual(payload["filters"]["data_final"], expected_end)
+
+    def test_integrations_endpoint_masks_webhook(self) -> None:
+        previous = os.environ.get("SLACK_WEBHOOK_URL")
+        try:
+            os.environ["SLACK_WEBHOOK_URL"] = (
+                "https://hooks.slack.com/services/T00/B00/SECRETTOKEN123"
+            )
+            from config.settings import get_settings
+
+            get_settings.cache_clear()
+            status, payload, _ = self._request("/api/integrations")
+            self.assertEqual(status, 200)
+            assert isinstance(payload, dict)
+            slack = payload["slack"]
+            self.assertTrue(slack["configured"])
+            self.assertIn("…", slack["webhook_masked"])
+            self.assertNotIn("SECRETTOKEN123", slack["webhook_masked"])
+            self.assertEqual(payload["alert_rules"]["margin_threshold_pct"], 20)
+        finally:
+            if previous is None:
+                os.environ.pop("SLACK_WEBHOOK_URL", None)
+            else:
+                os.environ["SLACK_WEBHOOK_URL"] = previous
+            from config.settings import get_settings
+
+            get_settings.cache_clear()
 
     def test_bids_endpoint_uf_filter(self) -> None:
         status, payload, _ = self._request(

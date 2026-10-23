@@ -893,5 +893,98 @@ class FlowTests(unittest.TestCase):
         self.assertIn("Nenhuma contratação ativa", outcome.text)
 
 
+class AutoScannerTests(unittest.TestCase):
+    def test_margin_exceeds_threshold_strict(self) -> None:
+        from src.modules.bidding.auto_scanner import margin_exceeds_threshold
+
+        self.assertFalse(margin_exceeds_threshold(Decimal("20.00")))
+        self.assertTrue(margin_exceeds_threshold(Decimal("20.01")))
+        self.assertFalse(margin_exceeds_threshold(None))
+
+    def test_scan_alerts_only_above_20_pct(self) -> None:
+        from src.modules.bidding.auto_scanner import scan_and_alert
+        from src.modules.bidding.pncp_client import BiddingScan
+        from src.modules.bidding.slack_notifier import SlackDispatchResult
+
+        high = _notice(
+            "SCAN-HIGH",
+            "Aquisição de 10 notebooks",
+            value="60000.00",
+        )  # custo 45000 → margem 25%
+        mid = _notice(
+            "SCAN-MID",
+            "Aquisição de 10 notebooks",
+            value="52000.00",
+        )  # ~13.46% — abaixo do limiar estrito >20%
+        low = _notice(
+            "SCAN-LOW",
+            "Aquisição de 10 notebooks",
+            value="47000.00",
+        )  # ~4%
+
+        class ScannerPncp:
+            def __init__(self) -> None:
+                self.calls: list[str] = []
+
+            def buscar_periodo(self, q: str = "", **_kwargs):
+                self.calls.append(q)
+                return BiddingScan(items=[high, mid, low], pages_read=1, truncated=False)
+
+        posted: list[str] = []
+
+        def fake_dispatch(notice, **_kwargs):
+            posted.append(notice.control_number)
+            return SlackDispatchResult(
+                ok=True,
+                notified=True,
+                control_number=notice.control_number,
+            )
+
+        client = ScannerPncp()
+        report = scan_and_alert(
+            keywords=["notebook"],
+            pncp_client=client,  # type: ignore[arg-type]
+            dispatcher=fake_dispatch,
+            max_pages=1,
+        )
+        self.assertEqual(client.calls, ["notebook"])
+        self.assertEqual(report.evaluated, 3)
+        self.assertEqual(len(report.hits), 1)
+        self.assertEqual(report.hits[0].notice.control_number, "SCAN-HIGH")
+        self.assertTrue(report.hits[0].dispatched)
+        self.assertEqual(posted, ["SCAN-HIGH"])
+        self.assertEqual(report.alerted, 1)
+
+    def test_scan_dry_run_skips_dispatch(self) -> None:
+        from src.modules.bidding.auto_scanner import scan_and_alert
+        from src.modules.bidding.pncp_client import BiddingScan
+
+        high = _notice(
+            "SCAN-DRY",
+            "Aquisição de 10 notebooks",
+            value="60000.00",
+        )
+
+        class ScannerPncp:
+            def buscar_periodo(self, q: str = "", **_kwargs):
+                return BiddingScan(items=[high], pages_read=1)
+
+        called = {"n": 0}
+
+        def boom(*_a, **_k):
+            called["n"] += 1
+            raise AssertionError("dispatcher não deve ser chamado em dry-run")
+
+        report = scan_and_alert(
+            keywords=["notebook"],
+            pncp_client=ScannerPncp(),  # type: ignore[arg-type]
+            dispatcher=boom,
+            dry_run=True,
+        )
+        self.assertEqual(len(report.hits), 1)
+        self.assertFalse(report.hits[0].dispatched)
+        self.assertEqual(called["n"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

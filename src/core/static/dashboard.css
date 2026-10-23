@@ -32,7 +32,7 @@ body {
 }
 
 body {
-  padding: 2rem clamp(1rem, 3.5vw, 2.75rem) 3.25rem;
+  padding: 0;
   position: relative;
   overflow-x: hidden;
 }
@@ -97,44 +97,275 @@ body {
   box-shadow: var(--shadow);
 }
 
-.top-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.55rem 0.75rem;
-  align-items: center;
-  margin-bottom: 1.25rem;
-  animation: rise 0.5s ease-out both;
+.app-shell {
+  display: grid;
+  grid-template-columns: minmax(15.5rem, 17.5rem) minmax(0, 1fr);
+  min-height: 100vh;
+  gap: 0;
 }
 
-.top-tab {
-  width: auto;
-  min-width: 0;
-  padding: 0.55rem 1rem;
-  border-radius: 999px;
-  border: 1px solid var(--line);
-  background: rgba(0, 0, 0, 0.28);
+.sidebar {
+  position: sticky;
+  top: 0;
+  align-self: start;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  padding: 1.35rem 1rem 1.5rem;
+  border-radius: 0;
+  border-left: none;
+  border-top: none;
+  border-bottom: none;
+  animation: rise 0.45s ease-out both;
+  z-index: 2;
+}
+
+.sidebar-brand .brand {
+  font-size: 1.55rem;
+  margin: 0;
+}
+
+.sidebar-product {
+  margin: 0.2rem 0 0;
+  font-size: 0.72rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
   color: var(--muted);
-  font-size: 0.86rem;
   font-weight: 600;
-  letter-spacing: 0.02em;
+}
+
+.sidebar-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  flex: 1;
+}
+
+.nav-item {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  width: 100%;
+  text-align: left;
+  padding: 0.72rem 0.85rem;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.88rem;
+  font-weight: 600;
   cursor: pointer;
   transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
 }
 
-.top-tab:hover {
+.nav-item:hover {
   color: var(--ink);
+  background: rgba(255, 255, 255, 0.04);
   filter: none;
   transform: none;
 }
 
-.top-tab.is-active {
-  color: #14100a;
-  background: linear-gradient(180deg, var(--accent-bright), var(--accent));
-  border-color: transparent;
+.nav-item.is-active {
+  color: var(--ink);
+  border-color: var(--line);
+  background: linear-gradient(
+    135deg,
+    rgba(196, 168, 110, 0.16),
+    rgba(16, 24, 38, 0.55)
+  );
 }
 
-.top-tabs .source-pill {
-  margin-left: auto;
+.nav-ico {
+  font-size: 1rem;
+  line-height: 1;
+  width: 1.25rem;
+  text-align: center;
+}
+
+.sidebar .source-pill {
+  margin-top: auto;
+  text-align: left;
+  max-width: none;
+  border-radius: 10px;
+}
+
+.main-stage {
+  padding: 1.5rem clamp(1rem, 2.8vw, 2.35rem) 3rem;
+  min-width: 0;
+  animation: rise 0.55s ease-out both;
+}
+
+.view-panel[hidden] {
+  display: none !important;
+}
+
+.panel-header {
+  margin-bottom: 1.25rem;
+}
+
+.panel-header h1 {
+  font-family: var(--font-display);
+  font-size: clamp(1.55rem, 2.6vw, 2rem);
+  letter-spacing: -0.02em;
+  text-transform: none;
+  font-weight: 600;
+  color: var(--accent-bright);
+}
+
+.panel-header .ghost {
+  margin-top: 0.85rem;
+  width: auto;
+  min-width: 0;
+  padding: 0.55rem 1rem;
+}
+
+.kanban {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.85rem;
+  align-items: start;
+}
+
+.kanban-col {
+  padding: 0.85rem;
+  border-radius: var(--radius);
+  min-height: 18rem;
+}
+
+.kanban-col h2 {
+  margin: 0 0 0.75rem;
+  font-size: 0.78rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.kanban-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  min-height: 4rem;
+}
+
+.kanban-card {
+  padding: 0.75rem 0.8rem;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: rgba(0, 0, 0, 0.28);
+  display: grid;
+  gap: 0.4rem;
+}
+
+.kanban-card .kc-title {
+  margin: 0;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.35;
+}
+
+.kanban-card .kc-meta {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.kanban-card .kc-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.2rem;
+}
+
+.kanban-card .kc-actions button,
+.kanban-card .kc-actions a {
+  width: auto;
+  min-width: 0;
+  padding: 0.35rem 0.55rem;
+  font-size: 0.72rem;
+  border-radius: 7px;
+}
+
+.kanban-empty {
+  margin: 0;
+  padding: 0.85rem 0.4rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+  text-align: center;
+}
+
+.settings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.9rem;
+}
+
+.settings-card {
+  padding: 1.15rem 1.2rem;
+  border-radius: var(--radius);
+}
+
+.settings-card h2 {
+  margin: 0 0 0.55rem;
+  font-family: var(--font-display);
+  font-size: 1.25rem;
+  color: var(--accent-bright);
+  font-weight: 600;
+}
+
+.settings-meta {
+  margin: 0 0 0.65rem;
+  color: var(--ink);
+  font-size: 0.95rem;
+}
+
+.settings-webhook {
+  margin: 0 0 0.55rem;
+  display: grid;
+  gap: 0.25rem;
+}
+
+.settings-label {
+  font-size: 0.7rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.settings-webhook code,
+.settings-meta code {
+  font-size: 0.82rem;
+  color: var(--signal);
+  word-break: break-all;
+}
+
+.settings-hint {
+  margin: 0.55rem 0 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  line-height: 1.45;
+}
+
+.alert-stub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+  padding: 0.65rem 0.75rem;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: rgba(0, 0, 0, 0.22);
+  font-size: 0.9rem;
+  color: var(--ink);
+}
+
+.alert-stub input {
+  width: auto;
+  min-width: 0;
+  accent-color: var(--accent);
 }
 
 .hero-banner {
@@ -1008,7 +1239,38 @@ a {
   line-height: 1.45;
 }
 
+@media (max-width: 1100px) {
+  .kanban {
+    grid-template-columns: 1fr;
+  }
+
+  .settings-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 @media (max-width: 980px) {
+  .app-shell {
+    grid-template-columns: 1fr;
+  }
+
+  .sidebar {
+    position: relative;
+    height: auto;
+    border-right: none;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .sidebar-nav {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+
+  .nav-item {
+    width: auto;
+    flex: 1 1 10rem;
+  }
+
   .filters {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -1035,20 +1297,14 @@ a {
     grid-template-columns: 1fr;
   }
 
-  .top-tabs .source-pill {
-    margin-left: 0;
-    width: 100%;
-    text-align: left;
-  }
-
   .filters .sort-field {
     grid-column: span 1;
   }
 }
 
 @media (max-width: 640px) {
-  body {
-    padding: 1.2rem 0.85rem 2rem;
+  .main-stage {
+    padding: 1.1rem 0.85rem 2rem;
   }
 
   .metrics {

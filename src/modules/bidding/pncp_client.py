@@ -904,11 +904,15 @@ def _as_datetime(value: object) -> datetime | None:
     return parsed.astimezone(BRASILIA)
 
 
+# Alinhado a `default_date_window`: vazio ≠ hoje (hoje esvazia resultados).
+_EMPTY_DATA_FINAL_HORIZON_DAYS = 60
+
+
 def window_bounds(data_inicial: str, data_final: str) -> tuple[date, date]:
     """Janela local (filtros / orquestrador). Independente dos params HTTP da proposta.
 
     `data_inicial` vazia = sem limite inferior (não estrangula a busca).
-    `data_final` vazia = hoje (Brasília).
+    `data_final` vazia = hoje + 60 dias (Brasília) — não aplica filtro retroativo.
     """
     end_raw = (data_final or "").strip()
     start_raw = (data_inicial or "").strip()
@@ -916,7 +920,7 @@ def window_bounds(data_inicial: str, data_final: str) -> tuple[date, date]:
     end = (
         datetime.strptime(format_pncp_date(end_raw), "%Y%m%d").date()
         if end_raw
-        else current
+        else current + timedelta(days=_EMPTY_DATA_FINAL_HORIZON_DAYS)
     )
     if start_raw:
         start = datetime.strptime(format_pncp_date(start_raw), "%Y%m%d").date()

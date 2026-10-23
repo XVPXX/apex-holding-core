@@ -77,6 +77,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     }
                 )
                 return
+            if path == "/api/integrations":
+                self._handle_integrations()
+                return
             if path == "/api/bids":
                 self._handle_bids(parse_qs(parsed.query))
                 return
@@ -114,8 +117,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A003
         LOGGER.info("%s - %s", self.address_string(), format % args)
 
+    def _handle_integrations(self) -> None:
+        """Status de integrações (Slack mascarado — nunca expõe o segredo completo)."""
+        self._send_json(integrations_status())
+
     def _handle_bids(self, query: dict[str, list[str]]) -> None:
-        # data_inicial padrão vazio (não estrangular); data_final = hoje.
+        # data_inicial padrão vazio; data_final padrão = hoje + 60 dias (YYYYMMDD).
         _, data_final_default = default_date_window()
         data_final = (_first(query, "data_final", data_final_default) or "").strip()
         if not data_final:
@@ -438,6 +445,53 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         server.server_close()
     return 0
+
+
+def integrations_status() -> dict[str, Any]:
+    """Resumo seguro das integrações (webhook Slack mascarado)."""
+    configured = False
+    masked = ""
+    status = "ausente"
+    detail = "SLACK_WEBHOOK_URL não definida no ambiente."
+    try:
+        from config.settings import get_settings
+
+        settings = get_settings()
+        if settings.slack_webhook_url is not None:
+            raw = settings.slack_webhook_url.get_secret_value()
+            configured = True
+            masked = mask_webhook_url(raw)
+            status = "configurado"
+            detail = "Webhook carregado do ambiente (valor mascarado)."
+    except SettingsError as exc:
+        status = "erro"
+        detail = str(exc)
+    return {
+        "ok": True,
+        "slack": {
+            "configured": configured,
+            "status": status,
+            "webhook_masked": masked,
+            "detail": detail,
+        },
+        "alert_rules": {
+            "margin_threshold_pct": 20,
+            "description": (
+                "Alertas do auto_scanner quando margem bruta estimada > 20%."
+            ),
+            "editable": False,
+        },
+    }
+
+
+def mask_webhook_url(url: str) -> str:
+    """Mostra apenas o início/fim do webhook — nunca o segredo completo."""
+    text = (url or "").strip()
+    if not text:
+        return ""
+    if len(text) <= 16:
+        return text[:4] + "…" + text[-2:]
+    return text[:28] + "…" + text[-6:]
 
 
 def _dashboard_debug_enabled() -> bool:

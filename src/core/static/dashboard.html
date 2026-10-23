@@ -16,213 +16,331 @@
     <div class="atmosphere" aria-hidden="true"></div>
     <div class="grain" aria-hidden="true"></div>
 
-    <nav class="top-tabs" role="tablist" aria-label="Navegação principal">
-      <button
-        type="button"
-        class="top-tab is-active"
-        id="tab-explore"
-        role="tab"
-        aria-selected="true"
-        data-tab="explore"
-      >
-        Explorar
-      </button>
-      <button
-        type="button"
-        class="top-tab"
-        id="tab-favorites"
-        role="tab"
-        aria-selected="false"
-        data-tab="favorites"
-      >
-        Minhas Licitações Favoritas
-      </button>
-      <p class="source-pill" id="summary" aria-live="polite">Pronto para buscar</p>
-    </nav>
+    <div class="app-shell">
+      <aside class="sidebar glass" aria-label="Navegação Apex">
+        <div class="sidebar-brand">
+          <p class="brand">Apex Holding</p>
+          <p class="sidebar-product">Bidding Intelligence</p>
+        </div>
+        <nav class="sidebar-nav" role="navigation">
+          <button
+            type="button"
+            class="nav-item is-active"
+            id="nav-radar"
+            data-view="radar"
+            aria-current="page"
+          >
+            <span class="nav-ico" aria-hidden="true">🔍</span>
+            Radar de Licitações
+          </button>
+          <button
+            type="button"
+            class="nav-item"
+            id="nav-favorites"
+            data-view="favorites"
+          >
+            <span class="nav-ico" aria-hidden="true">⭐</span>
+            Minhas Favoritas
+          </button>
+          <button
+            type="button"
+            class="nav-item"
+            id="nav-pipeline"
+            data-view="pipeline"
+          >
+            <span class="nav-ico" aria-hidden="true">📊</span>
+            Pipeline de Pregões
+          </button>
+          <button
+            type="button"
+            class="nav-item"
+            id="nav-settings"
+            data-view="settings"
+          >
+            <span class="nav-ico" aria-hidden="true">⚙️</span>
+            Configurações &amp; Agentes
+          </button>
+        </nav>
+        <p class="source-pill" id="summary" aria-live="polite">Pronto para buscar</p>
+      </aside>
 
-    <header class="hero-banner" id="hero-banner">
-      <div class="hero-copy">
-        <p class="brand">Apex Holding</p>
-        <h1>Apex Bidding Intelligence</h1>
-        <p class="lede">
-          Inteligência comercial multisectorial sobre editais do PNCP — busca sob
-          demanda, arbitragem de margem e favoritos locais.
-        </p>
-      </div>
-      <form class="hero-search glass" id="hero-search" autocomplete="off">
-        <label class="sr-only" for="search">Busca</label>
-        <input
-          id="search"
-          type="search"
-          placeholder="tecnologia, obras, saúde, veículos…"
-          autocomplete="off"
-        />
-        <label class="sr-only" for="uf">UF</label>
-        <select id="uf" aria-label="UF">
-          <option value="">Todas as UFs</option>
-          <option value="AC">AC</option>
-          <option value="AL">AL</option>
-          <option value="AP">AP</option>
-          <option value="AM">AM</option>
-          <option value="BA">BA</option>
-          <option value="CE">CE</option>
-          <option value="DF">DF</option>
-          <option value="ES">ES</option>
-          <option value="GO">GO</option>
-          <option value="MA">MA</option>
-          <option value="MT">MT</option>
-          <option value="MS">MS</option>
-          <option value="MG">MG</option>
-          <option value="PA">PA</option>
-          <option value="PB">PB</option>
-          <option value="PR">PR</option>
-          <option value="PE">PE</option>
-          <option value="PI">PI</option>
-          <option value="RJ">RJ</option>
-          <option value="RN">RN</option>
-          <option value="RS">RS</option>
-          <option value="RO">RO</option>
-          <option value="RR">RR</option>
-          <option value="SC">SC</option>
-          <option value="SP">SP</option>
-          <option value="SE">SE</option>
-          <option value="TO">TO</option>
-        </select>
-        <button type="submit" id="reload">Buscar</button>
-      </form>
-    </header>
+      <main class="main-stage" id="main-stage">
+        <!-- Radar -->
+        <section class="view-panel is-active" id="view-radar" data-view="radar">
+          <header class="hero-banner" id="hero-banner">
+            <div class="hero-copy">
+              <p class="brand">Apex Holding</p>
+              <h1>Apex Bidding Intelligence</h1>
+              <p class="lede">
+                Radar comercial multisectorial sobre editais do PNCP — busca sob
+                demanda, arbitragem de margem e pipeline local.
+              </p>
+            </div>
+            <form class="hero-search glass" id="hero-search" autocomplete="off">
+              <label class="sr-only" for="search">Busca</label>
+              <input
+                id="search"
+                type="search"
+                placeholder="tecnologia, obras, saúde, veículos…"
+                autocomplete="off"
+              />
+              <label class="sr-only" for="uf">UF</label>
+              <select id="uf" aria-label="UF">
+                <option value="">Todas as UFs</option>
+                <option value="AC">AC</option>
+                <option value="AL">AL</option>
+                <option value="AP">AP</option>
+                <option value="AM">AM</option>
+                <option value="BA">BA</option>
+                <option value="CE">CE</option>
+                <option value="DF">DF</option>
+                <option value="ES">ES</option>
+                <option value="GO">GO</option>
+                <option value="MA">MA</option>
+                <option value="MT">MT</option>
+                <option value="MS">MS</option>
+                <option value="MG">MG</option>
+                <option value="PA">PA</option>
+                <option value="PB">PB</option>
+                <option value="PR">PR</option>
+                <option value="PE">PE</option>
+                <option value="PI">PI</option>
+                <option value="RJ">RJ</option>
+                <option value="RN">RN</option>
+                <option value="RS">RS</option>
+                <option value="RO">RO</option>
+                <option value="RR">RR</option>
+                <option value="SC">SC</option>
+                <option value="SP">SP</option>
+                <option value="SE">SE</option>
+                <option value="TO">TO</option>
+              </select>
+              <button type="submit" id="reload">Buscar</button>
+            </form>
+          </header>
 
-    <section class="metrics" id="metrics" aria-label="Indicadores">
-      <div class="metric glass">
-        <span class="metric-label">Exibidas</span>
-        <strong id="metric-matched">0</strong>
-      </div>
-      <div class="metric glass">
-        <span class="metric-label">Ativas</span>
-        <strong id="metric-active">0</strong>
-      </div>
-      <div class="metric glass">
-        <span class="metric-label">Estados</span>
-        <strong id="metric-ufs">0</strong>
-      </div>
-      <div class="metric glass">
-        <span class="metric-label">Valor estimado</span>
-        <strong id="metric-value">R$&nbsp;0,00</strong>
-      </div>
-    </section>
+          <section class="metrics" id="metrics" aria-label="Indicadores">
+            <div class="metric glass">
+              <span class="metric-label">Exibidas</span>
+              <strong id="metric-matched">0</strong>
+            </div>
+            <div class="metric glass">
+              <span class="metric-label">Ativas</span>
+              <strong id="metric-active">0</strong>
+            </div>
+            <div class="metric glass">
+              <span class="metric-label">Estados</span>
+              <strong id="metric-ufs">0</strong>
+            </div>
+            <div class="metric glass">
+              <span class="metric-label">Valor estimado</span>
+              <strong id="metric-value">R$&nbsp;0,00</strong>
+            </div>
+          </section>
 
-    <section class="filters glass" id="filters-panel" aria-label="Filtros avançados">
-      <label>
-        Status
-        <select id="status">
-          <option value="all">Todos</option>
-          <option value="active" selected>Ativas</option>
-          <option value="closed">Encerradas</option>
-        </select>
-      </label>
-      <label>
-        Valor mín. (R$)
-        <input id="min_value" type="number" min="0" step="0.01" placeholder="0" inputmode="decimal" />
-      </label>
-      <label>
-        Valor máx. (R$)
-        <input id="max_value" type="number" min="0" step="0.01" placeholder="—" inputmode="decimal" />
-      </label>
-      <label class="sort-field">
-        Ordenar
-        <select id="sort">
-          <option value="close_asc" selected>
-            Encerramento (mais urgentes)
-          </option>
-          <option value="value_desc">Valor (maior primeiro)</option>
-        </select>
-      </label>
-      <label>
-        Data inicial
-        <input id="data_inicial" type="date" />
-      </label>
-      <label>
-        Data final
-        <input id="data_final" type="date" />
-      </label>
-      <input id="favorites_only" type="checkbox" hidden />
-    </section>
+          <section class="filters glass" id="filters-panel" aria-label="Filtros avançados">
+            <label>
+              Status
+              <select id="status">
+                <option value="all">Todos</option>
+                <option value="active" selected>Ativas</option>
+                <option value="closed">Encerradas</option>
+              </select>
+            </label>
+            <label>
+              Valor mín. (R$)
+              <input id="min_value" type="number" min="0" step="0.01" placeholder="0" inputmode="decimal" />
+            </label>
+            <label>
+              Valor máx. (R$)
+              <input id="max_value" type="number" min="0" step="0.01" placeholder="—" inputmode="decimal" />
+            </label>
+            <label class="sort-field">
+              Ordenar
+              <select id="sort">
+                <option value="close_asc" selected>
+                  Encerramento (mais urgentes)
+                </option>
+                <option value="value_desc">Valor (maior primeiro)</option>
+              </select>
+            </label>
+            <label>
+              Data inicial
+              <input id="data_inicial" type="date" />
+            </label>
+            <label>
+              Data final
+              <input id="data_final" type="date" />
+            </label>
+            <input id="favorites_only" type="checkbox" hidden />
+          </section>
 
-    <section class="quick-chips" id="chips-panel" aria-label="Atalhos por macro-categoria">
-      <p class="chips-label">Atalhos</p>
-      <div class="chips" id="search-chips">
-        <button
-          type="button"
-          class="chip"
-          data-q="tecnologia informática notebook computador software"
-        >
-          Tecnologia &amp; TI
-        </button>
-        <button
-          type="button"
-          class="chip"
-          data-q="obras engenharia construção reforma"
-        >
-          Obras &amp; Engenharia
-        </button>
-        <button
-          type="button"
-          class="chip"
-          data-q="veículos automóveis autopeças"
-        >
-          Veículos &amp; Autopeças
-        </button>
-        <button
-          type="button"
-          class="chip"
-          data-q="saúde medicamentos insumos hospitalar"
-        >
-          Saúde &amp; Insumos
-        </button>
-        <button
-          type="button"
-          class="chip"
-          data-q="serviços gerais limpeza vigilância"
-        >
-          Serviços Gerais
-        </button>
-      </div>
-    </section>
+          <section class="quick-chips" id="chips-panel" aria-label="Atalhos por macro-categoria">
+            <p class="chips-label">Atalhos</p>
+            <div class="chips" id="search-chips">
+              <button
+                type="button"
+                class="chip"
+                data-q="tecnologia informática notebook computador software"
+              >
+                Tecnologia &amp; TI
+              </button>
+              <button
+                type="button"
+                class="chip"
+                data-q="obras engenharia construção reforma"
+              >
+                Obras &amp; Engenharia
+              </button>
+              <button
+                type="button"
+                class="chip"
+                data-q="veículos automóveis autopeças"
+              >
+                Veículos &amp; Autopeças
+              </button>
+              <button
+                type="button"
+                class="chip"
+                data-q="saúde medicamentos insumos hospitalar"
+              >
+                Saúde &amp; Insumos
+              </button>
+              <button
+                type="button"
+                class="chip"
+                data-q="serviços gerais limpeza vigilância"
+              >
+                Serviços Gerais
+              </button>
+            </div>
+          </section>
 
-    <section class="favorites-banner glass" id="favorites-banner" hidden>
-      <div>
-        <h2>Minhas Licitações Favoritas</h2>
-        <p>Editais salvos neste navegador (localStorage). Clique ★ na lista para gerenciar.</p>
-      </div>
-      <button type="button" class="ghost" id="clear-favorites">Limpar favoritos</button>
-    </section>
+          <section class="table-wrap glass" aria-label="Lista de licitações">
+            <table id="bids-table">
+              <thead>
+                <tr>
+                  <th class="fav-col" title="Favoritos">★</th>
+                  <th>Controle</th>
+                  <th>Resumo</th>
+                  <th>Órgão</th>
+                  <th>UF</th>
+                  <th>Valor</th>
+                  <th>Encerramento</th>
+                  <th>Status</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="bids-body">
+                <tr>
+                  <td colspan="9" class="empty">
+                    Use a busca ou um atalho para carregar oportunidades no PNCP.
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </section>
+        </section>
 
-    <section class="table-wrap glass" aria-label="Lista de licitações">
-      <table id="bids-table">
-        <thead>
-          <tr>
-            <th class="fav-col" title="Favoritos">★</th>
-            <th>Controle</th>
-            <th>Resumo</th>
-            <th>Órgão</th>
-            <th>UF</th>
-            <th>Valor</th>
-            <th>Encerramento</th>
-            <th>Status</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody id="bids-body">
-          <tr>
-            <td colspan="9" class="empty">
-              Use a busca ou um atalho para carregar oportunidades no PNCP.
-            </td>
-          </tr>
-        </tbody>
-      </table>
-    </section>
+        <!-- Favorites -->
+        <section class="view-panel" id="view-favorites" data-view="favorites" hidden>
+          <header class="panel-header">
+            <h1>Minhas Favoritas</h1>
+            <p class="lede">
+              Editais salvos neste navegador (localStorage). Clique ★ na lista do Radar
+              para gerenciar.
+            </p>
+            <button type="button" class="ghost" id="clear-favorites">Limpar favoritos</button>
+          </header>
+          <section class="table-wrap glass" aria-label="Favoritos">
+            <table id="favorites-table">
+              <thead>
+                <tr>
+                  <th class="fav-col">★</th>
+                  <th>Controle</th>
+                  <th>Resumo</th>
+                  <th>Órgão</th>
+                  <th>UF</th>
+                  <th>Valor</th>
+                  <th>Encerramento</th>
+                  <th>Status</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="favorites-body">
+                <tr>
+                  <td colspan="9" class="empty">Nenhum favorito salvo.</td>
+                </tr>
+              </tbody>
+            </table>
+          </section>
+        </section>
 
-    <p id="error" class="error" hidden></p>
+        <!-- Pipeline Kanban -->
+        <section class="view-panel" id="view-pipeline" data-view="pipeline" hidden>
+          <header class="panel-header">
+            <h1>Pipeline de Pregões</h1>
+            <p class="lede">
+              Funil comercial local: Identificada · Cotada · Proposta Enviada
+              (persistido em localStorage).
+            </p>
+          </header>
+          <div class="kanban" id="kanban-board" aria-label="Funil de pregões">
+            <div class="kanban-col glass" data-stage="identificada">
+              <h2>Identificada</h2>
+              <div class="kanban-cards" id="kanban-identificada"></div>
+            </div>
+            <div class="kanban-col glass" data-stage="cotada">
+              <h2>Cotada</h2>
+              <div class="kanban-cards" id="kanban-cotada"></div>
+            </div>
+            <div class="kanban-col glass" data-stage="proposta">
+              <h2>Proposta Enviada</h2>
+              <div class="kanban-cards" id="kanban-proposta"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Settings -->
+        <section class="view-panel" id="view-settings" data-view="settings" hidden>
+          <header class="panel-header">
+            <h1>Configurações &amp; Agentes</h1>
+            <p class="lede">
+              Integrações e regras de alerta dos agentes de monitoramento.
+            </p>
+          </header>
+          <div class="settings-grid">
+            <article class="settings-card glass" id="slack-card">
+              <h2>Slack</h2>
+              <p class="settings-meta" id="slack-status">Carregando…</p>
+              <p class="settings-webhook">
+                <span class="settings-label">Webhook</span>
+                <code id="slack-webhook-masked">—</code>
+              </p>
+              <p class="settings-hint" id="slack-detail"></p>
+            </article>
+            <article class="settings-card glass" id="alerts-card">
+              <h2>Regras de alerta</h2>
+              <p class="settings-meta">
+                Margem mínima para despacho do
+                <code>auto_scanner</code>:
+                <strong id="alert-threshold">&gt; 20%</strong>
+              </p>
+              <label class="alert-stub">
+                Notificar no Slack quando margem &gt; 20%
+                <input type="checkbox" id="alert-rule-margin" checked disabled />
+              </label>
+              <p class="settings-hint">
+                Regra gerenciada via env/settings do worker CLI — edição na UI em breve.
+              </p>
+            </article>
+          </div>
+        </section>
+
+        <p id="error" class="error" hidden></p>
+      </main>
+    </div>
+
     <script src="/static/dashboard.js"></script>
   </body>
 </html>

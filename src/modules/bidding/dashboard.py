@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Literal
 from urllib.parse import unquote
@@ -842,14 +842,19 @@ def _optional_money(value: str | Decimal | None, *, field: str) -> Decimal | Non
     return amount
 
 
-def default_date_window(*, today: date | None = None) -> tuple[str, str]:
-    """Janela padrão da UI/API: data inicial vazia; data final = hoje (Brasília).
+# Horizonte padrão da DATA FINAL na UI/API (não usar "hoje" — esvazia resultados).
+DEFAULT_DATA_FINAL_HORIZON_DAYS = 60
 
-    Lista ativa: status `recebendo_proposta` / encerramento >= hoje
-    (`somente_ativas`). Não pré-preenche data inicial (evita estrangular resultados).
+
+def default_date_window(*, today: date | None = None) -> tuple[str, str]:
+    """Janela padrão da UI/API: data inicial vazia; data final = hoje + 60 dias.
+
+    Formato PNCP `YYYYMMDD` (Brasília). Não pré-preenche data inicial (evita
+    estrangular resultados). Lista ativa ainda usa status/`somente_ativas`.
     """
     current = today or datetime.now(BRASILIA).date()
-    return "", current.strftime("%Y%m%d")
+    end = current + timedelta(days=DEFAULT_DATA_FINAL_HORIZON_DAYS)
+    return "", end.strftime("%Y%m%d")
 
 
 def _fmt_dt(value: datetime | None) -> str | None:

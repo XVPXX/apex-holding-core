@@ -3,7 +3,16 @@ Central Infrastructure, Automations, MCP Servers & Integrations for Apex Holding
 
 ## Bidding dashboard
 
-SaaS PNCP ops UI (**Apex Bidding Intelligence**): multisector hero search + explicit 27-UF select, favorites tab, macro-category chips, value/sort filters, financial arbitration (qty × unit cost + market sources), Grok margin audit, Slack dispatch.
+SaaS PNCP ops UI (**Apex Bidding Intelligence**) with a navigable left sidebar:
+
+| View | Role |
+|------|------|
+| 🔍 Radar de Licitações | Advanced search (UF, term, value range) + macro-category chips |
+| ⭐ Minhas Favoritas | Saved favorites (`localStorage`) |
+| 📊 Pipeline de Pregões | Kanban: Identificada · Cotada · Proposta Enviada (`localStorage`) |
+| ⚙️ Configurações & Agentes | Slack webhook status (masked) + alert-rule stub |
+
+Financial arbitration (qty × unit cost + market sources), Grok margin audit, Slack dispatch.
 
 ```bash
 python3 -m src.core.dashboard_app
@@ -21,19 +30,41 @@ APEX_PNCP_SIMULATE=1 python3 -m src.core.dashboard_app 0.0.0.0 8080
 
 | Route | Role |
 |-------|------|
-| `GET /` | List view — hero + UF select; tabs Explorar / Minhas Licitações Favoritas; no auto-fetch |
+| `GET /` | SaaS shell — sidebar + Radar / Favoritas / Pipeline / Config |
 | `GET /bidding/<id>` | Detail view — full object, deadlines, **Painel de Arbitragem Financeira**, Auditar, Despachar Slack |
 | `GET /api/bids` | Filtered list JSON (`search`, `uf`, `status`, `min_value`, `max_value`, `sort`, dates, optional `it_only`, `mode`) |
 | `GET /api/bids/<id>` | Single notice JSON (full `object_text` + executive summary + `arbitration`) |
+| `GET /api/integrations` | Slack webhook **masked** status + alert-rule metadata (never full secret) |
 | `POST /api/audit` | Grok audit (3 points + margin %) + refreshed arbitration. Needs `XAI_API_KEY`; 503 if missing |
 | `POST /api/dispatch` | Slack opportunity summary (link, value, margin, deadlines). Needs `SLACK_WEBHOOK_URL`; 503 if missing |
 | `GET /api/health` | Liveness + `pncp_mode` |
 
 List rows expose `executive_summary` (not the long raw object). Summaries use a fast heuristic by default (qty + product parsing) with disk/memory cache. Optional Grok summaries: `APEX_SUMMARY_GROK=1` (still cached; list stays fast after the first fill).
 
-The list UI does **not** call `/api/bids` on open — metrics stay zeroed until Buscar, Enter, or a macro chip. **Data inicial** defaults empty (does not strangle results); **data final** defaults to today. Active bids (`recebendo_proposta`) with proposal closing date ≥ today. When `search` and/or `uf` is set, `/api/bids` calls the PNCP portal search API with native `?q=<term>` and `&uf=<UF>` (server-side state filter), scanning up to **5 pages**. Without search/UF, it uses `/contratacoes/proposta` with **`dataFinal` + optional `uf`/`q` only** (never `dataInicial`, which triggered government 400s). List/search is **multisector** (`it_only` default off; no “Somente TI” checkbox). Macro chips: Tecnologia & TI · Obras & Engenharia · Veículos & Autopeças · Saúde & Insumos · Serviços Gerais. `sort=close_asc` (urgent first) or `sort=value_desc`. Favorites in `localStorage`. Debug/logs badge only with `APEX_DASHBOARD_DEBUG=1`.
+The Radar UI does **not** call `/api/bids` on open — metrics stay zeroed until Buscar, Enter, or a macro chip. **Data inicial** defaults empty (does not strangle results); **data final** defaults to **today + 60 days** (`YYYYMMDD`). Active bids (`recebendo_proposta`) with proposal closing date ≥ today. When `search` and/or `uf` is set, `/api/bids` calls the PNCP portal search API with native `?q=<term>` and `&uf=<UF>` (server-side state filter), scanning up to **5 pages**. Without search/UF, it uses `/contratacoes/proposta` with **`dataFinal` + optional `uf`/`q` only** (never `dataInicial`, which triggered government 400s). List/search is **multisector** (`it_only` default off; no “Somente TI” checkbox). Macro chips: Tecnologia & TI · Obras & Engenharia · Veículos & Autopeças · Saúde & Insumos · Serviços Gerais. `sort=close_asc` (urgent first) or `sort=value_desc`. Favorites + pipeline in `localStorage`. Debug/logs badge only with `APEX_DASHBOARD_DEBUG=1`.
 
 Arbitration: **Custo Total = Σ (Qtd × Preço Unitário)**; **Margem Bruta % = ((Valor Edital − Custo Total) / Valor Edital) × 100**. Detail panel lists consulted market sources (Kabum / Mercado Livre / Amazon — reference catalog URLs, not live purchase links).
+
+### Background monitor (`auto_scanner`)
+
+Cron/CLI worker that scans PNCP for strategic keywords, estimates gross margin via `market_matcher`, and dispatches Slack alerts when estimated margin **> 20%**. Secrets only from env/settings (`SLACK_WEBHOOK_URL`).
+
+```bash
+# Dry-run (no Slack)
+python3 -m src.modules.bidding.auto_scanner --dry-run
+
+# Live alert run (needs SLACK_WEBHOOK_URL)
+python3 -m src.modules.bidding.auto_scanner --keywords notebook impressora --uf SP --max-pages 2
+
+# Optional: APEX_SCANNER_KEYWORDS=notebook,computador,software
+# Optional: APEX_PUBLIC_BASE_URL=https://your-host  (detail links in Slack)
+```
+
+Example crontab (every hour):
+
+```cron
+0 * * * * cd /path/to/apex-holding-core && python3 -m src.modules.bidding.auto_scanner >> /var/log/apex-scanner.log 2>&1
+```
 
 ### PNCP modes
 
