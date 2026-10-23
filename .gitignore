@@ -222,3 +222,8 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Apex bidding SQLite cache (local PNCP notices)
+var/
+*.sqlite3
+*.sqlite3-journal

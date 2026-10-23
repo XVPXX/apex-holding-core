@@ -1,3 +1,4 @@
 python-dotenv>=1.0.1,<2
 requests>=2.32.5,<3
 pydantic>=2.10.0,<3
+sqlalchemy>=2.0.0,<3

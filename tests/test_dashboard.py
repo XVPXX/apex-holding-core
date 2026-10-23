@@ -213,12 +213,19 @@ class DashboardFilterTests(unittest.TestCase):
         clear_summary_cache()
         self._tmpdir = tempfile.TemporaryDirectory()
         os.environ["APEX_SUMMARY_CACHE_DIR"] = self._tmpdir.name
+        # PNCP-path unit tests: desliga SQLite local-first (coberto em test_db_cache).
+        self._prev_db_disable = os.environ.get("APEX_BIDDING_DB_DISABLE")
+        os.environ["APEX_BIDDING_DB_DISABLE"] = "1"
 
     def tearDown(self) -> None:
         clear_notice_index()
         clear_summary_cache()
         self._tmpdir.cleanup()
         os.environ.pop("APEX_SUMMARY_CACHE_DIR", None)
+        if self._prev_db_disable is None:
+            os.environ.pop("APEX_BIDDING_DB_DISABLE", None)
+        else:
+            os.environ["APEX_BIDDING_DB_DISABLE"] = self._prev_db_disable
 
     def test_notice_status_and_search(self) -> None:
         active = _notice("A1", "Aquisição de notebooks")
@@ -867,12 +874,18 @@ class DashboardHttpTests(unittest.TestCase):
         clear_summary_cache()
         self._tmpdir = tempfile.TemporaryDirectory()
         os.environ["APEX_SUMMARY_CACHE_DIR"] = self._tmpdir.name
+        self._prev_db_disable = os.environ.get("APEX_BIDDING_DB_DISABLE")
+        os.environ["APEX_BIDDING_DB_DISABLE"] = "1"
 
     def tearDown(self) -> None:
         clear_notice_index()
         clear_summary_cache()
         self._tmpdir.cleanup()
         os.environ.pop("APEX_SUMMARY_CACHE_DIR", None)
+        if self._prev_db_disable is None:
+            os.environ.pop("APEX_BIDDING_DB_DISABLE", None)
+        else:
+            os.environ["APEX_BIDDING_DB_DISABLE"] = self._prev_db_disable
 
     def _request(
         self,

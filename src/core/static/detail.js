@@ -137,7 +137,10 @@
     if (item.source) bits.push(`fonte ${item.source}`);
     els.meta.textContent = bits.join(" · ");
     els.open.textContent = formatDt(item.proposal_open_at);
-    els.close.textContent = formatDt(item.proposal_close_at);
+    const closeBase = formatDt(item.proposal_close_at);
+    const cd = (item.countdown_label || "").trim();
+    els.close.textContent =
+      cd && cd !== "—" ? (closeBase !== "—" ? `${closeBase} · ${cd}` : cd) : closeBase;
     const statusLabel = item.status === "active" ? "Ativa" : item.status === "closed" ? "Encerrada" : item.status_name || "—";
     els.status.innerHTML = `<span class="badge ${item.status === "active" ? "active" : "closed"}">${escapeHtml(statusLabel)}</span>`;
     els.agency.textContent = item.agency_name || "—";

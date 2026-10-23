@@ -12,6 +12,7 @@ from urllib.parse import unquote
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from src.modules.bidding.db_cache import BiddingDbCache, countdown_fields
 from src.modules.bidding.filters import (
     filter_it_opportunities,
     fold_text,
@@ -47,7 +48,7 @@ LOGGER = logging.getLogger("src.modules.bidding.dashboard")
 
 StatusFilter = Literal["all", "active", "closed"]
 SortMode = Literal["close_asc", "value_desc"]
-DataSource = Literal["live", "cache", "sim"]
+DataSource = Literal["live", "cache", "sim", "sqlite"]
 DashboardMode = Literal["live", "cache", "sim", "auto"]
 
 _NOTICE_LOCK = threading.Lock()
@@ -88,6 +89,8 @@ class DashboardRow(BaseModel):
     estimated_value: str | None = None
     proposal_open_at: str | None = None
     proposal_close_at: str | None = None
+    seconds_remaining: int | None = None
+    countdown_label: str = ""
     source_url: str = ""
     matched_terms: tuple[str, ...] = Field(default_factory=tuple)
     detail_path: str = ""
@@ -143,6 +146,8 @@ class NoticeDetail(BaseModel):
     estimated_value: str | None = None
     proposal_open_at: str | None = None
     proposal_close_at: str | None = None
+    seconds_remaining: int | None = None
+    countdown_label: str = ""
     source_url: str = ""
     matched_terms: tuple[str, ...] = Field(default_factory=tuple)
     detail_path: str = ""
@@ -289,6 +294,7 @@ def serialize_notice(
         agency_name=notice.agency_name,
         uf=notice.uf,
     )
+    countdown = countdown_fields(notice.proposal_close_at)
     return DashboardRow(
         control_number=notice.control_number,
         executive_summary=summary.text,
@@ -302,6 +308,8 @@ def serialize_notice(
         estimated_value=value,
         proposal_open_at=_fmt_dt(notice.proposal_open_at),
         proposal_close_at=_fmt_dt(notice.proposal_close_at),
+        seconds_remaining=countdown["seconds_remaining"],  # type: ignore[arg-type]
+        countdown_label=str(countdown["countdown_label"] or ""),
         source_url=notice.source_url,
         matched_terms=notice.matched_terms,
         detail_path=detail_path_for(notice.control_number),
@@ -330,6 +338,7 @@ def serialize_notice_detail(
         agency_name=notice.agency_name,
         uf=notice.uf,
     )
+    countdown = countdown_fields(notice.proposal_close_at)
     return NoticeDetail(
         control_number=notice.control_number,
         executive_summary=summary.text,
@@ -345,6 +354,8 @@ def serialize_notice_detail(
         estimated_value=value,
         proposal_open_at=_fmt_dt(notice.proposal_open_at),
         proposal_close_at=_fmt_dt(notice.proposal_close_at),
+        seconds_remaining=countdown["seconds_remaining"],  # type: ignore[arg-type]
+        countdown_label=str(countdown["countdown_label"] or ""),
         source_url=notice.source_url,
         matched_terms=notice.matched_terms,
         detail_path=detail_path_for(notice.control_number),
@@ -509,25 +520,26 @@ def load_dashboard(
     today: date | None = None,
     mode: DashboardMode | str | None = None,
     grok_client: GrokClient | None = None,
+    db_cache: BiddingDbCache | None = None,
+    prefer_sqlite: bool = True,
 ) -> DashboardResult:
-    """Consulta o PNCP (ou cache/sim) e devolve linhas filtradas para a UI.
+    """Lista avisos: **SQLite local primeiro** (alvo <50ms), senão PNCP live.
 
     Com termo (`filters.search`): busca nativa do portal (`?q=` + `&uf=` opcional,
     **sem datas no HTTP**) até `DEEP_QUERY_MAX_PAGES`. Com UF **sem** termo:
     paginação em `/contratacoes/proposta?uf=&dataFinal=` até `PROPOSTA_MAX_PAGES`.
     Sem termo nem UF: varredura de propostas abertas (mesmo endpoint).
 
-    `live` (padrão) e `auto`: **nunca** caem para mocks `sim`. Em falha PNCP
-    propagam o erro (HTTP 502/503 no servidor). `auto` ainda pode usar cache
-    HTTP do cliente quando disponível. `sim`/`cache` só quando explicitamente
-    pedidos via env ou `mode=`.
+    Quando o cache SQLite tem dados, **não** chama a rede (preenchido pelo
+    `pncp_sync_worker`). Cache vazio → fetch live opcional + upsert no SQLite.
+    `live`/`auto`: **nunca** caem para mocks `sim`. `sim` só via env/`mode=`.
     """
     if filters.status not in ("all", "active", "closed"):
         raise PncpError("status deve ser all, active ou closed.")
     resolved = resolve_dashboard_mode(
         mode if isinstance(mode, str) or mode is None else str(mode)
     )
-    # Busca nativa `?q=` — não re-filtrar termo em memória.
+    # Busca nativa `?q=` — não re-filtrar termo em memória (só no caminho live).
     term_query = bool((filters.search or "").strip())
     if resolved == "sim":
         return _result_from_notices(
@@ -542,9 +554,36 @@ def load_dashboard(
             grok_client=grok_client,
         )
 
+    cache = db_cache if db_cache is not None else _default_db_cache()
+    if prefer_sqlite and cache is not None:
+        try:
+            cached_count = cache.count_notices()
+        except Exception as exc:  # pragma: no cover - disk/engine guardrail
+            LOGGER.warning("dashboard.sqlite_unavailable error=%s", exc)
+            cached_count = 0
+        if cached_count > 0:
+            # Pool local: filtros finos em memória (datas/valor/status). Sem rede.
+            notices = cache.query(
+                search=filters.search or "",
+                uf=filters.uf or "",
+            )
+            # Sem termo no SQL → local_search aplica matches_search; com termo
+            # no query SQL já restringimos, mas ainda aplicamos filtros de status etc.
+            return _result_from_notices(
+                notices,
+                filters,
+                today=today,
+                source="sqlite",
+                mode=resolved,
+                pages_read=0,
+                truncated=False,
+                local_search=True,
+                grok_client=grok_client,
+                fallback_reason=None,
+            )
+
     client = pncp_client or PncpClient(use_cache=True)
     # live / auto / cache: falha PNCP → erro claro (sem swap silencioso para sim).
-    # Cache HTTP read-through continua dentro do PncpClient quando houver disco.
     try:
         scan = _fetch_scan(client, filters, today=today)
     except (PncpRateLimitError, PncpConnectionError, PncpError) as exc:
@@ -554,6 +593,12 @@ def load_dashboard(
             exc,
         )
         raise
+    # Popula SQLite para as próximas leituras instantâneas.
+    if cache is not None and scan.items:
+        try:
+            cache.upsert_notices(scan.items)
+        except Exception as exc:  # pragma: no cover
+            LOGGER.warning("dashboard.sqlite_upsert_failed error=%s", exc)
     source: DataSource = _map_scan_source(scan.source)
     return _result_from_scan(
         scan,
@@ -575,6 +620,7 @@ def load_notice_detail(
     data_inicial: str | None = None,
     data_final: str | None = None,
     grok_client: GrokClient | None = None,
+    db_cache: BiddingDbCache | None = None,
 ) -> NoticeDetail:
     """Resolve um edital pelo número de controle para a página de detalhe."""
     key = unquote((control_number or "").strip())
@@ -589,6 +635,21 @@ def load_notice_detail(
             source="cache",
             grok_client=grok_client,
         )
+
+    cache = db_cache if db_cache is not None else _default_db_cache()
+    if cache is not None:
+        try:
+            cached = cache.get_by_control(key)
+        except Exception as exc:  # pragma: no cover
+            LOGGER.warning("dashboard.sqlite_detail_failed error=%s", exc)
+            cached = None
+        if cached is not None:
+            return serialize_notice_detail(
+                cached,
+                today=today,
+                source="sqlite",
+                grok_client=grok_client,
+            )
 
     filters = DashboardFilters(
         data_inicial=(data_inicial or "").strip(),
@@ -796,6 +857,17 @@ def _result_from_notices(
 
 def _env_truthy(name: str) -> bool:
     return (os.getenv(name) or "").strip().casefold() in ("1", "true", "yes", "on")
+
+
+def _default_db_cache() -> BiddingDbCache | None:
+    """Abre o SQLite padrão; retorna None se desabilitado via env."""
+    if _env_truthy("APEX_BIDDING_DB_DISABLE"):
+        return None
+    try:
+        return BiddingDbCache()
+    except Exception as exc:  # pragma: no cover
+        LOGGER.warning("dashboard.sqlite_init_failed error=%s", exc)
+        return None
 
 
 def parse_dashboard_date(value: str | None) -> str:

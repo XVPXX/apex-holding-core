@@ -68,6 +68,30 @@ Example crontab (every hour):
 0 * * * * cd /path/to/apex-holding-core && python3 -m src.modules.bidding.auto_scanner >> /var/log/apex-scanner.log 2>&1
 ```
 
+### Local SQLite cache + sync worker
+
+`GET /api/bids` reads the **local SQLite cache first** (target &lt; 50ms when populated). The background worker fills/updates the DB from live PNCP (timeout 30s, **no** silent `sim` fallback).
+
+```bash
+# Sync keywords (default strategic set) + optional UF sweeps
+python3 -m src.modules.bidding.pncp_sync_worker --keywords notebook ssd --ufs MG SP --max-pages 3
+
+# Only UF proposta pagination
+python3 -m src.modules.bidding.pncp_sync_worker --no-keywords --ufs MG RJ --uf-max-pages 5
+
+# Custom DB path
+APEX_BIDDING_DB_PATH=/var/lib/apex/bidding_cache.sqlite3 \
+  python3 -m src.modules.bidding.pncp_sync_worker --keywords notebook
+```
+
+Example crontab (every 30 minutes):
+
+```cron
+*/30 * * * * cd /path/to/apex-holding-core && python3 -m src.modules.bidding.pncp_sync_worker --ufs MG SP --max-pages 3 >> /var/log/apex-pncp-sync.log 2>&1
+```
+
+List/detail rows include `seconds_remaining` and `countdown_label` from official `proposal_close_at` / data de encerramento.
+
 ### PNCP modes
 
 | Env var | Effect |
@@ -76,6 +100,9 @@ Example crontab (every hour):
 | `APEX_PNCP_MODE=auto` | Live + disk cache on 429/connection; **never** sim |
 | `APEX_PNCP_MODE=cache` | Prefer HTTP cache; still no silent sim on hard miss |
 | `APEX_PNCP_MODE=sim` / `APEX_PNCP_SIMULATE=1` | Local simulated notices (offline/dev **only**) |
+| `APEX_BIDDING_DB_PATH` | SQLite file for local notice cache (default `var/bidding_cache.sqlite3`) |
+| `APEX_BIDDING_DB_DISABLE=1` | Skip SQLite local-first (force live PNCP path) |
+| `APEX_SYNC_UFS` | Comma-separated UFs for `pncp_sync_worker` when `--ufs` omitted |
 | `PNCP_CACHE_TTL_SECONDS` / `PNCP_CACHE_DIR` | HTTP response cache |
 | `APEX_SUMMARY_CACHE_DIR` / `APEX_SUMMARY_CACHE_TTL` | Executive summary cache |
 | `APEX_DASHBOARD_DEBUG=1` | Show top debug/logs badge on the list UI |
