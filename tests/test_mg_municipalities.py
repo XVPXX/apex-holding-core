@@ -52,8 +52,10 @@ class MgMunicipalitiesTests(unittest.TestCase):
             query="cam",
         )
         self.assertEqual(payload["uf"], "SP")
-        self.assertEqual(payload["source"], "cache")
-        self.assertEqual(payload["names"], ["Campinas"])
+        self.assertIn("cache", payload["source"])
+        self.assertIn("ibge_lite", payload["source"])
+        self.assertTrue(payload["free_text"])
+        self.assertIn("Campinas", payload["names"])
 
 
 if __name__ == "__main__":

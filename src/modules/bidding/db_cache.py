@@ -1,14 +1,19 @@
-"""Camada local SQLite (SQLAlchemy) para avisos PNCP — leitura rápida do dashboard."""
+"""Camada local SQLite (SQLAlchemy) para avisos PNCP — leitura rápida do dashboard.
+
+Também persiste Favoritas e Pipeline Kanban (funil comercial) e aplica TTL
+configurável (`APEX_CACHE_TTL_DAYS`) com proteção a controles favoritos/pipeline.
+"""
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Sequence
 
 from sqlalchemy import (
     DateTime,
@@ -17,18 +22,26 @@ from sqlalchemy import (
     Text,
     create_engine,
     delete,
+    event,
     func,
     select,
 )
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
+from src.modules.bidding.pipeline_kanban import (
+    DEFAULT_PIPELINE_STAGE,
+    PIPELINE_STAGES,
+    normalize_pipeline_stage,
+)
 from src.modules.bidding.pncp_client import BRASILIA, BiddingNotice
 
 LOGGER = logging.getLogger("src.modules.bidding.db_cache")
 
 # Env: caminho absoluto ou relativo do arquivo SQLite (gitignored).
 DB_PATH_ENV = "APEX_BIDDING_DB_PATH"
+CACHE_TTL_DAYS_ENV = "APEX_CACHE_TTL_DAYS"
+DEFAULT_CACHE_TTL_DAYS = 30
 DEFAULT_DB_RELATIVE = Path("var") / "bidding_cache.sqlite3"
 
 _ENGINE_LOCK = threading.Lock()
@@ -65,6 +78,52 @@ class CachedNoticeRow(Base):
     )
 
 
+class FavoriteRow(Base):
+    """Favoritas do funil comercial (persistência server-side)."""
+
+    __tablename__ = "bidding_favorites"
+
+    control_number: Mapped[str] = mapped_column(String(128), primary_key=True)
+    agency_name: Mapped[str] = mapped_column(String(512), default="")
+    uf: Mapped[str] = mapped_column(String(8), default="")
+    municipality: Mapped[str] = mapped_column(String(256), default="")
+    estimated_value: Mapped[Decimal | None] = mapped_column(Numeric(18, 2), nullable=True)
+    proposal_close_at: Mapped[str] = mapped_column(String(64), default="")
+    executive_summary: Mapped[str] = mapped_column(Text, default="")
+    detail_path: Mapped[str] = mapped_column(String(512), default="")
+    status: Mapped[str] = mapped_column(String(32), default="active")
+    meta_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(BRASILIA),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(BRASILIA),
+    )
+
+
+class PipelineCardRow(Base):
+    """Cards do Pipeline Kanban (colunas canônicas)."""
+
+    __tablename__ = "bidding_pipeline"
+
+    control_number: Mapped[str] = mapped_column(String(128), primary_key=True)
+    stage: Mapped[str] = mapped_column(String(64), default=DEFAULT_PIPELINE_STAGE)
+    agency_name: Mapped[str] = mapped_column(String(512), default="")
+    uf: Mapped[str] = mapped_column(String(8), default="")
+    municipality: Mapped[str] = mapped_column(String(256), default="")
+    estimated_value: Mapped[Decimal | None] = mapped_column(Numeric(18, 2), nullable=True)
+    executive_summary: Mapped[str] = mapped_column(Text, default="")
+    detail_path: Mapped[str] = mapped_column(String(512), default="")
+    meta_json: Mapped[str] = mapped_column(Text, default="{}")
+    position: Mapped[int] = mapped_column(default=0)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(BRASILIA),
+    )
+
+
 def default_db_path() -> Path:
     """Resolve o caminho do SQLite: `APEX_BIDDING_DB_PATH` ou `var/bidding_cache.sqlite3`."""
     configured = (os.getenv(DB_PATH_ENV) or "").strip()
@@ -81,12 +140,36 @@ def default_db_path() -> Path:
         return fallback.resolve()
 
 
+def cache_ttl_days(raw: str | None = None) -> int:
+    """TTL em dias para purge de avisos órfãos (`APEX_CACHE_TTL_DAYS`, default 30)."""
+    text_value = (raw if raw is not None else os.getenv(CACHE_TTL_DAYS_ENV) or "").strip()
+    if not text_value:
+        return DEFAULT_CACHE_TTL_DAYS
+    try:
+        days = int(text_value)
+    except ValueError:
+        LOGGER.warning("db_cache.invalid_ttl value=%s using_default=%s", text_value, DEFAULT_CACHE_TTL_DAYS)
+        return DEFAULT_CACHE_TTL_DAYS
+    return max(1, days)
+
+
 def _sqlite_url(path: Path) -> str:
     return f"sqlite:///{path}"
 
 
+def _enable_sqlite_wal(dbapi_conn: Any, _connection_record: Any) -> None:
+    """WAL reduz risco de corrupção sob cron + dashboard concorrentes."""
+    try:
+        cursor = dbapi_conn.cursor()
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA busy_timeout=5000")
+        cursor.close()
+    except Exception:  # pragma: no cover - best effort
+        LOGGER.debug("db_cache.wal_pragma_failed", exc_info=True)
+
+
 def get_engine(db_path: str | Path | None = None) -> Engine:
-    """Engine SQLite thread-safe (check_same_thread=False) com create_all."""
+    """Engine SQLite thread-safe (check_same_thread=False) com create_all + WAL."""
     path = Path(db_path).expanduser().resolve() if db_path else default_db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     key = str(path)
@@ -98,6 +181,7 @@ def get_engine(db_path: str | Path | None = None) -> Engine:
                 connect_args={"check_same_thread": False},
                 pool_pre_ping=True,
             )
+            event.listen(engine, "connect", _enable_sqlite_wal)
             Base.metadata.create_all(engine)
             _ENGINES[key] = engine
             LOGGER.info("db_cache.ready path=%s", key)
@@ -110,6 +194,34 @@ def reset_engines() -> None:
         for engine in _ENGINES.values():
             engine.dispose()
         _ENGINES.clear()
+
+
+def _meta_dumps(meta: dict[str, Any] | None) -> str:
+    if not meta:
+        return "{}"
+    try:
+        return json.dumps(meta, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        return "{}"
+
+
+def _meta_loads(raw: str | None) -> dict[str, Any]:
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _optional_decimal(value: object) -> Decimal | None:
+    if value is None or value == "":
+        return None
+    try:
+        return Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return None
 
 
 class BiddingDbCache:
@@ -192,16 +304,17 @@ class BiddingDbCache:
         *,
         search: str = "",
         uf: str = "",
+        ufs: Sequence[str] | None = None,
         limit: int | None = None,
     ) -> list[BiddingNotice]:
-        """Consulta local com filtros leves (UF + LIKE no texto). Filtros finos ficam no dashboard."""
+        """Consulta local com filtros leves (UF(s) + LIKE no texto). Filtros finos ficam no dashboard."""
         from sqlalchemy import or_
 
         with self.session() as session:
             stmt = select(CachedNoticeRow)
-            cleaned_uf = (uf or "").strip().upper()
-            if cleaned_uf and cleaned_uf not in ("ALL", "*"):
-                stmt = stmt.where(CachedNoticeRow.uf == cleaned_uf)
+            uf_set = _normalize_uf_set(uf=uf, ufs=ufs)
+            if uf_set:
+                stmt = stmt.where(CachedNoticeRow.uf.in_(sorted(uf_set)))
             term = (search or "").strip()
             if term:
                 like = f"%{term}%"
@@ -223,6 +336,303 @@ class BiddingDbCache:
         with self.session() as session:
             session.execute(delete(CachedNoticeRow))
             session.commit()
+
+    # —— Favoritas ——
+
+    def list_favorites(self) -> list[dict[str, Any]]:
+        with self.session() as session:
+            rows = session.scalars(
+                select(FavoriteRow).order_by(FavoriteRow.updated_at.desc())
+            ).all()
+            return [_favorite_to_dict(row) for row in rows]
+
+    def add_favorite(
+        self,
+        control_number: str,
+        *,
+        meta: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        key = (control_number or "").strip()
+        if not key:
+            return None
+        now = datetime.now(BRASILIA)
+        payload = dict(meta or {})
+        with self.session() as session:
+            row = session.get(FavoriteRow, key)
+            if row is None:
+                row = FavoriteRow(control_number=key, created_at=now)
+                session.add(row)
+            row.agency_name = str(payload.get("agency_name") or row.agency_name or "")
+            row.uf = str(payload.get("uf") or row.uf or "").strip().upper()
+            row.municipality = str(payload.get("municipality") or row.municipality or "")
+            if "estimated_value" in payload or row.estimated_value is None:
+                row.estimated_value = _optional_decimal(payload.get("estimated_value"))
+            row.proposal_close_at = str(
+                payload.get("proposal_close_at") or row.proposal_close_at or ""
+            )
+            row.executive_summary = str(
+                payload.get("executive_summary") or row.executive_summary or ""
+            )
+            row.detail_path = str(
+                payload.get("detail_path")
+                or row.detail_path
+                or f"/bidding/{key}"
+            )
+            row.status = str(payload.get("status") or row.status or "active")
+            # Preserve extra keys in meta_json
+            existing_meta = _meta_loads(row.meta_json)
+            existing_meta.update(
+                {
+                    k: v
+                    for k, v in payload.items()
+                    if k
+                    not in {
+                        "control_number",
+                        "agency_name",
+                        "uf",
+                        "municipality",
+                        "estimated_value",
+                        "proposal_close_at",
+                        "executive_summary",
+                        "detail_path",
+                        "status",
+                    }
+                }
+            )
+            row.meta_json = _meta_dumps(existing_meta)
+            row.updated_at = now
+            session.commit()
+            return _favorite_to_dict(row)
+
+    def remove_favorite(self, control_number: str) -> bool:
+        key = (control_number or "").strip()
+        if not key:
+            return False
+        with self.session() as session:
+            row = session.get(FavoriteRow, key)
+            if row is None:
+                return False
+            session.delete(row)
+            session.commit()
+            return True
+
+    def clear_favorites(self) -> int:
+        with self.session() as session:
+            count = int(session.scalar(select(func.count()).select_from(FavoriteRow)) or 0)
+            session.execute(delete(FavoriteRow))
+            session.commit()
+            return count
+
+    def is_favorite(self, control_number: str) -> bool:
+        key = (control_number or "").strip()
+        if not key:
+            return False
+        with self.session() as session:
+            return session.get(FavoriteRow, key) is not None
+
+    def migrate_favorites(self, items: Sequence[dict[str, Any]]) -> int:
+        """Upsert em lote (migração one-shot do localStorage)."""
+        written = 0
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            control = str(item.get("control_number") or "").strip()
+            if not control:
+                continue
+            if self.add_favorite(control, meta=item):
+                written += 1
+        return written
+
+    # —— Pipeline Kanban ——
+
+    def list_pipeline(self) -> dict[str, dict[str, Any]]:
+        with self.session() as session:
+            rows = session.scalars(
+                select(PipelineCardRow).order_by(
+                    PipelineCardRow.stage.asc(),
+                    PipelineCardRow.position.asc(),
+                    PipelineCardRow.updated_at.desc(),
+                )
+            ).all()
+            return {row.control_number: _pipeline_to_dict(row) for row in rows}
+
+    def upsert_pipeline_card(
+        self,
+        control_number: str,
+        *,
+        stage: str = DEFAULT_PIPELINE_STAGE,
+        meta: dict[str, Any] | None = None,
+        position: int | None = None,
+    ) -> dict[str, Any] | None:
+        key = (control_number or "").strip()
+        if not key:
+            return None
+        canonical = normalize_pipeline_stage(stage)
+        now = datetime.now(BRASILIA)
+        payload = dict(meta or {})
+        with self.session() as session:
+            row = session.get(PipelineCardRow, key)
+            if row is None:
+                row = PipelineCardRow(control_number=key)
+                session.add(row)
+            row.stage = canonical
+            row.agency_name = str(payload.get("agency_name") or row.agency_name or "")
+            row.uf = str(payload.get("uf") or row.uf or "").strip().upper()
+            row.municipality = str(payload.get("municipality") or row.municipality or "")
+            if "estimated_value" in payload or row.estimated_value is None:
+                row.estimated_value = _optional_decimal(payload.get("estimated_value"))
+            row.executive_summary = str(
+                payload.get("executive_summary")
+                or payload.get("object_preview")
+                or row.executive_summary
+                or ""
+            )
+            row.detail_path = str(
+                payload.get("detail_path")
+                or row.detail_path
+                or f"/bidding/{key}"
+            )
+            existing_meta = _meta_loads(row.meta_json)
+            existing_meta.update(
+                {
+                    k: v
+                    for k, v in payload.items()
+                    if k
+                    not in {
+                        "control_number",
+                        "stage",
+                        "agency_name",
+                        "uf",
+                        "municipality",
+                        "estimated_value",
+                        "executive_summary",
+                        "object_preview",
+                        "detail_path",
+                        "position",
+                    }
+                }
+            )
+            row.meta_json = _meta_dumps(existing_meta)
+            if position is not None:
+                row.position = int(position)
+            row.updated_at = now
+            session.commit()
+            return _pipeline_to_dict(row)
+
+    def move_pipeline_card(
+        self,
+        control_number: str,
+        stage: str,
+        *,
+        position: int | None = None,
+    ) -> dict[str, Any] | None:
+        key = (control_number or "").strip()
+        if not key:
+            return None
+        with self.session() as session:
+            row = session.get(PipelineCardRow, key)
+            if row is None:
+                return None
+            row.stage = normalize_pipeline_stage(stage)
+            if position is not None:
+                row.position = int(position)
+            row.updated_at = datetime.now(BRASILIA)
+            session.commit()
+            return _pipeline_to_dict(row)
+
+    def remove_pipeline_card(self, control_number: str) -> bool:
+        key = (control_number or "").strip()
+        if not key:
+            return False
+        with self.session() as session:
+            row = session.get(PipelineCardRow, key)
+            if row is None:
+                return False
+            session.delete(row)
+            session.commit()
+            return True
+
+    def migrate_pipeline(self, cards: dict[str, Any] | Sequence[dict[str, Any]]) -> int:
+        """Upsert em lote a partir do mapa localStorage (control → entry)."""
+        entries: list[dict[str, Any]]
+        if isinstance(cards, dict):
+            entries = []
+            for key, value in cards.items():
+                if isinstance(value, dict):
+                    entry = dict(value)
+                    entry.setdefault("control_number", key)
+                    entries.append(entry)
+                else:
+                    entries.append({"control_number": key, "stage": DEFAULT_PIPELINE_STAGE})
+        else:
+            entries = [item for item in cards if isinstance(item, dict)]
+        written = 0
+        for entry in entries:
+            control = str(entry.get("control_number") or "").strip()
+            if not control:
+                continue
+            stage = str(entry.get("stage") or DEFAULT_PIPELINE_STAGE)
+            if self.upsert_pipeline_card(control, stage=stage, meta=entry):
+                written += 1
+        return written
+
+    def protected_control_numbers(self) -> set[str]:
+        """Controles em Favoritas ou Pipeline — nunca purgados pelo TTL."""
+        with self.session() as session:
+            favs = set(session.scalars(select(FavoriteRow.control_number)).all())
+            pipes = set(session.scalars(select(PipelineCardRow.control_number)).all())
+            return {str(c).strip() for c in (favs | pipes) if str(c).strip()}
+
+    def purge_expired_notices(
+        self,
+        *,
+        ttl_days: int | None = None,
+        now: datetime | None = None,
+    ) -> dict[str, int]:
+        """Remove avisos com `updated_at` mais antigo que TTL, exceto favoritos/pipeline.
+
+        Retorna contagens: scanned, protected, deleted.
+        """
+        days = cache_ttl_days(None if ttl_days is None else str(ttl_days))
+        if ttl_days is not None:
+            days = max(1, int(ttl_days))
+        current = now or datetime.now(BRASILIA)
+        if current.tzinfo is None:
+            current = current.replace(tzinfo=BRASILIA)
+        cutoff = current - timedelta(days=days)
+        protected = self.protected_control_numbers()
+        deleted = 0
+        scanned = 0
+        with self.session() as session:
+            rows = list(session.scalars(select(CachedNoticeRow)).all())
+            scanned = len(rows)
+            for row in rows:
+                updated = row.updated_at
+                if updated is None:
+                    continue
+                if updated.tzinfo is None:
+                    updated = updated.replace(tzinfo=BRASILIA)
+                if updated >= cutoff:
+                    continue
+                if row.control_number in protected:
+                    continue
+                session.delete(row)
+                deleted += 1
+            session.commit()
+        LOGGER.info(
+            "db_cache.purge ttl_days=%s scanned=%s protected=%s deleted=%s cutoff=%s",
+            days,
+            scanned,
+            len(protected),
+            deleted,
+            cutoff.isoformat(),
+        )
+        return {
+            "ttl_days": days,
+            "scanned": scanned,
+            "protected": len(protected),
+            "deleted": deleted,
+        }
 
     def overview(self, *, today: datetime | None = None) -> dict:
         """KPIs agregados do cache SQLite para o Dashboard home.
@@ -287,6 +697,13 @@ class BiddingDbCache:
             }
             for n in ranked
         ]
+        with self.session() as session:
+            favorites_count = int(
+                session.scalar(select(func.count()).select_from(FavoriteRow)) or 0
+            )
+            pipeline_count = int(
+                session.scalar(select(func.count()).select_from(PipelineCardRow)) or 0
+            )
         return {
             "total_count": len(notices),
             "active_count": len(active),
@@ -298,7 +715,86 @@ class BiddingDbCache:
             "active_pipeline_value": f"{active_total:.2f}" if active else "0.00",
             "last_sync": last_sync.isoformat() if last_sync else None,
             "highlights": highlights,
+            "favorites_count": favorites_count,
+            "pipeline_count": pipeline_count,
+            "cache_ttl_days": cache_ttl_days(),
         }
+
+
+def _normalize_uf_set(
+    *,
+    uf: str = "",
+    ufs: Sequence[str] | None = None,
+) -> set[str]:
+    """Conjunto de UFs para filtro SQL; vazio = sem filtro (nacional)."""
+    collected: list[str] = []
+    if ufs:
+        collected.extend(str(part or "") for part in ufs)
+    if uf:
+        collected.extend(part.strip() for part in str(uf).replace(";", ",").split(","))
+    result: set[str] = set()
+    for part in collected:
+        code = part.strip().upper()
+        if not code or code in ("ALL", "*", "BR", "BRASIL", "NATIONAL"):
+            continue
+        result.add(code)
+    return result
+
+
+def _favorite_to_dict(row: FavoriteRow) -> dict[str, Any]:
+    meta = _meta_loads(row.meta_json)
+    value = row.estimated_value
+    return {
+        "control_number": row.control_number,
+        "agency_name": row.agency_name or "",
+        "uf": row.uf or "",
+        "municipality": row.municipality or "",
+        "estimated_value": f"{value:.2f}" if value is not None else None,
+        "proposal_close_at": row.proposal_close_at or "",
+        "executive_summary": row.executive_summary or "",
+        "detail_path": row.detail_path or f"/bidding/{row.control_number}",
+        "status": row.status or "active",
+        "low_logistics_cost": bool(meta.get("low_logistics_cost")),
+        "logistics_badge": str(meta.get("logistics_badge") or ""),
+        "distance_km": meta.get("distance_km"),
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+        **{
+            k: v
+            for k, v in meta.items()
+            if k
+            not in {
+                "low_logistics_cost",
+                "logistics_badge",
+                "distance_km",
+            }
+        },
+    }
+
+
+def _pipeline_to_dict(row: PipelineCardRow) -> dict[str, Any]:
+    meta = _meta_loads(row.meta_json)
+    value = row.estimated_value
+    stage = normalize_pipeline_stage(row.stage)
+    return {
+        "control_number": row.control_number,
+        "stage": stage if stage in PIPELINE_STAGES else DEFAULT_PIPELINE_STAGE,
+        "agency_name": row.agency_name or "",
+        "uf": row.uf or "",
+        "municipality": row.municipality or "",
+        "estimated_value": f"{value:.2f}" if value is not None else None,
+        "executive_summary": row.executive_summary or "",
+        "detail_path": row.detail_path or f"/bidding/{row.control_number}",
+        "position": int(row.position or 0),
+        "low_logistics_cost": bool(meta.get("low_logistics_cost")),
+        "logistics_badge": str(meta.get("logistics_badge") or ""),
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+        **{
+            k: v
+            for k, v in meta.items()
+            if k not in {"low_logistics_cost", "logistics_badge"}
+        },
+    }
 
 
 def _row_to_notice(row: CachedNoticeRow) -> BiddingNotice:

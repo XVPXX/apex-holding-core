@@ -226,11 +226,21 @@ def matches_municipality(notice: BiddingNotice, municipality: str) -> bool:
 
 
 def matches_uf(notice: BiddingNotice, uf: str) -> bool:
-    """Filtro por UF (Estado). Vazio = todas."""
-    wanted = (uf or "").strip().casefold()
-    if not wanted or wanted in ("all", "*"):
+    """Filtro por UF (Estado). Vazio / BR / ALL = nacional. Aceita lista CSV."""
+    wanted_raw = (uf or "").strip()
+    if not wanted_raw:
         return True
-    return (notice.uf or "").strip().casefold() == wanted
+    parts = [
+        part.strip().casefold()
+        for part in wanted_raw.replace(";", ",").split(",")
+        if part.strip()
+    ]
+    if not parts:
+        return True
+    if any(part in ("all", "*", "br", "brasil", "national") for part in parts):
+        return True
+    notice_uf = (notice.uf or "").strip().casefold()
+    return notice_uf in parts
 
 
 def matches_value_range(
@@ -651,6 +661,7 @@ def load_dashboard(
             notices = cache.query(
                 search=filters.search or "",
                 uf=filters.uf or "",
+                ufs=_uf_list(filters.uf),
             )
         except Exception as exc:  # pragma: no cover - disk/engine guardrail
             LOGGER.warning("dashboard.sqlite_unavailable error=%s", exc)
@@ -724,6 +735,7 @@ def _sqlite_soft_fallback_notices(
         exact = cache.query(
             search=filters.search or "",
             uf=filters.uf or "",
+            ufs=_uf_list(filters.uf),
         )
     except Exception as exc:  # pragma: no cover
         LOGGER.warning("dashboard.sqlite_fallback_exact_failed error=%s", exc)
@@ -739,12 +751,20 @@ def _sqlite_soft_fallback_notices(
         pool = cache.query(
             search="",
             uf=filters.uf or "",
+            ufs=_uf_list(filters.uf),
             limit=_SQLITE_BEST_EFFORT_LIMIT,
         )
     except Exception as exc:  # pragma: no cover
         LOGGER.warning("dashboard.sqlite_fallback_pool_failed error=%s", exc)
         return []
     return [notice for notice in pool if matches_search(notice, term)]
+
+
+def _uf_list(uf: str | None) -> list[str] | None:
+    cleaned = _normalize_filter_ufs(uf or "")
+    if not cleaned:
+        return None
+    return [part for part in cleaned.split(",") if part]
 
 
 def _soft_sqlite_fallback_result(
@@ -941,7 +961,13 @@ def _fetch_scan(
     Datas/valores do form ficam como filtro secundário em memória.
     """
     query = sanitize_search_term(filters.search)
-    uf = (filters.uf or "").strip().upper()
+    # PNCP HTTP aceita 1 UF; multi-UF → nacional no live + filtro local matches_uf.
+    uf_filter = _normalize_filter_ufs(filters.uf or "")
+    uf_parts = [p for p in uf_filter.split(",") if p] if uf_filter else []
+    if len(uf_parts) == 1:
+        uf = uf_parts[0]
+    else:
+        uf = ""  # nacional / multi — filtra em memória
     data_final = filters.data_final or proposta_http_data_final(today=today)
     page_size = max(int(filters.tamanho_pagina or MIN_PAGE_SIZE), MIN_PAGE_SIZE)
     if query:
@@ -1272,9 +1298,7 @@ def parse_dashboard_filters(
         page_size = int(tamanho_pagina)
     except (TypeError, ValueError) as exc:
         raise PncpError("tamanho_pagina deve ser um inteiro.") from exc
-    cleaned_uf = (uf or "").strip().upper()
-    if cleaned_uf in ("ALL", "*"):
-        cleaned_uf = ""
+    cleaned_uf = _normalize_filter_ufs(uf)
     cleaned_muni = (municipality or "").strip()
     if cleaned_muni.casefold() in ("all", "*", "todas", "todos"):
         cleaned_muni = ""
@@ -1299,6 +1323,31 @@ def parse_dashboard_filters(
         max_value=parsed_max,
         sort=cleaned_sort,  # type: ignore[arg-type]
     )
+
+
+def _normalize_filter_ufs(uf: str) -> str:
+    """Normaliza UF / lista CSV. BR/ALL → '' (nacional). Preserva multi-UF ordenada."""
+    raw = (uf or "").strip().upper()
+    if not raw or raw in ("ALL", "*", "BR", "BRASIL", "NATIONAL"):
+        return ""
+    parts: list[str] = []
+    for part in raw.replace(";", ",").split(","):
+        code = part.strip().upper()
+        if not code:
+            continue
+        if code in ("ALL", "*", "BR", "BRASIL", "NATIONAL"):
+            return ""
+        if code not in parts:
+            parts.append(code)
+    return ",".join(parts)
+
+
+def primary_uf(uf: str) -> str:
+    """Primeira UF da lista (live PNCP aceita uma UF por request)."""
+    cleaned = _normalize_filter_ufs(uf)
+    if not cleaned:
+        return ""
+    return cleaned.split(",")[0]
 
 
 def _optional_money(value: str | Decimal | None, *, field: str) -> Decimal | None:

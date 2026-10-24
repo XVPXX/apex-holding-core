@@ -1,6 +1,8 @@
 (() => {
   const PIPELINE_KEY = "apex.dashboard.pipeline";
   const MARGINS_KEY = "apex.dashboard.margins";
+  /** @type {Record<string, object>} */
+  let pipelineCache = {};
 
   const els = {
     control: document.getElementById("detail-control"),
@@ -99,6 +101,7 @@
   }
 
   function readPipeline() {
+    if (pipelineCache && Object.keys(pipelineCache).length) return pipelineCache;
     try {
       const raw = localStorage.getItem(PIPELINE_KEY);
       if (!raw) return {};
@@ -109,8 +112,16 @@
     }
   }
 
-  function writePipeline(map) {
-    localStorage.setItem(PIPELINE_KEY, JSON.stringify(map));
+  async function refreshPipelineCache() {
+    try {
+      const response = await fetch("/api/pipeline");
+      const payload = await response.json();
+      if (response.ok && payload.items) {
+        pipelineCache = payload.items;
+      }
+    } catch {
+      /* soft degrade to localStorage */
+    }
   }
 
   function storeMargin(control, marginPct) {
@@ -136,7 +147,7 @@
     const control = item.control_number;
     const map = readPipeline();
     const prev = map[control] || {};
-    map[control] = {
+    const entry = {
       ...prev,
       control_number: control,
       stage: "oportunidades",
@@ -160,7 +171,22 @@
         prev.detail_path ||
         `/bidding/${encodeURIComponent(control)}`,
     };
-    writePipeline(map);
+    pipelineCache = { ...map, [control]: entry };
+    try {
+      localStorage.setItem(PIPELINE_KEY, JSON.stringify(pipelineCache));
+    } catch {
+      /* ignore */
+    }
+    fetch("/api/pipeline", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "upsert", ...entry }),
+    })
+      .then((r) => r.json())
+      .then((payload) => {
+        if (payload && payload.items) pipelineCache = payload.items;
+      })
+      .catch(() => {});
     return true;
   }
 
@@ -327,6 +353,27 @@
       els.auditBody.innerHTML = `<p class="audit-error">${escapeHtml(payload.error || "Falha na auditoria.")}</p>`;
       return;
     }
+    const alerts = Array.isArray(payload.risk_alerts) ? payload.risk_alerts : [];
+    const alertsHtml = alerts.length
+      ? `<ul class="risk-alerts">${alerts
+          .map((a) => `<li>${escapeHtml(a)}</li>`)
+          .join("")}</ul>`
+      : "";
+    const viability = payload.viability
+      ? `<p class="audit-viability">Viabilidade Grok: <strong>${escapeHtml(payload.viability)}</strong></p>`
+      : "";
+    const priceHint =
+      payload.price_suggestion_brl != null
+        ? `<div><span class="label">Lance sugerido</span><strong>${escapeHtml(money(payload.price_suggestion_brl))}</strong></div>`
+        : "";
+    const localHint =
+      payload.local_margin_pct != null
+        ? `<p class="margin-note">Margem local (arbitrage): ${escapeHtml(pct(payload.local_margin_pct))}${
+            payload.grok_margin_pct != null
+              ? ` · Grok: ${escapeHtml(pct(payload.grok_margin_pct))}`
+              : ""
+          }</p>`
+        : "";
     els.auditBody.innerHTML = `
       <div class="audit-grid">
         <article>
@@ -340,8 +387,10 @@
         <article>
           <h3>Riscos</h3>
           <p>${escapeHtml(payload.riscos || "—")}</p>
+          ${alertsHtml}
         </article>
       </div>
+      ${viability}
       <div class="margin-box">
         <div>
           <span class="label">Valor máximo do edital</span>
@@ -355,11 +404,15 @@
           <span class="label">Margem estimada</span>
           <strong class="margin-pct">${escapeHtml(pct(payload.estimated_margin_pct))}</strong>
         </div>
+        ${priceHint}
       </div>
+      ${localHint}
       <p class="margin-note">${escapeHtml(payload.margin_note || "")}</p>
       ${
         payload.model
-          ? `<p class="audit-meta"><code>${escapeHtml(payload.model)}</code> · <code>${escapeHtml(payload.completion_id || "")}</code></p>`
+          ? `<p class="audit-meta"><code>${escapeHtml(payload.model)}</code> · <code>${escapeHtml(payload.completion_id || "")}</code>${
+              payload.unified ? " · unificado" : ""
+            }</p>`
           : ""
       }
     `;
@@ -491,5 +544,7 @@
   if (els.pipelineAddBtn) {
     els.pipelineAddBtn.addEventListener("click", runPipelineAdd);
   }
-  loadDetail();
+  refreshPipelineCache().finally(() => {
+    loadDetail();
+  });
 })();

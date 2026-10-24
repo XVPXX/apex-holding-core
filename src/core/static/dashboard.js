@@ -2,10 +2,19 @@
   const FAVORITES_KEY = "apex.dashboard.favorites";
   const FAVORITES_META_KEY = "apex.dashboard.favorites.meta";
   const PIPELINE_KEY = "apex.dashboard.pipeline";
+  const MIGRATE_KEY = "apex.dashboard.serverMigrated.v1";
   const SIDEBAR_KEY = "apex.dashboard.sidebar.collapsed";
   const ALERT_RULES_KEY = "apex.dashboard.alertRules";
   const MARGINS_KEY = "apex.dashboard.margins";
   const MG_STATIC_PATH = "/static/data/mg-municipalities.json";
+
+  /** @type {Set<string>} */
+  let favCache = new Set();
+  /** @type {Record<string, object>} */
+  let favMetaCache = {};
+  /** @type {Record<string, object>} */
+  let pipelineCache = {};
+  let serverReady = false;
 
   const BRAZIL_UFS = [
     "AC", "AL", "AP", "AM", "BA", "CE", "DF", "ES", "GO", "MA", "MT", "MS",
@@ -268,13 +277,33 @@
 
   function ensureUfSelect() {
     if (!els.uf) return;
-    const current = els.uf.value || "";
-    const options = ['<option value="">Todas as UFs</option>'];
+    const selected = new Set(
+      Array.from(els.uf.selectedOptions || [])
+        .map((opt) => opt.value)
+        .filter(Boolean)
+    );
+    // Multi-select: Brasil = value "" (nacional). Keep multiple attribute.
+    if (!els.uf.multiple) {
+      els.uf.multiple = true;
+      els.uf.setAttribute("aria-label", "UFs (multi-seleção; vazio = Brasil)");
+      els.uf.size = Math.min(8, BRAZIL_UFS.length + 1);
+    }
+    const options = ['<option value="">Brasil (todas)</option>'];
     BRAZIL_UFS.forEach((uf) => {
-      const sel = uf === current ? " selected" : "";
+      const sel = selected.has(uf) ? " selected" : "";
       options.push(`<option value="${uf}"${sel}>${uf}</option>`);
     });
     els.uf.innerHTML = options.join("");
+  }
+
+  function selectedUfs() {
+    if (!els.uf) return [];
+    const values = Array.from(els.uf.selectedOptions || [])
+      .map((opt) => (opt.value || "").trim().toUpperCase())
+      .filter(Boolean);
+    if (!values.length) return [];
+    if (values.includes("BR") || values.includes("BRASIL")) return [];
+    return values;
   }
 
   function foldCity(value) {
@@ -366,11 +395,18 @@
 
   async function ensureMunicipalityOptions(list) {
     if (!els.municipality) return;
-    const uf = els.uf ? (els.uf.value || "").trim().toUpperCase() : "";
+    const ufs = selectedUfs();
+    const uf = ufs.length === 1 ? ufs[0] : "";
     if (uf === "MG") {
       const mg = await loadMgMunicipalities();
       lastMunicipalities = mg;
       fillMunicipalityDatalist(mg);
+      return;
+    }
+    if (uf) {
+      const names = await loadMunicipalitiesForUf(uf);
+      lastMunicipalities = names;
+      fillMunicipalityDatalist(names);
       return;
     }
     const cities = Array.isArray(list) ? list : lastMunicipalities;
@@ -383,40 +419,55 @@
     ensureMunicipalityOptions(list);
   }
 
+  async function loadMunicipalitiesForUf(uf) {
+    const code = (uf || "").trim().toUpperCase();
+    if (!code) return lastMunicipalities || [];
+    if (code === "MG") return loadMgMunicipalities();
+    try {
+      const response = await fetch(
+        `/api/geo/municipalities?uf=${encodeURIComponent(code)}&limit=80`
+      );
+      const payload = await response.json();
+      if (response.ok && Array.isArray(payload.names)) {
+        lastMunicipalities = payload.names;
+        return lastMunicipalities;
+      }
+    } catch {
+      /* ignore */
+    }
+    return lastMunicipalities || [];
+  }
+
   async function refreshMunicipalitySuggest() {
     if (!els.municipality) return;
-    const uf = els.uf ? (els.uf.value || "").trim().toUpperCase() : "";
+    const ufs = selectedUfs();
+    const uf = ufs.length === 1 ? ufs[0] : ufs.includes("MG") ? "MG" : ufs[0] || "";
     const query = els.municipality.value || "";
     let pool = lastMunicipalities;
-    if (uf === "MG") {
-      pool = await loadMgMunicipalities();
+    if (uf) {
+      pool = await loadMunicipalitiesForUf(uf);
       lastMunicipalities = pool;
     }
     const matches = filterCityNames(pool, query, 12);
-    if (!query.trim() && uf !== "MG") {
+    if (!query.trim() && uf !== "MG" && !matches.length) {
       hideMunicipalitySuggest();
       return;
     }
     showMunicipalitySuggest(matches);
   }
 
-  function readFavorites() {
+  function readLocalFavoritesLegacy() {
     try {
       const raw = localStorage.getItem(FAVORITES_KEY);
-      if (!raw) return new Set();
+      if (!raw) return [];
       const parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed)) return new Set();
-      return new Set(parsed.map((item) => String(item)));
+      return Array.isArray(parsed) ? parsed.map(String) : [];
     } catch {
-      return new Set();
+      return [];
     }
   }
 
-  function writeFavorites(set) {
-    localStorage.setItem(FAVORITES_KEY, JSON.stringify([...set]));
-  }
-
-  function readFavoritesMeta() {
+  function readLocalFavoritesMetaLegacy() {
     try {
       const raw = localStorage.getItem(FAVORITES_META_KEY);
       if (!raw) return {};
@@ -427,15 +478,108 @@
     }
   }
 
-  function writeFavoritesMeta(meta) {
-    localStorage.setItem(FAVORITES_META_KEY, JSON.stringify(meta));
+  function readLocalPipelineLegacy() {
+    try {
+      const raw = localStorage.getItem(PIPELINE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function readFavorites() {
+    return new Set(favCache);
+  }
+
+  function readFavoritesMeta() {
+    return favMetaCache;
+  }
+
+  function readPipeline() {
+    return pipelineCache;
+  }
+
+  function applyFavoritesPayload(payload) {
+    const items = Array.isArray(payload && payload.items) ? payload.items : [];
+    favCache = new Set(items.map((row) => String(row.control_number || "")).filter(Boolean));
+    favMetaCache = {};
+    items.forEach((row) => {
+      if (row && row.control_number) favMetaCache[row.control_number] = row;
+    });
+  }
+
+  function applyPipelinePayload(payload) {
+    const items = (payload && payload.items) || {};
+    pipelineCache = items && typeof items === "object" ? { ...items } : {};
+  }
+
+  async function migrateLocalStorageOnce() {
+    if (localStorage.getItem(MIGRATE_KEY) === "1") return;
+    const controls = readLocalFavoritesLegacy();
+    const meta = readLocalFavoritesMetaLegacy();
+    const favItems = controls.map((control) => ({
+      control_number: control,
+      ...(meta[control] || {}),
+    }));
+    const pipeline = readLocalPipelineLegacy();
+    try {
+      if (favItems.length) {
+        await fetch("/api/favorites/migrate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ items: favItems, controls }),
+        });
+      }
+      if (pipeline && Object.keys(pipeline).length) {
+        await fetch("/api/pipeline/migrate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ items: pipeline }),
+        });
+      }
+      localStorage.setItem(MIGRATE_KEY, "1");
+    } catch {
+      /* keep local until next boot */
+    }
+  }
+
+  async function refreshFavoritesFromServer() {
+    const response = await fetch("/api/favorites");
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
+    applyFavoritesPayload(payload);
+    return payload;
+  }
+
+  async function refreshPipelineFromServer() {
+    const response = await fetch("/api/pipeline");
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
+    applyPipelinePayload(payload);
+    return payload;
+  }
+
+  async function bootstrapServerState() {
+    await migrateLocalStorageOnce();
+    try {
+      await Promise.all([refreshFavoritesFromServer(), refreshPipelineFromServer()]);
+      serverReady = true;
+    } catch (err) {
+      console.warn("server funnel unavailable", err);
+      // Soft degrade: seed cache from localStorage so UI still works
+      const controls = readLocalFavoritesLegacy();
+      favCache = new Set(controls);
+      favMetaCache = readLocalFavoritesMetaLegacy();
+      pipelineCache = readLocalPipelineLegacy();
+    }
   }
 
   function snapshotFavorite(item) {
     const control = item.control_number || "";
     if (!control) return;
-    const meta = readFavoritesMeta();
-    meta[control] = {
+    favMetaCache[control] = {
       control_number: control,
       executive_summary: item.executive_summary || "",
       agency_name: item.agency_name || "",
@@ -449,31 +593,40 @@
       logistics_badge: item.logistics_badge || "",
       distance_km: item.distance_km != null ? item.distance_km : null,
     };
-    writeFavoritesMeta(meta);
-  }
-
-  function removeFavoriteMeta(control) {
-    const meta = readFavoritesMeta();
-    delete meta[control];
-    writeFavoritesMeta(meta);
   }
 
   function toggleFavorite(control, item) {
-    const set = readFavorites();
-    if (set.has(control)) {
-      set.delete(control);
-      removeFavoriteMeta(control);
-    } else {
-      set.add(control);
-      if (item) snapshotFavorite(item);
-      else {
-        const found = foundItem(control);
-        if (found) snapshotFavorite(found);
-      }
-      ensurePipelineEntry(control, item || foundItem(control));
+    const on = favCache.has(control);
+    if (on) {
+      favCache.delete(control);
+      delete favMetaCache[control];
+      fetch("/api/favorites", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "remove", control_number: control }),
+      })
+        .then((r) => r.json())
+        .then((payload) => {
+          if (payload && payload.items) applyFavoritesPayload(payload);
+        })
+        .catch(() => {});
+      return false;
     }
-    writeFavorites(set);
-    return set.has(control);
+    const source = item || foundItem(control) || { control_number: control };
+    snapshotFavorite(source);
+    favCache.add(control);
+    fetch("/api/favorites", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "add", ...favMetaCache[control] }),
+    })
+      .then((r) => r.json())
+      .then((payload) => {
+        if (payload && payload.items) applyFavoritesPayload(payload);
+      })
+      .catch(() => {});
+    addToPipeline(control, source);
+    return true;
   }
 
   function foundItem(control) {
@@ -503,62 +656,17 @@
     return "oportunidades";
   }
 
-  function readPipeline() {
-    try {
-      const raw = localStorage.getItem(PIPELINE_KEY);
-      if (!raw) return {};
-      const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== "object") return {};
-      const migrated = {};
-      Object.keys(parsed).forEach((key) => {
-        const entry = parsed[key];
-        if (!entry || typeof entry !== "object") {
-          migrated[key] = { control_number: key, stage: "oportunidades" };
-          return;
-        }
-        migrated[key] = {
-          ...entry,
-          control_number: entry.control_number || key,
-          stage: normalizePipelineStage(entry.stage),
-        };
-      });
-      return migrated;
-    } catch {
-      return {};
-    }
-  }
-
-  function writePipeline(map) {
-    localStorage.setItem(PIPELINE_KEY, JSON.stringify(map));
-  }
-
   function ensurePipelineEntry(control, item) {
     if (!control) return;
-    const map = readPipeline();
-    if (map[control]) return;
-    map[control] = {
-      control_number: control,
-      stage: "oportunidades",
-      executive_summary: (item && item.executive_summary) || "",
-      agency_name: (item && item.agency_name) || "",
-      uf: (item && item.uf) || "",
-      municipality: (item && item.municipality) || "",
-      estimated_value: item ? item.estimated_value : null,
-      low_logistics_cost: !!(item && item.low_logistics_cost),
-      logistics_badge: (item && item.logistics_badge) || "",
-      detail_path:
-        (item && item.detail_path) ||
-        `/bidding/${encodeURIComponent(control)}`,
-    };
-    writePipeline(map);
+    if (pipelineCache[control]) return;
+    addToPipeline(control, item);
   }
 
   function addToPipeline(control, item) {
     if (!control) return false;
     const source = item || foundItem(control) || {};
-    const map = readPipeline();
-    const prev = map[control] || {};
-    map[control] = {
+    const prev = pipelineCache[control] || {};
+    const entry = {
       ...prev,
       control_number: control,
       stage: "oportunidades",
@@ -586,14 +694,23 @@
         prev.detail_path ||
         `/bidding/${encodeURIComponent(control)}`,
     };
-    writePipeline(map);
+    pipelineCache[control] = entry;
+    fetch("/api/pipeline", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "upsert", ...entry }),
+    })
+      .then((r) => r.json())
+      .then((payload) => {
+        if (payload && payload.items) applyPipelinePayload(payload);
+      })
+      .catch(() => {});
     return true;
   }
 
   function isInPipeline(control) {
     if (!control) return false;
-    const map = readPipeline();
-    return !!map[control];
+    return !!pipelineCache[control];
   }
 
   function readMargins() {
@@ -684,17 +801,35 @@
     const canonical = normalizePipelineStage(stage);
     if (!control) return;
     ensurePipelineEntry(control, foundItem(control));
-    const next = readPipeline();
-    if (!next[control]) return;
-    next[control].stage = canonical;
-    writePipeline(next);
+    if (!pipelineCache[control]) return;
+    pipelineCache[control] = { ...pipelineCache[control], stage: canonical };
+    fetch("/api/pipeline", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ control_number: control, stage: canonical }),
+    })
+      .then((r) => r.json())
+      .then((payload) => {
+        if (payload && payload.items) applyPipelinePayload(payload);
+        renderPipeline();
+      })
+      .catch(() => renderPipeline());
     renderPipeline();
   }
 
   function removePipelineEntry(control) {
-    const map = readPipeline();
-    delete map[control];
-    writePipeline(map);
+    delete pipelineCache[control];
+    fetch("/api/pipeline", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "remove", control_number: control }),
+    })
+      .then((r) => r.json())
+      .then((payload) => {
+        if (payload && payload.items) applyPipelinePayload(payload);
+        renderPipeline();
+      })
+      .catch(() => renderPipeline());
     renderPipeline();
   }
 
@@ -859,11 +994,11 @@
     const favs = readFavorites();
     if (!rows.length) {
       els.favoritesBody.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">${idleMessage()}</td></tr>`;
-      setSummary("0 favorito(s) · localStorage");
+      setSummary("0 favorito(s) · servidor");
       return;
     }
     els.favoritesBody.innerHTML = rows.map((item) => rowHtml(item, favs)).join("");
-    setSummary(`${rows.length} favorito(s) · localStorage`);
+    setSummary(`${rows.length} favorito(s) · servidor`);
   }
 
   function renderPipeline() {
@@ -920,13 +1055,17 @@
       const node = document.getElementById(KANBAN_DOM_IDS[stage]);
       if (node) node.innerHTML = cardsHtml(byStage[stage], stage);
     });
-    setSummary(`${Object.keys(map).length} no pipeline · localStorage`);
+    setSummary(`${Object.keys(map).length} no pipeline · servidor`);
   }
 
   function renderHomeExecutiveCards(payload) {
     const highlights = (payload && payload.highlights) || [];
     if (els.homeFavorites) {
-      els.homeFavorites.textContent = String(readFavorites().size);
+      const serverFavs =
+        payload && payload.favorites_count != null
+          ? Number(payload.favorites_count)
+          : readFavorites().size;
+      els.homeFavorites.textContent = String(serverFavs);
     }
     if (els.homeTotal) els.homeTotal.textContent = String((payload && payload.total_count) || 0);
     if (els.homeActive) {
@@ -1139,8 +1278,8 @@
 
   function mayHitLivePncp() {
     const q = (els.search && els.search.value ? els.search.value : "").trim();
-    const uf = (els.uf && els.uf.value ? els.uf.value : "").trim();
-    return Boolean(q || uf);
+    const ufs = selectedUfs();
+    return Boolean(q || ufs.length);
   }
 
   function showLiveLoadingState() {
@@ -1172,15 +1311,21 @@
       }
     }
 
+    const ufs = selectedUfs();
     const params = new URLSearchParams({
       data_inicial: inputToYmd(els.dataInicial ? els.dataInicial.value : ""),
       data_final: inputToYmd(els.dataFinal ? els.dataFinal.value : ""),
       search: els.search ? els.search.value.trim() : "",
       status: els.status ? els.status.value : "active",
-      uf: els.uf ? els.uf.value.trim() : "",
       municipality: els.municipality ? els.municipality.value.trim() : "",
       sort: (els.sort && els.sort.value) || "close_asc",
     });
+    if (ufs.length === 1) {
+      params.set("uf", ufs[0]);
+    } else if (ufs.length > 1) {
+      params.set("ufs", ufs.join(","));
+      params.set("uf", ufs.join(","));
+    }
     const minVal = els.minValue ? (els.minValue.value || "").trim() : "";
     const maxVal = els.maxValue ? (els.maxValue.value || "").trim() : "";
     if (minVal) params.set("min_value", minVal);
@@ -1194,8 +1339,13 @@
       }
       hasLoaded = true;
       lastItems = payload.items || [];
+      const keepUfs = new Set(ufs);
       ensureUfSelect();
-      if (params.get("uf") && els.uf) els.uf.value = params.get("uf");
+      if (els.uf && keepUfs.size) {
+        Array.from(els.uf.options).forEach((opt) => {
+          opt.selected = keepUfs.has(opt.value);
+        });
+      }
       ensureMunicipalitySelect(payload.available_municipalities || []);
       if (params.get("municipality") && els.municipality) {
         els.municipality.value = params.get("municipality");
@@ -1303,10 +1453,15 @@
     els.uf.addEventListener("change", async () => {
       if (els.municipality) els.municipality.value = "";
       hideMunicipalitySuggest();
-      await ensureMunicipalityOptions(lastMunicipalities);
-      if ((els.uf.value || "").toUpperCase() === "MG") {
-        await refreshMunicipalitySuggest();
+      const ufs = selectedUfs();
+      const focusUf = ufs.length === 1 ? ufs[0] : "";
+      if (focusUf) {
+        const names = await loadMunicipalitiesForUf(focusUf);
+        await ensureMunicipalityOptions(names);
+      } else {
+        await ensureMunicipalityOptions([]);
       }
+      await refreshMunicipalitySuggest();
       if (hasLoaded) loadBids();
     });
   }
@@ -1393,9 +1548,14 @@
   }
 
   if (els.clearFavorites) {
-    els.clearFavorites.addEventListener("click", () => {
-      writeFavorites(new Set());
-      writeFavoritesMeta({});
+    els.clearFavorites.addEventListener("click", async () => {
+      favCache = new Set();
+      favMetaCache = {};
+      try {
+        await fetch("/api/favorites/all", { method: "DELETE" });
+      } catch {
+        /* ignore */
+      }
       setView("favorites");
     });
   }
@@ -1523,10 +1683,12 @@
     });
   }
 
-  // Boot: Dashboard home (not Radar). Dates empty. No auto /api/bids.
+  // Boot: migrate localStorage → SQLite once, then Dashboard home.
   if (els.dataInicial) els.dataInicial.value = "";
   if (els.dataFinal) els.dataFinal.value = "";
   ensureUfSelect();
   ensureMunicipalityOptions([]);
-  setView("home");
+  bootstrapServerState().finally(() => {
+    setView("home");
+  });
 })();

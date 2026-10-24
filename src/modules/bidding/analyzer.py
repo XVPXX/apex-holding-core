@@ -20,15 +20,18 @@ ANALYSIS_SYSTEM = (
 )
 ANALYSIS_MAX_TOKENS = 800
 AUDIT_SYSTEM = (
-    "Você é o analista de editais da Apex Holding (TI e suprimentos de informática). "
+    "Você é o analista de editais da Apex Holding (multisector: TI, obras, saúde, "
+    "veículos, serviços). "
     "Responda SOMENTE com JSON válido (sem markdown), em português. "
     "Não invente exigências ou prazos ausentes no texto; use 'não informado no edital' "
     "quando faltar dado. Extraia quantidades unitárias do objeto (ex.: 10 impressoras, 5 HDs). "
     "Para market_estimate_brl, calcule Custo Total = Σ (Quantidade × Preço Unitário de Mercado) "
     "em BRL; se for impossível, use null. "
-    "Margem Bruta % = ((Valor Total Edital − Custo Total) / Valor Total Edital) × 100."
+    "Margem Bruta % = ((Valor Total Edital − Custo Total) / Valor Total Edital) × 100. "
+    "Inclua risk_alerts (lista de alertas acionáveis), price_suggestion_brl (lance sugerido "
+    "conservador ou null) e viability (alta|media|baixa|risco)."
 )
-AUDIT_MAX_TOKENS = 900
+AUDIT_MAX_TOKENS = 1100
 _OBJECT_LIMIT = 400
 _JSON_BLOCK = re.compile(r"\{.*\}", re.DOTALL)
 
@@ -59,6 +62,11 @@ class EditalAudit(BaseModel):
     market_estimate: Decimal | None = None
     estimated_margin_pct: Decimal | None = None
     margin_note: str = ""
+    risk_alerts: list[str] = []
+    price_suggestion_brl: Decimal | None = None
+    viability: str = ""
+    local_margin_pct: Decimal | None = None
+    grok_margin_pct: Decimal | None = None
     model: str = ""
     completion_id: str = ""
     raw_text: str = ""
@@ -91,11 +99,25 @@ def audit_edital_margin(
     xai_client: GrokClient,
     *,
     market_estimate: Decimal | None = None,
+    local_margin_pct: Decimal | None = None,
+    local_cost: Decimal | None = None,
+    arbitration_summary: str = "",
 ) -> EditalAudit:
-    """Resume o edital em 3 pontos e calcula margem (valor máximo vs mercado)."""
+    """Resume o edital em 3 pontos e calcula margem (valor máximo vs mercado).
+
+    Quando `local_margin_pct` / `local_cost` (arbitrage_engine) são fornecidos,
+    o prompt envia esses âncoras ao Grok e o resultado é mesclado: margem local
+    prevalece se numérica; Grok enriquece risk_alerts / price_suggestion / viability.
+    """
+    prompt_market = market_estimate if market_estimate is not None else local_cost
     try:
         completion = xai_client.complete(
-            build_audit_prompt(notice, market_estimate=market_estimate),
+            build_audit_prompt(
+                notice,
+                market_estimate=prompt_market,
+                local_margin_pct=local_margin_pct,
+                arbitration_summary=arbitration_summary,
+            ),
             system=AUDIT_SYSTEM,
             max_completion_tokens=AUDIT_MAX_TOKENS,
         )
@@ -106,15 +128,18 @@ def audit_edital_margin(
             prazos_entrega="",
             riscos="",
             max_bid_value=notice.estimated_value,
-            market_estimate=market_estimate,
+            market_estimate=market_estimate if market_estimate is not None else local_cost,
+            local_margin_pct=local_margin_pct,
             ok=False,
             error=str(exc),
         )
 
+    # market_estimate arg = only user-provided; Grok JSON may fill market_estimate_brl.
     parsed = parse_audit_response(
         completion.text,
         notice=notice,
         market_estimate=market_estimate,
+        local_margin_pct=local_margin_pct,
     )
     return parsed.model_copy(
         update={
@@ -123,6 +148,39 @@ def audit_edital_margin(
             "raw_text": completion.text.strip(),
         }
     )
+
+
+def merge_audit_with_local(
+    audit: EditalAudit,
+    *,
+    local_margin_pct: Decimal | None = None,
+    local_cost: Decimal | None = None,
+    local_viability: str = "",
+) -> EditalAudit:
+    """Mescla regras locais de margem com o JSON estruturado do Grok."""
+    updates: dict = {}
+    if local_cost is not None and audit.market_estimate is None:
+        updates["market_estimate"] = local_cost
+    grok_margin = audit.estimated_margin_pct
+    if local_margin_pct is not None:
+        updates["local_margin_pct"] = local_margin_pct
+        updates["estimated_margin_pct"] = local_margin_pct
+        if grok_margin is not None:
+            updates["grok_margin_pct"] = grok_margin
+        note = audit.margin_note or ""
+        local_note = (
+            f"Margem local (arbitrage_engine) {local_margin_pct}% "
+            f"prevalece sobre Grok"
+            + (f" ({grok_margin}%)." if grok_margin is not None else ".")
+        )
+        updates["margin_note"] = f"{note} {local_note}".strip() if note else local_note
+    elif local_margin_pct is None and grok_margin is not None:
+        updates["grok_margin_pct"] = grok_margin
+    if not (audit.viability or "").strip() and local_viability:
+        updates["viability"] = _normalize_viability(local_viability)
+    if updates:
+        return audit.model_copy(update=updates)
+    return audit
 
 
 def build_analysis_prompt(opportunities: list[BiddingNotice]) -> str:
@@ -162,6 +220,8 @@ def build_audit_prompt(
     notice: BiddingNotice,
     *,
     market_estimate: Decimal | None = None,
+    local_margin_pct: Decimal | None = None,
+    arbitration_summary: str = "",
 ) -> str:
     value = (
         f"{notice.estimated_value:.2f}"
@@ -183,38 +243,54 @@ def build_audit_prompt(
         if market_estimate is not None
         else "não fornecido — estime com base no objeto"
     )
-    return "\n".join(
-        [
-            "Audite o edital abaixo e devolva JSON com exatamente estas chaves:",
-            '{',
-            '  "requisitos_tecnicos": "string",',
-            '  "prazos_entrega": "string",',
-            '  "riscos": "string",',
-            '  "item_quantities": [{"product": "string", "quantity": number}],',
-            '  "market_estimate_brl": number|null,',
-            '  "margin_note": "string"',
-            "}",
-            "",
-            "Os três campos de texto devem ser os pontos críticos da auditoria "
-            "(Requisitos Técnicos, Prazos de Entrega, Riscos), objetivos e acionáveis.",
-            "Em item_quantities, liste produtos e quantidades extraídos do objeto "
-            "(ex.: impressoras=10, HDs=5). "
-            "market_estimate_brl = Custo Total = Σ (Qtd × Preço Unitário). "
-            "Se market_estimate_brl for fornecido pelo usuário, preserve-o; caso contrário estime.",
-            "",
-            f"Controle PNCP: {notice.control_number or 'não informado'}",
-            f"Órgão: {notice.agency_name or 'não informado'} / {notice.uf or '-'}",
-            f"Modalidade: {notice.modality_name or 'não informada'}",
-            f"Status: {notice.status_name or 'não informado'}",
-            f"Valor máximo/estimado do edital (BRL): {value}",
-            f"Estimativa de mercado fornecida (BRL): {market_line}",
-            f"Abertura das propostas: {open_at}",
-            f"Encerramento das propostas: {close_at}",
-            f"Termos: {', '.join(notice.matched_terms) or 'não identificados'}",
-            f"Objeto: {_clip(notice.object_text, 1200)}",
-            f"Complementar: {_clip(notice.complementary_info, 600)}",
-        ]
+    local_line = (
+        f"{local_margin_pct:.2f}%"
+        if local_margin_pct is not None
+        else "não calculada localmente"
     )
+    lines = [
+        "Audite o edital abaixo e devolva JSON com exatamente estas chaves:",
+        "{",
+        '  "requisitos_tecnicos": "string",',
+        '  "prazos_entrega": "string",',
+        '  "riscos": "string",',
+        '  "risk_alerts": ["string"],',
+        '  "item_quantities": [{"product": "string", "quantity": number}],',
+        '  "market_estimate_brl": number|null,',
+        '  "price_suggestion_brl": number|null,',
+        '  "viability": "alta|media|baixa|risco",',
+        '  "estimated_margin_pct": number|null,',
+        '  "margin_note": "string"',
+        "}",
+        "",
+        "Os três campos de texto devem ser os pontos críticos da auditoria "
+        "(Requisitos Técnicos, Prazos de Entrega, Riscos), objetivos e acionáveis.",
+        "risk_alerts: lista curta (1–5) de alertas de risco comercial/operacional.",
+        "price_suggestion_brl: lance sugerido conservador em BRL (ou null).",
+        "viability: alta (≥20% margem), media (10–20%), baixa/risco (<10%).",
+        "Em item_quantities, liste produtos e quantidades extraídos do objeto "
+        "(ex.: impressoras=10, HDs=5). "
+        "market_estimate_brl = Custo Total = Σ (Qtd × Preço Unitário). "
+        "Se market_estimate_brl for fornecido pelo usuário, preserve-o; caso contrário estime.",
+        "Se a margem local (arbitrage_engine) for fornecida, use-a como âncora e "
+        "não invente margem conflitante sem justificar em margin_note.",
+        "",
+        f"Controle PNCP: {notice.control_number or 'não informado'}",
+        f"Órgão: {notice.agency_name or 'não informado'} / {notice.uf or '-'}",
+        f"Modalidade: {notice.modality_name or 'não informada'}",
+        f"Status: {notice.status_name or 'não informado'}",
+        f"Valor máximo/estimado do edital (BRL): {value}",
+        f"Estimativa de mercado / custo local (BRL): {market_line}",
+        f"Margem local arbitrage_engine: {local_line}",
+        f"Abertura das propostas: {open_at}",
+        f"Encerramento das propostas: {close_at}",
+        f"Termos: {', '.join(notice.matched_terms) or 'não identificados'}",
+        f"Objeto: {_clip(notice.object_text, 1200)}",
+        f"Complementar: {_clip(notice.complementary_info, 600)}",
+    ]
+    if arbitration_summary.strip():
+        lines.append(f"Resumo arbitragem local: {_clip(arbitration_summary, 800)}")
+    return "\n".join(lines)
 
 
 def parse_audit_response(
@@ -222,11 +298,15 @@ def parse_audit_response(
     *,
     notice: BiddingNotice,
     market_estimate: Decimal | None = None,
+    local_margin_pct: Decimal | None = None,
 ) -> EditalAudit:
-    """Extrai JSON do Grok e calcula margem estimada."""
+    """Extrai JSON do Grok e calcula margem estimada (mesclada com local se houver)."""
     data = _extract_json(text)
     if data is None:
         # Fallback: trata o texto livre como riscos e deixa os demais vazios.
+        margin = local_margin_pct
+        if margin is None:
+            margin = compute_margin_pct(notice.estimated_value, market_estimate)
         return EditalAudit(
             control_number=notice.control_number,
             requisitos_tecnicos="não estruturado pela IA",
@@ -234,8 +314,10 @@ def parse_audit_response(
             riscos=(text or "").strip() or "resposta vazia do modelo",
             max_bid_value=notice.estimated_value,
             market_estimate=market_estimate,
-            estimated_margin_pct=compute_margin_pct(notice.estimated_value, market_estimate),
+            estimated_margin_pct=margin,
+            local_margin_pct=local_margin_pct,
             margin_note="Resposta do modelo não veio em JSON; margem usa só os valores numéricos disponíveis.",
+            risk_alerts=[],
             ok=True,
         )
 
@@ -243,12 +325,22 @@ def parse_audit_response(
     prazos = str(data.get("prazos_entrega") or "").strip() or "não informado no edital"
     riscos = str(data.get("riscos") or "").strip() or "não informado no edital"
     note = str(data.get("margin_note") or "").strip()
+    alerts = _as_str_list(data.get("risk_alerts"))
+    if not alerts and riscos:
+        alerts = [riscos]
+    price_suggestion = _as_decimal(data.get("price_suggestion_brl"))
+    viability = _normalize_viability(str(data.get("viability") or ""))
 
     resolved_market = market_estimate
     if resolved_market is None:
         resolved_market = _as_decimal(data.get("market_estimate_brl"))
 
-    margin = compute_margin_pct(notice.estimated_value, resolved_market)
+    grok_margin = _as_decimal(data.get("estimated_margin_pct"))
+    if grok_margin is None:
+        grok_margin = compute_margin_pct(notice.estimated_value, resolved_market)
+
+    # Local engine wins when present; keep Grok margin separately.
+    margin = local_margin_pct if local_margin_pct is not None else grok_margin
     if not note:
         note = _default_margin_note(notice.estimated_value, resolved_market, margin)
 
@@ -261,6 +353,11 @@ def parse_audit_response(
         market_estimate=resolved_market,
         estimated_margin_pct=margin,
         margin_note=note,
+        risk_alerts=alerts,
+        price_suggestion_brl=price_suggestion,
+        viability=viability,
+        local_margin_pct=local_margin_pct,
+        grok_margin_pct=grok_margin if local_margin_pct is not None else None,
         ok=True,
     )
 
@@ -349,6 +446,39 @@ def _as_decimal(value: object) -> Decimal | None:
         return Decimal(str(value))
     except (InvalidOperation, ValueError):
         return None
+
+
+def _as_str_list(value: object) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        text = value.strip()
+        return [text] if text else []
+    if isinstance(value, (list, tuple)):
+        return [str(item).strip() for item in value if str(item).strip()]
+    return []
+
+
+def _normalize_viability(raw: str) -> str:
+    folded = (raw or "").strip().casefold()
+    folded = (
+        folded.replace("é", "e")
+        .replace("á", "a")
+        .replace("ã", "a")
+        .replace("í", "i")
+    )
+    mapping = {
+        "alta": "alta",
+        "high": "alta",
+        "media": "media",
+        "média": "media",
+        "medium": "media",
+        "baixa": "baixa",
+        "low": "baixa",
+        "risco": "risco",
+        "risk": "risco",
+    }
+    return mapping.get(folded, folded if folded in {"alta", "media", "baixa", "risco"} else "")
 
 
 def _default_margin_note(

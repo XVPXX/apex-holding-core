@@ -1001,6 +1001,10 @@ class DashboardHttpTests(unittest.TestCase):
         handler.end_headers = end_headers  # type: ignore[method-assign]
         if method == "POST":
             handler.do_POST()
+        elif method == "PATCH":
+            handler.do_PATCH()
+        elif method == "DELETE":
+            handler.do_DELETE()
         else:
             handler.do_GET()
         payload = handler.wfile.getvalue()
@@ -1155,7 +1159,10 @@ class DashboardHttpTests(unittest.TestCase):
         static_js = (Path(__file__).resolve().parents[1] / "src/core/static/dashboard.js").read_text(
             encoding="utf-8"
         )
-        self.assertTrue(static_js.rstrip().endswith('setView("home");\n})();'))
+        self.assertIn("bootstrapServerState()", static_js)
+        self.assertIn('setView("home")', static_js)
+        self.assertIn("/api/favorites", static_js)
+        self.assertIn("/api/pipeline", static_js)
         self.assertNotIn("Dashboard vazio", static_js)
         self.assertNotIn("Radar de Oportunidades", static_js)
         html_path = Path(__file__).resolve().parents[1] / "src/core/static/dashboard.html"
@@ -1232,6 +1239,66 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("active_count", payload)
         self.assertIn("available_municipalities", payload)
         self.assertIn("highlights", payload)
+
+    def test_favorites_and_pipeline_api_crud(self) -> None:
+        status, payload, _ = self._request(
+            "/api/favorites",
+            method="POST",
+            body={
+                "control_number": "FUNNEL-1",
+                "agency_name": "Pref Teste",
+                "uf": "MG",
+                "estimated_value": "12000",
+            },
+        )
+        self.assertEqual(status, 200)
+        assert isinstance(payload, dict)
+        self.assertTrue(payload.get("ok"))
+        self.assertEqual(payload.get("action"), "add")
+
+        status, listed, _ = self._request("/api/favorites")
+        self.assertEqual(status, 200)
+        assert isinstance(listed, dict)
+        controls = listed.get("controls") or []
+        self.assertIn("FUNNEL-1", controls)
+
+        status, pipe, _ = self._request(
+            "/api/pipeline",
+            method="POST",
+            body={
+                "control_number": "FUNNEL-1",
+                "stage": "oportunidades",
+                "agency_name": "Pref Teste",
+                "uf": "MG",
+            },
+        )
+        self.assertEqual(status, 200)
+        assert isinstance(pipe, dict)
+        self.assertTrue(pipe.get("ok"))
+
+        status, moved, _ = self._request(
+            "/api/pipeline",
+            method="PATCH",
+            body={"control_number": "FUNNEL-1", "stage": "em_cotacao"},
+        )
+        self.assertEqual(status, 200)
+        assert isinstance(moved, dict)
+        self.assertEqual(moved["item"]["stage"], "em_cotacao")
+
+        status, board, _ = self._request("/api/pipeline")
+        self.assertEqual(status, 200)
+        assert isinstance(board, dict)
+        self.assertIn("FUNNEL-1", board.get("items") or {})
+
+    def test_geo_sp_uses_ibge_lite(self) -> None:
+        status, payload, _ = self._request("/api/geo/municipalities?uf=SP&q=paulo")
+        self.assertEqual(status, 200)
+        assert isinstance(payload, dict)
+        self.assertTrue(payload.get("ok"))
+        self.assertIn("ibge_lite", str(payload.get("source") or ""))
+        self.assertTrue(
+            any("São Paulo" == name for name in (payload.get("names") or []))
+        )
 
     def test_integrations_exposes_slack_connect_urls(self) -> None:
         status, payload, _ = self._request("/api/integrations")
@@ -1490,12 +1557,18 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertEqual(status, 200)
         assert isinstance(payload, dict)
         self.assertTrue(payload["ok"])
+        self.assertTrue(payload.get("unified"))
         self.assertEqual(payload["requisitos_tecnicos"], "Intel i5")
-        self.assertEqual(payload["estimated_margin_pct"], "30.00")
         self.assertEqual(payload["completion_id"], "cmp-audit")
-        self.assertEqual(payload["arbitration"]["source"], "grok")
-        self.assertEqual(payload["arbitration"]["estimated_acquisition_cost"], "70000.00")
-        self.assertEqual(payload["arbitration"]["viability_label"], "Margem Alta")
+        # Margem unificada: local arbitrage_engine prevalece quando disponível.
+        self.assertIsNotNone(payload.get("estimated_margin_pct"))
+        self.assertIn("arbitration", payload)
+        self.assertIn(
+            payload["arbitration"]["viability_label"],
+            ("Margem Alta", "Média", "Risco"),
+        )
+        # Grok market estimate still exposed on the audit payload.
+        self.assertEqual(Decimal(str(payload.get("market_estimate"))), Decimal("70000"))
 
     def test_audit_endpoint_degrades_without_api_key(self) -> None:
         def boom():

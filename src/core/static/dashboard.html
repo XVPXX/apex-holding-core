@@ -184,8 +184,14 @@
                 autocomplete="off"
               />
               <label class="sr-only" for="uf">UF</label>
-              <select id="uf" aria-label="UF">
-                <option value="">Todas as UFs</option>
+              <select
+                id="uf"
+                aria-label="UFs (multi-seleção; vazio = Brasil)"
+                multiple
+                size="1"
+                title="Ctrl/Cmd+clique para multi-UF · vazio = Brasil"
+              >
+                <option value="">Brasil (todas)</option>
                 <option value="AC">AC</option>
                 <option value="AL">AL</option>
                 <option value="AP">AP</option>

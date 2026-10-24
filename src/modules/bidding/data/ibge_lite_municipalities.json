@@ -1,0 +1,31 @@
+{
+  "source": "IBGE curated lite — capitais + polos regionais por UF (não-MG)",
+  "municipalities": {
+    "AC": ["Rio Branco", "Cruzeiro do Sul", "Sena Madureira"],
+    "AL": ["Maceió", "Arapiraca", "Palmeira dos Índios"],
+    "AP": ["Macapá", "Santana", "Laranjal do Jari"],
+    "AM": ["Manaus", "Parintins", "Itacoatiara", "Manacapuru"],
+    "BA": ["Salvador", "Feira de Santana", "Vitória da Conquista", "Camaçari", "Ilhéus", "Juazeiro"],
+    "CE": ["Fortaleza", "Caucaia", "Juazeiro do Norte", "Sobral", "Maracanaú"],
+    "DF": ["Brasília"],
+    "ES": ["Vitória", "Vila Velha", "Serra", "Cariacica", "Linhares"],
+    "GO": ["Goiânia", "Aparecida de Goiânia", "Anápolis", "Rio Verde", "Luziânia"],
+    "MA": ["São Luís", "Imperatriz", "Caxias", "Timon"],
+    "MT": ["Cuiabá", "Várzea Grande", "Rondonópolis", "Sinop"],
+    "MS": ["Campo Grande", "Dourados", "Três Lagoas", "Corumbá"],
+    "PA": ["Belém", "Ananindeua", "Marabá", "Santarém", "Castanhal"],
+    "PB": ["João Pessoa", "Campina Grande", "Santa Rita", "Patos"],
+    "PR": ["Curitiba", "Londrina", "Maringá", "Ponta Grossa", "Cascavel", "Foz do Iguaçu"],
+    "PE": ["Recife", "Jaboatão dos Guararapes", "Olinda", "Caruaru", "Petrolina"],
+    "PI": ["Teresina", "Parnaíba", "Picos", "Floriano"],
+    "RJ": ["Rio de Janeiro", "São Gonçalo", "Duque de Caxias", "Nova Iguaçu", "Niterói", "Campos dos Goytacazes", "Petrópolis", "Volta Redonda", "Itaperuna"],
+    "RN": ["Natal", "Mossoró", "Parnamirim", "São Gonçalo do Amarante"],
+    "RS": ["Porto Alegre", "Caxias do Sul", "Pelotas", "Canoas", "Santa Maria", "Passo Fundo"],
+    "RO": ["Porto Velho", "Ji-Paraná", "Ariquemes", "Vilhena"],
+    "RR": ["Boa Vista", "Rorainópolis"],
+    "SC": ["Florianópolis", "Joinville", "Blumenau", "Chapecó", "Itajaí", "Criciúma"],
+    "SP": ["São Paulo", "Guarulhos", "Campinas", "São Bernardo do Campo", "Santo André", "Osasco", "Ribeirão Preto", "Sorocaba", "Santos", "São José dos Campos"],
+    "SE": ["Aracaju", "Nossa Senhora do Socorro", "Lagarto"],
+    "TO": ["Palmas", "Araguaína", "Gurupi"]
+  }
+}

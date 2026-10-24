@@ -12,7 +12,10 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
 from config.settings import SettingsError
-from src.modules.bidding.analyzer import audit_edital_margin
+from src.modules.bidding.analyzer import (
+    audit_edital_margin,
+    merge_audit_with_local,
+)
 from src.modules.bidding.dashboard import (
     DashboardMode,
     load_dashboard,
@@ -20,13 +23,18 @@ from src.modules.bidding.dashboard import (
     parse_dashboard_filters,
     resolve_dashboard_mode,
 )
-from src.modules.bidding.db_cache import BiddingDbCache
+from src.modules.bidding.db_cache import BiddingDbCache, cache_ttl_days
 from src.modules.bidding.market_matcher import (
     arbitration_from_audit,
     build_arbitration_panel,
     panel_to_dict,
 )
 from src.modules.bidding.mg_municipalities import municipalities_for_uf
+from src.modules.bidding.pipeline_kanban import (
+    DEFAULT_PIPELINE_STAGE,
+    PIPELINE_STAGES,
+    normalize_pipeline_stage,
+)
 from src.modules.bidding.pncp_client import (
     BiddingNotice,
     PncpClient,
@@ -93,6 +101,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if path == "/api/geo/municipalities":
                 self._handle_municipalities(parse_qs(parsed.query))
                 return
+            if path == "/api/favorites":
+                self._handle_favorites_list()
+                return
+            if path == "/api/pipeline":
+                self._handle_pipeline_list()
+                return
             if path == "/api/bids":
                 self._handle_bids(parse_qs(parsed.query))
                 return
@@ -126,11 +140,97 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if path == "/api/dispatch":
                 self._handle_dispatch()
                 return
+            if path == "/api/favorites":
+                self._handle_favorites_write()
+                return
+            if path == "/api/favorites/migrate":
+                self._handle_favorites_migrate()
+                return
+            if path == "/api/pipeline":
+                self._handle_pipeline_write()
+                return
+            if path == "/api/pipeline/migrate":
+                self._handle_pipeline_migrate()
+                return
+            if path == "/api/cache/purge":
+                self._handle_cache_purge()
+                return
             self._send_json({"error": "não encontrado"}, status=404)
         except PncpError as exc:
             self._send_json({"ok": False, "error": str(exc)}, status=400)
         except Exception as exc:  # pragma: no cover - guardrail
             LOGGER.exception("dashboard.post_failed path=%s", path)
+            self._send_json({"ok": False, "error": f"falha interna: {exc}"}, status=500)
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        path = parsed.path or "/"
+        query = parse_qs(parsed.query)
+        try:
+            if path == "/api/favorites":
+                control = (_first(query, "control_number", "") or "").strip()
+                if not control:
+                    payload = self._read_json_body_optional()
+                    control = str(payload.get("control_number") or "").strip()
+                if not control:
+                    self._send_json(
+                        {"ok": False, "error": "control_number ausente"}, status=400
+                    )
+                    return
+                cache = BiddingDbCache()
+                removed = cache.remove_favorite(control)
+                self._send_json(
+                    {
+                        "ok": True,
+                        "removed": removed,
+                        "control_number": control,
+                        "items": cache.list_favorites(),
+                    }
+                )
+                return
+            if path == "/api/favorites/all":
+                cache = BiddingDbCache()
+                cleared = cache.clear_favorites()
+                self._send_json({"ok": True, "cleared": cleared, "items": []})
+                return
+            if path == "/api/pipeline":
+                control = (_first(query, "control_number", "") or "").strip()
+                if not control:
+                    payload = self._read_json_body_optional()
+                    control = str(payload.get("control_number") or "").strip()
+                if not control:
+                    self._send_json(
+                        {"ok": False, "error": "control_number ausente"}, status=400
+                    )
+                    return
+                cache = BiddingDbCache()
+                removed = cache.remove_pipeline_card(control)
+                self._send_json(
+                    {
+                        "ok": True,
+                        "removed": removed,
+                        "control_number": control,
+                        "items": cache.list_pipeline(),
+                    }
+                )
+                return
+            self._send_json({"error": "não encontrado"}, status=404)
+        except Exception as exc:  # pragma: no cover
+            LOGGER.exception("dashboard.delete_failed path=%s", path)
+            self._send_json({"ok": False, "error": f"falha interna: {exc}"}, status=500)
+
+    def do_PATCH(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        path = parsed.path or "/"
+        try:
+            if path == "/api/pipeline":
+                self._handle_pipeline_move()
+                return
+            self._send_json({"error": "não encontrado"}, status=404)
+        except PncpError as exc:
+            self._send_json({"ok": False, "error": str(exc)}, status=400)
+        except Exception as exc:  # pragma: no cover
+            LOGGER.exception("dashboard.patch_failed path=%s", path)
             self._send_json({"ok": False, "error": f"falha interna: {exc}"}, status=500)
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A003
@@ -199,15 +299,222 @@ class DashboardHandler(BaseHTTPRequestHandler):
         payload["ok"] = True
         self._send_json(payload)
 
+    def _handle_favorites_list(self) -> None:
+        cache = BiddingDbCache()
+        items = cache.list_favorites()
+        self._send_json(
+            {
+                "ok": True,
+                "source": "sqlite",
+                "count": len(items),
+                "items": items,
+                "controls": [row["control_number"] for row in items],
+            }
+        )
+
+    def _handle_favorites_write(self) -> None:
+        payload = self._read_json_body()
+        control = str(payload.get("control_number") or "").strip()
+        if not control:
+            self._send_json(
+                {"ok": False, "error": "control_number é obrigatório"}, status=400
+            )
+            return
+        cache = BiddingDbCache()
+        action = str(payload.get("action") or "add").strip().casefold()
+        if action in ("remove", "delete", "del"):
+            removed = cache.remove_favorite(control)
+            self._send_json(
+                {
+                    "ok": True,
+                    "action": "remove",
+                    "removed": removed,
+                    "control_number": control,
+                    "items": cache.list_favorites(),
+                }
+            )
+            return
+        item = cache.add_favorite(control, meta=payload)
+        self._send_json(
+            {
+                "ok": True,
+                "action": "add",
+                "item": item,
+                "control_number": control,
+                "items": cache.list_favorites(),
+            }
+        )
+
+    def _handle_favorites_migrate(self) -> None:
+        payload = self._read_json_body()
+        raw_items = payload.get("items") or payload.get("favorites") or []
+        if isinstance(raw_items, dict):
+            # {control: meta} or list of controls under "controls"
+            items = []
+            for key, value in raw_items.items():
+                if isinstance(value, dict):
+                    entry = dict(value)
+                    entry.setdefault("control_number", key)
+                    items.append(entry)
+                else:
+                    items.append({"control_number": key})
+        elif isinstance(raw_items, list):
+            items = []
+            for entry in raw_items:
+                if isinstance(entry, str):
+                    items.append({"control_number": entry})
+                elif isinstance(entry, dict):
+                    items.append(entry)
+        else:
+            items = []
+        controls = payload.get("controls") or []
+        if isinstance(controls, list):
+            for control in controls:
+                text = str(control or "").strip()
+                if text and not any(
+                    str(i.get("control_number") or "") == text for i in items if isinstance(i, dict)
+                ):
+                    items.append({"control_number": text})
+        cache = BiddingDbCache()
+        written = cache.migrate_favorites(items)
+        self._send_json(
+            {
+                "ok": True,
+                "migrated": written,
+                "count": len(cache.list_favorites()),
+                "items": cache.list_favorites(),
+            }
+        )
+
+    def _handle_pipeline_list(self) -> None:
+        cache = BiddingDbCache()
+        items = cache.list_pipeline()
+        by_stage: dict[str, list[dict[str, Any]]] = {s: [] for s in PIPELINE_STAGES}
+        for entry in items.values():
+            stage = normalize_pipeline_stage(str(entry.get("stage") or ""))
+            by_stage.setdefault(stage, []).append(entry)
+        self._send_json(
+            {
+                "ok": True,
+                "source": "sqlite",
+                "count": len(items),
+                "items": items,
+                "stages": list(PIPELINE_STAGES),
+                "by_stage": by_stage,
+            }
+        )
+
+    def _handle_pipeline_write(self) -> None:
+        payload = self._read_json_body()
+        control = str(payload.get("control_number") or "").strip()
+        if not control:
+            self._send_json(
+                {"ok": False, "error": "control_number é obrigatório"}, status=400
+            )
+            return
+        cache = BiddingDbCache()
+        action = str(payload.get("action") or "upsert").strip().casefold()
+        if action in ("remove", "delete", "del"):
+            removed = cache.remove_pipeline_card(control)
+            self._send_json(
+                {
+                    "ok": True,
+                    "action": "remove",
+                    "removed": removed,
+                    "control_number": control,
+                    "items": cache.list_pipeline(),
+                }
+            )
+            return
+        stage = str(payload.get("stage") or DEFAULT_PIPELINE_STAGE)
+        position = payload.get("position")
+        pos = int(position) if position is not None and str(position).strip() != "" else None
+        item = cache.upsert_pipeline_card(
+            control,
+            stage=stage,
+            meta=payload,
+            position=pos,
+        )
+        self._send_json(
+            {
+                "ok": True,
+                "action": "upsert",
+                "item": item,
+                "control_number": control,
+                "items": cache.list_pipeline(),
+            }
+        )
+
+    def _handle_pipeline_move(self) -> None:
+        payload = self._read_json_body()
+        control = str(payload.get("control_number") or "").strip()
+        stage = str(payload.get("stage") or "").strip()
+        if not control or not stage:
+            self._send_json(
+                {"ok": False, "error": "control_number e stage são obrigatórios"},
+                status=400,
+            )
+            return
+        cache = BiddingDbCache()
+        position = payload.get("position")
+        pos = int(position) if position is not None and str(position).strip() != "" else None
+        item = cache.move_pipeline_card(control, stage, position=pos)
+        if item is None:
+            # Auto-create then move if missing
+            item = cache.upsert_pipeline_card(
+                control, stage=stage, meta=payload, position=pos
+            )
+        self._send_json(
+            {
+                "ok": True,
+                "action": "move",
+                "item": item,
+                "control_number": control,
+                "items": cache.list_pipeline(),
+            }
+        )
+
+    def _handle_pipeline_migrate(self) -> None:
+        payload = self._read_json_body()
+        cards = payload.get("items") or payload.get("pipeline") or payload.get("cards") or {}
+        cache = BiddingDbCache()
+        written = cache.migrate_pipeline(cards if isinstance(cards, (dict, list)) else {})
+        self._send_json(
+            {
+                "ok": True,
+                "migrated": written,
+                "count": len(cache.list_pipeline()),
+                "items": cache.list_pipeline(),
+            }
+        )
+
+    def _handle_cache_purge(self) -> None:
+        payload = self._read_json_body_optional()
+        ttl = payload.get("ttl_days") if isinstance(payload, dict) else None
+        cache = BiddingDbCache()
+        result = cache.purge_expired_notices(
+            ttl_days=int(ttl) if ttl is not None else None
+        )
+        result["ok"] = True
+        result["cache_ttl_days"] = cache_ttl_days()
+        self._send_json(result)
+
     def _handle_bids(self, query: dict[str, list[str]]) -> None:
         # Data Inicial / Data Final vazias por padrão — filtro em memória só se
         # o usuário enviar datas explícitas (sem forçar +60d).
+        # Multi-UF: `ufs=MG,SP` ou múltiplos `uf=`; vazio / BR = nacional.
+        uf_raw = _first(query, "uf", "")
+        ufs_raw = _first(query, "ufs", "")
+        if ufs_raw and not uf_raw:
+            uf_raw = ufs_raw
+        elif ufs_raw and uf_raw:
+            uf_raw = f"{uf_raw},{ufs_raw}"
         filters = parse_dashboard_filters(
             data_inicial=_first(query, "data_inicial", ""),
             data_final=_first(query, "data_final", ""),
             search=_first(query, "search", ""),
             status=_first(query, "status", "active"),
-            uf=_first(query, "uf", ""),
+            uf=uf_raw,
             municipality=_first(query, "municipality", "")
             or _first(query, "municipio", ""),
             it_only=_first(query, "it_only", "0"),
@@ -262,6 +569,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self._send_json(detail.model_dump(mode="json"))
 
     def _handle_audit(self) -> None:
+        """Analisar Margem: arbitrage local + Grok JSON estruturado (503 sem chave)."""
         payload = self._read_json_body()
         notice = notice_from_audit_payload(payload)
         market = _optional_decimal(payload.get("market_estimate"))
@@ -273,12 +581,68 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     "ok": False,
                     "error": str(exc),
                     "control_number": notice.control_number,
+                    "hint": "Defina XAI_API_KEY no ambiente — sem SIM silencioso.",
                 },
                 status=503,
             )
             return
+
+        # Local arbitration first (official items when available).
+        local_panel = None
+        local_margin = None
+        local_cost = market
+        local_viability = ""
+        arb_summary = ""
         try:
-            audit = audit_edital_margin(notice, client, market_estimate=market)
+            official_items = None
+            try:
+                from src.modules.bidding.pncp_client import parse_control_number
+
+                parsed = parse_control_number(notice.control_number)
+                if parsed is not None:
+                    client_pncp = self.pncp_client or PncpClient(use_cache=True)
+                    official_items = client_pncp.consultar_itens(notice.control_number)
+            except Exception as exc:  # pragma: no cover - soft
+                LOGGER.debug("audit.official_items_skip error=%s", exc)
+            local_panel = build_arbitration_panel(
+                notice,
+                market_estimate=market,
+                official_items=official_items,
+            )
+            local_margin = local_panel.estimated_gross_margin_pct
+            local_cost = local_panel.estimated_acquisition_cost or market
+            local_viability = str(local_panel.viability or "")
+            line_bits = []
+            for line in (local_panel.line_items or [])[:8]:
+                name = getattr(line, "official_description", None) or getattr(
+                    line, "product_key", "item"
+                )
+                line_bits.append(
+                    f"{name}: margem={getattr(line, 'margin_pct', None)}"
+                )
+            arb_summary = (
+                f"viabilidade={local_panel.viability_label}; "
+                f"margem_lote={local_margin}; custo={local_cost}; "
+                + "; ".join(line_bits)
+            )
+        except Exception as exc:
+            LOGGER.warning("audit.local_arbitration_failed error=%s", exc)
+
+        try:
+            audit = audit_edital_margin(
+                notice,
+                client,
+                market_estimate=market,
+                local_margin_pct=local_margin,
+                local_cost=local_cost,
+                arbitration_summary=arb_summary,
+            )
+            audit = merge_audit_with_local(
+                audit,
+                local_margin_pct=local_margin,
+                local_cost=local_cost if market is None else None,
+                local_viability=local_viability,
+            )
         except GrokError as exc:
             self._send_json(
                 {
@@ -292,9 +656,19 @@ class DashboardHandler(BaseHTTPRequestHandler):
         body = audit.model_dump(mode="json")
         if audit.ok:
             panel = arbitration_from_audit(notice, audit)
+            if local_panel is not None and local_panel.line_items:
+                # Prefer local line breakdown when available
+                merged = panel_to_dict(local_panel)
+                # Overlay Grok-enriched fields on the response root; keep panel local.
+                body["arbitration"] = merged
+            else:
+                body["arbitration"] = panel_to_dict(panel)
         else:
-            panel = build_arbitration_panel(notice, market_estimate=market)
-        body["arbitration"] = panel_to_dict(panel)
+            panel = local_panel or build_arbitration_panel(
+                notice, market_estimate=market
+            )
+            body["arbitration"] = panel_to_dict(panel)
+        body["unified"] = True
         status = 200 if audit.ok else 502
         self._send_json(body, status=status)
 
@@ -362,6 +736,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if not isinstance(payload, dict):
             raise PncpError("O corpo da auditoria deve ser um objeto JSON.")
         return payload
+
+    def _read_json_body_optional(self) -> dict[str, Any]:
+        try:
+            return self._read_json_body()
+        except PncpError:
+            return {}
 
     def _serve_static(self, relative: str) -> None:
         # Aceita arquivos na raiz de static/ e subpastas seguras (ex.: data/*.json).
@@ -528,6 +908,14 @@ def main(argv: list[str] | None = None) -> int:
         host = args[0]
     if len(args) >= 2:
         port = int(args[1])
+    # Optional TTL purge on startup (protects favorites/pipeline).
+    purge_flag = (os_env("APEX_CACHE_PURGE_ON_START") or "").strip().casefold()
+    if purge_flag in ("1", "true", "yes", "on"):
+        try:
+            result = BiddingDbCache().purge_expired_notices()
+            LOGGER.info("dashboard.startup_purge %s", result)
+        except Exception as exc:  # pragma: no cover
+            LOGGER.warning("dashboard.startup_purge_failed error=%s", exc)
     mode = resolve_dashboard_mode()
     server = run_server(host, port, mode=mode)
     try:

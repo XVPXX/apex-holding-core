@@ -171,6 +171,8 @@ class DbCacheTests(unittest.TestCase):
             pncp_client=client,
             db_cache=self.cache,
             max_pages=1,
+            use_lock=False,
+            max_retries=0,
         )
         self.assertEqual(report.upserted, 3)
         self.assertFalse(report.errors)
@@ -186,6 +188,8 @@ class DbCacheTests(unittest.TestCase):
             ufs=(),
             pncp_client=client,
             db_cache=self.cache,
+            use_lock=False,
+            max_retries=0,
         )
         self.assertTrue(report.errors)
         self.assertEqual(report.upserted, 0)
