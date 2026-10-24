@@ -106,3 +106,38 @@ def set_pipeline_stage(
     else:
         map_[key] = {**map_[key], "stage": canonical}
     return map_
+
+
+def add_to_pipeline(
+    pipeline: dict[str, Any] | None,
+    control: str,
+    *,
+    meta: dict[str, Any] | None = None,
+    stage: str = DEFAULT_PIPELINE_STAGE,
+) -> dict[str, dict[str, Any]]:
+    """Insere (ou atualiza) um edital na coluna Oportunidades por padrão.
+
+    Usado pelo CTA «Adicionar ao Pipeline» no Radar / detalhe. Se o controle
+    já existir, preserva metadados e força o estágio pedido (default:
+    oportunidades).
+    """
+    map_ = migrate_pipeline_map(pipeline)
+    key = (control or "").strip()
+    if not key:
+        return map_
+    canonical = normalize_pipeline_stage(stage)
+    existing = dict(map_.get(key) or {})
+    base: dict[str, Any] = {
+        **existing,
+        "control_number": key,
+        "stage": canonical,
+    }
+    if meta:
+        for field, value in meta.items():
+            if field == "stage":
+                continue
+            if value is None and field in base:
+                continue
+            base[field] = value
+    map_[key] = base
+    return map_

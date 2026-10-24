@@ -4,6 +4,8 @@
   const PIPELINE_KEY = "apex.dashboard.pipeline";
   const SIDEBAR_KEY = "apex.dashboard.sidebar.collapsed";
   const ALERT_RULES_KEY = "apex.dashboard.alertRules";
+  const MARGINS_KEY = "apex.dashboard.margins";
+  const MG_STATIC_PATH = "/static/data/mg-municipalities.json";
 
   const BRAZIL_UFS = [
     "AC", "AL", "AP", "AM", "BA", "CE", "DF", "ES", "GO", "MA", "MT", "MS",
@@ -51,6 +53,8 @@
     search: document.getElementById("search"),
     uf: document.getElementById("uf"),
     municipality: document.getElementById("municipality"),
+    municipalitySuggest: document.getElementById("municipality-suggest"),
+    municipalityDatalist: document.getElementById("municipality-datalist"),
     dataInicial: document.getElementById("data_inicial"),
     dataFinal: document.getElementById("data_final"),
     status: document.getElementById("status"),
@@ -95,20 +99,25 @@
     sidebarToggle: document.getElementById("sidebar-toggle"),
     homeTotal: document.getElementById("home-total"),
     homeActive: document.getElementById("home-active"),
-    homeUfs: document.getElementById("home-ufs"),
-    homeMunis: document.getElementById("home-munis"),
     homeValue: document.getElementById("home-value"),
     homeFavorites: document.getElementById("home-favorites"),
+    homeAvgMargin: document.getElementById("home-avg-margin"),
+    homeAvgMarginMeta: document.getElementById("home-avg-margin-meta"),
+    homeAlertCount: document.getElementById("home-alert-count"),
+    homeAlertMeta: document.getElementById("home-alert-meta"),
     homeSync: document.getElementById("home-sync"),
     homeHighlights: document.getElementById("home-highlights"),
     homeRefresh: document.getElementById("home-refresh"),
   };
 
   let lastItems = [];
+  let lastHighlights = [];
   let lastMunicipalities = [];
+  let mgMunicipalities = null;
   let hasLoaded = false;
   let activeView = "home";
   let dragControl = null;
+  let muniSuggestIndex = -1;
 
   function ymdToBr(ymd) {
     if (!ymd || ymd.length !== 8) return "";
@@ -268,24 +277,127 @@
     els.uf.innerHTML = options.join("");
   }
 
-  function ensureMunicipalitySelect(list) {
+  function foldCity(value) {
+    return String(value || "")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  async function loadMgMunicipalities() {
+    if (Array.isArray(mgMunicipalities) && mgMunicipalities.length >= 853) {
+      return mgMunicipalities;
+    }
+    try {
+      const response = await fetch("/api/geo/municipalities?uf=MG");
+      const payload = await response.json();
+      if (response.ok && Array.isArray(payload.names) && payload.names.length >= 853) {
+        mgMunicipalities = payload.names;
+        return mgMunicipalities;
+      }
+    } catch {
+      /* fall through to static */
+    }
+    try {
+      const response = await fetch(MG_STATIC_PATH);
+      const payload = await response.json();
+      const names = Array.isArray(payload.names) ? payload.names : [];
+      if (names.length >= 853) {
+        mgMunicipalities = names;
+        return mgMunicipalities;
+      }
+    } catch {
+      /* ignore */
+    }
+    mgMunicipalities = mgMunicipalities || [];
+    return mgMunicipalities;
+  }
+
+  function filterCityNames(names, query, limit) {
+    const needle = foldCity(query);
+    let list = Array.isArray(names) ? names.slice() : [];
+    if (needle) {
+      list = list.filter((name) => foldCity(name).includes(needle));
+    }
+    if (limit != null && limit >= 0) list = list.slice(0, limit);
+    return list;
+  }
+
+  function hideMunicipalitySuggest() {
+    if (!els.municipalitySuggest) return;
+    els.municipalitySuggest.hidden = true;
+    els.municipalitySuggest.innerHTML = "";
+    if (els.municipality) {
+      els.municipality.setAttribute("aria-expanded", "false");
+    }
+    muniSuggestIndex = -1;
+  }
+
+  function showMunicipalitySuggest(names) {
+    if (!els.municipalitySuggest) return;
+    const list = names || [];
+    if (!list.length) {
+      els.municipalitySuggest.innerHTML =
+        '<li class="muni-empty">Nenhum município encontrado</li>';
+    } else {
+      els.municipalitySuggest.innerHTML = list
+        .map(
+          (name, idx) =>
+            `<li role="option"><button type="button" data-muni="${escapeHtml(name)}" data-idx="${idx}">${escapeHtml(name)}</button></li>`
+        )
+        .join("");
+    }
+    els.municipalitySuggest.hidden = false;
+    if (els.municipality) {
+      els.municipality.setAttribute("aria-expanded", "true");
+    }
+    muniSuggestIndex = -1;
+  }
+
+  function fillMunicipalityDatalist(names) {
+    if (!els.municipalityDatalist) return;
+    const capped = (names || []).slice(0, 200);
+    els.municipalityDatalist.innerHTML = capped
+      .map((name) => `<option value="${escapeHtml(name)}"></option>`)
+      .join("");
+  }
+
+  async function ensureMunicipalityOptions(list) {
     if (!els.municipality) return;
-    const current = els.municipality.value || "";
+    const uf = els.uf ? (els.uf.value || "").trim().toUpperCase() : "";
+    if (uf === "MG") {
+      const mg = await loadMgMunicipalities();
+      lastMunicipalities = mg;
+      fillMunicipalityDatalist(mg);
+      return;
+    }
     const cities = Array.isArray(list) ? list : lastMunicipalities;
     lastMunicipalities = cities;
-    const options = ['<option value="">Todos os municípios</option>'];
-    cities.forEach((name) => {
-      const sel = name === current ? " selected" : "";
-      options.push(
-        `<option value="${escapeHtml(name)}"${sel}>${escapeHtml(name)}</option>`
-      );
-    });
-    if (current && !cities.includes(current)) {
-      options.push(
-        `<option value="${escapeHtml(current)}" selected>${escapeHtml(current)}</option>`
-      );
+    fillMunicipalityDatalist(cities);
+  }
+
+  /** @deprecated alias — keep call sites working */
+  function ensureMunicipalitySelect(list) {
+    ensureMunicipalityOptions(list);
+  }
+
+  async function refreshMunicipalitySuggest() {
+    if (!els.municipality) return;
+    const uf = els.uf ? (els.uf.value || "").trim().toUpperCase() : "";
+    const query = els.municipality.value || "";
+    let pool = lastMunicipalities;
+    if (uf === "MG") {
+      pool = await loadMgMunicipalities();
+      lastMunicipalities = pool;
     }
-    els.municipality.innerHTML = options.join("");
+    const matches = filterCityNames(pool, query, 12);
+    if (!query.trim() && uf !== "MG") {
+      hideMunicipalitySuggest();
+      return;
+    }
+    showMunicipalitySuggest(matches);
   }
 
   function readFavorites() {
@@ -367,6 +479,7 @@
   function foundItem(control) {
     return (
       lastItems.find((row) => row.control_number === control) ||
+      lastHighlights.find((row) => row.control_number === control) ||
       favoriteItemsFromStorage().find((row) => row.control_number === control) ||
       null
     );
@@ -438,6 +551,126 @@
         `/bidding/${encodeURIComponent(control)}`,
     };
     writePipeline(map);
+  }
+
+  function addToPipeline(control, item) {
+    if (!control) return false;
+    const source = item || foundItem(control) || {};
+    const map = readPipeline();
+    const prev = map[control] || {};
+    map[control] = {
+      ...prev,
+      control_number: control,
+      stage: "oportunidades",
+      executive_summary:
+        source.executive_summary ||
+        source.object_preview ||
+        prev.executive_summary ||
+        "",
+      agency_name: source.agency_name || prev.agency_name || "",
+      uf: source.uf || prev.uf || "",
+      municipality: source.municipality || prev.municipality || "",
+      estimated_value:
+        source.estimated_value != null
+          ? source.estimated_value
+          : prev.estimated_value != null
+            ? prev.estimated_value
+            : null,
+      low_logistics_cost: !!(
+        source.low_logistics_cost || prev.low_logistics_cost
+      ),
+      logistics_badge:
+        source.logistics_badge || prev.logistics_badge || "",
+      detail_path:
+        source.detail_path ||
+        prev.detail_path ||
+        `/bidding/${encodeURIComponent(control)}`,
+    };
+    writePipeline(map);
+    return true;
+  }
+
+  function isInPipeline(control) {
+    if (!control) return false;
+    const map = readPipeline();
+    return !!map[control];
+  }
+
+  function readMargins() {
+    try {
+      const raw = localStorage.getItem(MARGINS_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function averageStoredMargin() {
+    const map = readMargins();
+    const values = Object.values(map)
+      .map((entry) => {
+        if (entry == null) return NaN;
+        if (typeof entry === "number") return entry;
+        if (typeof entry === "object") return Number(entry.margin_pct);
+        return Number(entry);
+      })
+      .filter((n) => !Number.isNaN(n));
+    if (!values.length) return null;
+    const sum = values.reduce((acc, n) => acc + n, 0);
+    return sum / values.length;
+  }
+
+  function countAlertOpportunities(highlights) {
+    const rules = readAlertRules();
+    const margins = readMargins();
+    const threshold =
+      Number(rules.margin_threshold_pct) >= 0
+        ? Number(rules.margin_threshold_pct)
+        : 20;
+    const keywords = String(rules.keywords || "")
+      .split(/[,;]+/)
+      .map((part) => foldCity(part))
+      .filter(Boolean);
+    const ufs = String(rules.ufs || "")
+      .split(/[,;\s]+/)
+      .map((part) => part.trim().toUpperCase())
+      .filter(Boolean);
+    const rows = Array.isArray(highlights) ? highlights : [];
+    let count = 0;
+    const seen = new Set();
+    Object.keys(margins).forEach((control) => {
+      const entry = margins[control];
+      const pct =
+        typeof entry === "number"
+          ? entry
+          : entry && typeof entry === "object"
+            ? Number(entry.margin_pct)
+            : Number(entry);
+      if (!Number.isNaN(pct) && pct > threshold) {
+        seen.add(control);
+        count += 1;
+      }
+    });
+    if (!rules.enabled) return count;
+    rows.forEach((row) => {
+      const control = row.control_number || "";
+      if (!control || seen.has(control)) return;
+      const uf = String(row.uf || "").trim().toUpperCase();
+      if (ufs.length && uf && !ufs.includes(uf)) return;
+      const hay = foldCity(
+        `${row.object_preview || ""} ${row.agency_name || ""} ${row.executive_summary || ""}`
+      );
+      const keywordHit =
+        !keywords.length || keywords.some((kw) => hay.includes(kw));
+      if (!keywordHit) return;
+      // Sem keywords configuradas: alertar só se valor alto no top.
+      if (!keywords.length && !ufs.length) return;
+      seen.add(control);
+      count += 1;
+    });
+    return count;
   }
 
   function syncFavoritesIntoPipeline() {
@@ -569,6 +802,7 @@
     const statusLabel = item.status === "active" ? "Ativa" : "Encerrada";
     const summary = item.executive_summary || "—";
     const starred = favs.has(control);
+    const inPipe = isInPipeline(control);
     const muni = item.municipality || "—";
     return `<tr data-control="${escapeHtml(control)}">
       <td class="fav-col">
@@ -594,7 +828,15 @@
       <td class="col-close">${escapeHtml(formatClose(item.proposal_close_at, item.countdown_label))}</td>
       <td class="col-status"><span class="badge ${statusClass}">${statusLabel}</span></td>
       <td class="col-action">
-        <a class="ghost-link row-action" href="${escapeHtml(path)}">Abrir</a>
+        <div class="row-actions">
+          <a class="ghost-link row-action" href="${escapeHtml(path)}">Abrir</a>
+          <button
+            type="button"
+            class="ghost pipe-add${inPipe ? " is-on" : ""}"
+            data-pipe-add="${escapeHtml(control)}"
+            title="Adicionar à coluna Oportunidades"
+          >${inPipe ? "No Pipeline" : "Adicionar ao Pipeline"}</button>
+        </div>
       </td>
     </tr>`;
   }
@@ -681,32 +923,60 @@
     setSummary(`${Object.keys(map).length} no pipeline · localStorage`);
   }
 
-  async function loadHomeOverview() {
+  function renderHomeExecutiveCards(payload) {
+    const highlights = (payload && payload.highlights) || [];
     if (els.homeFavorites) {
       els.homeFavorites.textContent = String(readFavorites().size);
     }
+    if (els.homeTotal) els.homeTotal.textContent = String((payload && payload.total_count) || 0);
+    if (els.homeActive) {
+      els.homeActive.textContent = String((payload && payload.active_count) || 0);
+    }
+    if (els.homeValue) {
+      els.homeValue.textContent = money(
+        (payload && (payload.active_pipeline_value || payload.estimated_pipeline_value)) || 0
+      );
+    }
+
+    const avg = averageStoredMargin();
+    if (els.homeAvgMargin) {
+      els.homeAvgMargin.textContent =
+        avg == null
+          ? "—"
+          : `${avg.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}%`;
+    }
+    if (els.homeAvgMarginMeta) {
+      const n = Object.keys(readMargins()).length;
+      els.homeAvgMarginMeta.textContent =
+        n > 0
+          ? `${n} auditoria(s) neste navegador`
+          : "Audite um edital para popular a margem média";
+    }
+
+    const alerts = countAlertOpportunities(highlights);
+    const rules = readAlertRules();
+    if (els.homeAlertCount) els.homeAlertCount.textContent = String(alerts);
+    if (els.homeAlertMeta) {
+      els.homeAlertMeta.textContent = rules.enabled
+        ? `Limiar ${rules.margin_threshold_pct}% · regras locais`
+        : "Regras de alerta desativadas nas Configurações";
+    }
+  }
+
+  async function loadHomeOverview() {
     try {
       const response = await fetch("/api/cache/overview");
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
-      if (els.homeTotal) els.homeTotal.textContent = String(payload.total_count || 0);
-      if (els.homeActive) els.homeActive.textContent = String(payload.active_count || 0);
-      if (els.homeUfs) els.homeUfs.textContent = String(payload.uf_count || 0);
-      if (els.homeMunis) {
-        els.homeMunis.textContent = String(payload.municipality_count || 0);
-      }
-      if (els.homeValue) {
-        els.homeValue.textContent = money(
-          payload.active_pipeline_value || payload.estimated_pipeline_value || 0
-        );
-      }
+      renderHomeExecutiveCards(payload);
       if (els.homeSync) els.homeSync.textContent = formatSync(payload.last_sync);
-      ensureMunicipalitySelect(payload.available_municipalities || []);
+      ensureMunicipalityOptions(payload.available_municipalities || []);
       renderHomeHighlights(payload.highlights || []);
       setSummary(
         `${payload.total_count || 0} no cache · ${payload.active_count || 0} ativas`
       );
     } catch (err) {
+      renderHomeExecutiveCards({});
       if (els.homeHighlights) {
         els.homeHighlights.innerHTML = `<p class="empty">Falha ao carregar cache: ${escapeHtml(err.message || String(err))}</p>`;
       }
@@ -716,27 +986,45 @@
 
   function renderHomeHighlights(rows) {
     if (!els.homeHighlights) return;
+    lastHighlights = Array.isArray(rows) ? rows.slice() : [];
     if (!rows.length) {
       els.homeHighlights.innerHTML =
         '<p class="empty">Nenhum edital no cache ainda. Abra o Radar para buscar.</p>';
       return;
     }
     els.homeHighlights.innerHTML = `
-      <ul class="home-hl-list">
+      <ul class="home-top-list">
         ${rows
           .map((row) => {
+            const control = row.control_number || "";
             const path =
               row.detail_path ||
-              `/bidding/${encodeURIComponent(row.control_number || "")}`;
-            const place = [row.municipality, row.uf].filter(Boolean).join(" · ") || "—";
-            const preview = row.object_preview || row.agency_name || "—";
-            return `<li>
-              <a href="${escapeHtml(path)}">
-                <span class="hl-control">${escapeHtml(row.control_number || "—")}</span>
-                <span class="hl-place">${escapeHtml(place)}</span>
-                <span class="hl-value">${escapeHtml(money(row.estimated_value))}</span>
-                <span class="hl-preview">${escapeHtml(preview)}</span>
-              </a>
+              `/bidding/${encodeURIComponent(control)}`;
+            const place =
+              [row.municipality, row.uf].filter(Boolean).join(" · ") || "—";
+            const agency = row.agency_name || "Órgão não informado";
+            const preview = (row.object_preview || "").trim();
+            const shortPreview = preview
+              ? preview.length > 96
+                ? `${preview.slice(0, 93)}…`
+                : preview
+              : "";
+            return `<li class="home-top-card">
+              <div class="top-copy">
+                <p class="top-agency">${escapeHtml(agency)}</p>
+                <p class="top-meta">${escapeHtml(place)}${
+                  shortPreview ? ` · ${escapeHtml(shortPreview)}` : ""
+                }</p>
+                <p class="top-value">${escapeHtml(money(row.estimated_value))}</p>
+              </div>
+              <div class="top-actions">
+                <a href="${escapeHtml(path)}" class="analyze-margin-btn">Analisar Margem</a>
+                <button
+                  type="button"
+                  class="ghost pipe-add"
+                  data-pipe-add="${escapeHtml(control)}"
+                >Adicionar ao Pipeline</button>
+              </div>
             </li>`;
           })
           .join("")}
@@ -961,6 +1249,21 @@
     if (activeView === "home") loadHomeOverview();
   }
 
+  function onPipeAddClick(event, root) {
+    const btn = event.target.closest("[data-pipe-add]");
+    if (!btn || (root && !root.contains(btn))) return;
+    event.preventDefault();
+    const control = btn.getAttribute("data-pipe-add") || "";
+    if (!control) return;
+    addToPipeline(control, foundItem(control));
+    btn.classList.add("is-on");
+    btn.textContent = "No Pipeline";
+    if (activeView === "pipeline") renderPipeline();
+    else if (activeView === "favorites") renderFavorites();
+    else if (activeView === "radar") renderRows(lastItems);
+    setSummary(`Adicionado ao Pipeline · Oportunidades · ${control}`);
+  }
+
   /* —— Events —— */
   if (els.sidebarToggle) {
     els.sidebarToggle.addEventListener("click", toggleSidebar);
@@ -997,15 +1300,70 @@
     });
   }
   if (els.uf) {
-    els.uf.addEventListener("change", () => {
+    els.uf.addEventListener("change", async () => {
+      if (els.municipality) els.municipality.value = "";
+      hideMunicipalitySuggest();
+      await ensureMunicipalityOptions(lastMunicipalities);
+      if ((els.uf.value || "").toUpperCase() === "MG") {
+        await refreshMunicipalitySuggest();
+      }
       if (hasLoaded) loadBids();
     });
   }
   if (els.municipality) {
+    els.municipality.addEventListener("input", () => {
+      refreshMunicipalitySuggest();
+    });
+    els.municipality.addEventListener("focus", () => {
+      refreshMunicipalitySuggest();
+    });
+    els.municipality.addEventListener("keydown", (event) => {
+      if (!els.municipalitySuggest || els.municipalitySuggest.hidden) return;
+      const buttons = [
+        ...els.municipalitySuggest.querySelectorAll("button[data-muni]"),
+      ];
+      if (!buttons.length) return;
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        muniSuggestIndex = Math.min(muniSuggestIndex + 1, buttons.length - 1);
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        muniSuggestIndex = Math.max(muniSuggestIndex - 1, 0);
+      } else if (event.key === "Enter" && muniSuggestIndex >= 0) {
+        event.preventDefault();
+        buttons[muniSuggestIndex].click();
+        return;
+      } else if (event.key === "Escape") {
+        hideMunicipalitySuggest();
+        return;
+      } else {
+        return;
+      }
+      buttons.forEach((btn, idx) => {
+        btn.classList.toggle("is-active", idx === muniSuggestIndex);
+      });
+    });
     els.municipality.addEventListener("change", () => {
+      hideMunicipalitySuggest();
       if (hasLoaded) loadBids();
     });
   }
+  if (els.municipalitySuggest) {
+    els.municipalitySuggest.addEventListener("click", (event) => {
+      const btn = event.target.closest("button[data-muni]");
+      if (!btn) return;
+      const name = btn.getAttribute("data-muni") || "";
+      if (els.municipality) els.municipality.value = name;
+      hideMunicipalitySuggest();
+      if (hasLoaded) loadBids();
+    });
+  }
+  document.addEventListener("click", (event) => {
+    const combo = document.getElementById("muni-combo");
+    if (combo && !combo.contains(event.target)) {
+      hideMunicipalitySuggest();
+    }
+  });
   if (els.minValue) {
     els.minValue.addEventListener("change", () => {
       if (hasLoaded) loadBids();
@@ -1051,12 +1409,21 @@
   }
 
   if (els.body) {
-    els.body.addEventListener("click", (event) => onFavClick(event, els.body));
+    els.body.addEventListener("click", (event) => {
+      onFavClick(event, els.body);
+      onPipeAddClick(event, els.body);
+    });
   }
   if (els.favoritesBody) {
-    els.favoritesBody.addEventListener("click", (event) =>
-      onFavClick(event, els.favoritesBody)
-    );
+    els.favoritesBody.addEventListener("click", (event) => {
+      onFavClick(event, els.favoritesBody);
+      onPipeAddClick(event, els.favoritesBody);
+    });
+  }
+  if (els.homeHighlights) {
+    els.homeHighlights.addEventListener("click", (event) => {
+      onPipeAddClick(event, els.homeHighlights);
+    });
   }
 
   if (els.alertForm) {
@@ -1160,6 +1527,6 @@
   if (els.dataInicial) els.dataInicial.value = "";
   if (els.dataFinal) els.dataFinal.value = "";
   ensureUfSelect();
-  ensureMunicipalitySelect([]);
+  ensureMunicipalityOptions([]);
   setView("home");
 })();

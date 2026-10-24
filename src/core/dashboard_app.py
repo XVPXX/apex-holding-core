@@ -26,6 +26,7 @@ from src.modules.bidding.market_matcher import (
     build_arbitration_panel,
     panel_to_dict,
 )
+from src.modules.bidding.mg_municipalities import municipalities_for_uf
 from src.modules.bidding.pncp_client import (
     BiddingNotice,
     PncpClient,
@@ -88,6 +89,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/cache/overview":
                 self._handle_cache_overview()
+                return
+            if path == "/api/geo/municipalities":
+                self._handle_municipalities(parse_qs(parsed.query))
                 return
             if path == "/api/bids":
                 self._handle_bids(parse_qs(parsed.query))
@@ -163,6 +167,37 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     "fallback_reason": str(exc),
                 }
             )
+
+    def _handle_municipalities(self, query: dict[str, list[str]]) -> None:
+        """Autocomplete de municípios: MG = 853 oficiais; demais = cache."""
+        uf = (_first(query, "uf", "") or "").strip().upper()
+        q = (_first(query, "q", "") or _first(query, "query", "") or "").strip()
+        limit_raw = (_first(query, "limit", "") or "").strip()
+        limit: int | None = None
+        if limit_raw:
+            try:
+                limit = max(0, int(limit_raw))
+            except ValueError:
+                limit = None
+        fallback: list[str] = []
+        if uf and uf != "MG":
+            try:
+                overview = BiddingDbCache().overview()
+                fallback = [
+                    name
+                    for name in (overview.get("available_municipalities") or [])
+                    if isinstance(name, str)
+                ]
+            except Exception as exc:  # pragma: no cover - soft degrade
+                LOGGER.warning("dashboard.municipalities_cache_failed error=%s", exc)
+        payload = municipalities_for_uf(
+            uf,
+            fallback=fallback,
+            query=q,
+            limit=limit,
+        )
+        payload["ok"] = True
+        self._send_json(payload)
 
     def _handle_bids(self, query: dict[str, list[str]]) -> None:
         # Data Inicial / Data Final vazias por padrão — filtro em memória só se
@@ -329,15 +364,21 @@ class DashboardHandler(BaseHTTPRequestHandler):
         return payload
 
     def _serve_static(self, relative: str) -> None:
-        safe = Path(relative).name
-        if not safe or safe != relative.replace("\\", "/").split("/")[-1]:
+        # Aceita arquivos na raiz de static/ e subpastas seguras (ex.: data/*.json).
+        cleaned = relative.replace("\\", "/").lstrip("/")
+        if not cleaned or ".." in cleaned.split("/"):
             self._send_json({"error": "caminho inválido"}, status=400)
             return
-        target = STATIC_DIR / safe
+        target = (STATIC_DIR / cleaned).resolve()
+        try:
+            target.relative_to(STATIC_DIR.resolve())
+        except ValueError:
+            self._send_json({"error": "caminho inválido"}, status=400)
+            return
         if not target.is_file():
             self._send_json({"error": "não encontrado"}, status=404)
             return
-        content_type = _guess_type(safe)
+        content_type = _guess_type(target.name)
         self._send_file(target, content_type)
 
     def _send_dashboard_html(self) -> None:
@@ -625,6 +666,8 @@ def _guess_type(name: str) -> str:
         return "application/javascript; charset=utf-8"
     if lower.endswith(".html"):
         return "text/html; charset=utf-8"
+    if lower.endswith(".json"):
+        return "application/json; charset=utf-8"
     return "application/octet-stream"
 
 

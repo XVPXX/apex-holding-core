@@ -27,6 +27,14 @@
           <p class="control-badge" id="detail-control" aria-label="Número de controle">—</p>
           <div class="detail-hero-actions">
             <span class="countdown-pill" id="detail-countdown" hidden>—</span>
+            <button
+              type="button"
+              class="ghost"
+              id="pipeline-add-btn"
+              title="Adicionar à coluna Oportunidades"
+            >
+              Adicionar ao Pipeline
+            </button>
             <a
               id="pncp-link"
               class="pncp-btn"
@@ -135,6 +143,7 @@
           Despachar para o Slack
         </button>
       </section>
+      <p id="pipeline-status" class="dispatch-status" hidden aria-live="polite"></p>
       <p id="dispatch-status" class="dispatch-status" hidden aria-live="polite"></p>
 
       <details class="detail-secondary glass" id="detail-secondary">

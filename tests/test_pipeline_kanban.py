@@ -8,6 +8,7 @@ from src.modules.bidding.pipeline_kanban import (
     DEFAULT_PIPELINE_STAGE,
     PIPELINE_STAGES,
     PIPELINE_STORAGE_KEY,
+    add_to_pipeline,
     migrate_pipeline_map,
     normalize_pipeline_stage,
     set_pipeline_stage,
@@ -57,6 +58,19 @@ class PipelineKanbanTests(unittest.TestCase):
 
     def test_storage_key_stable(self) -> None:
         self.assertEqual(PIPELINE_STORAGE_KEY, "apex.dashboard.pipeline")
+
+    def test_add_to_pipeline_defaults_to_oportunidades(self) -> None:
+        pipeline = add_to_pipeline(
+            {},
+            "RADAR-1",
+            meta={"uf": "MG", "executive_summary": "Notebooks"},
+        )
+        self.assertEqual(pipeline["RADAR-1"]["stage"], "oportunidades")
+        self.assertEqual(pipeline["RADAR-1"]["uf"], "MG")
+        moved = set_pipeline_stage(pipeline, "RADAR-1", "em_cotacao")
+        readded = add_to_pipeline(moved, "RADAR-1")
+        self.assertEqual(readded["RADAR-1"]["stage"], "oportunidades")
+        self.assertEqual(readded["RADAR-1"]["uf"], "MG")
 
 
 if __name__ == "__main__":

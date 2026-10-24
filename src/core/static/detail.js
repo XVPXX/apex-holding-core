@@ -1,4 +1,7 @@
 (() => {
+  const PIPELINE_KEY = "apex.dashboard.pipeline";
+  const MARGINS_KEY = "apex.dashboard.margins";
+
   const els = {
     control: document.getElementById("detail-control"),
     summary: document.getElementById("detail-summary"),
@@ -17,6 +20,8 @@
     countdown: document.getElementById("detail-countdown"),
     auditBtn: document.getElementById("audit-btn"),
     dispatchBtn: document.getElementById("dispatch-btn"),
+    pipelineAddBtn: document.getElementById("pipeline-add-btn"),
+    pipelineStatus: document.getElementById("pipeline-status"),
     pncpLink: document.getElementById("pncp-link"),
     auditPanel: document.getElementById("audit-panel"),
     auditBody: document.getElementById("audit-body"),
@@ -93,10 +98,96 @@
     return item.product_key || "item";
   }
 
+  function readPipeline() {
+    try {
+      const raw = localStorage.getItem(PIPELINE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function writePipeline(map) {
+    localStorage.setItem(PIPELINE_KEY, JSON.stringify(map));
+  }
+
+  function storeMargin(control, marginPct) {
+    if (!control || marginPct == null || marginPct === "") return;
+    const num = Number(marginPct);
+    if (Number.isNaN(num)) return;
+    try {
+      const raw = localStorage.getItem(MARGINS_KEY);
+      const map = raw ? JSON.parse(raw) : {};
+      const next = map && typeof map === "object" ? map : {};
+      next[control] = {
+        margin_pct: num,
+        updated_at: new Date().toISOString(),
+      };
+      localStorage.setItem(MARGINS_KEY, JSON.stringify(next));
+    } catch {
+      /* ignore quota */
+    }
+  }
+
+  function addNoticeToPipeline(item) {
+    if (!item || !item.control_number) return false;
+    const control = item.control_number;
+    const map = readPipeline();
+    const prev = map[control] || {};
+    map[control] = {
+      ...prev,
+      control_number: control,
+      stage: "oportunidades",
+      executive_summary:
+        item.executive_summary || prev.executive_summary || "",
+      agency_name: item.agency_name || prev.agency_name || "",
+      uf: item.uf || prev.uf || "",
+      municipality: item.municipality || prev.municipality || "",
+      estimated_value:
+        item.estimated_value != null
+          ? item.estimated_value
+          : prev.estimated_value != null
+            ? prev.estimated_value
+            : null,
+      low_logistics_cost: !!(
+        item.low_logistics_cost || prev.low_logistics_cost
+      ),
+      logistics_badge: item.logistics_badge || prev.logistics_badge || "",
+      detail_path:
+        item.detail_path ||
+        prev.detail_path ||
+        `/bidding/${encodeURIComponent(control)}`,
+    };
+    writePipeline(map);
+    return true;
+  }
+
+  function setPipelineStatus(message, kind) {
+    if (!els.pipelineStatus) return;
+    els.pipelineStatus.hidden = !message;
+    els.pipelineStatus.textContent = message || "";
+    els.pipelineStatus.className = `dispatch-status${kind ? ` ${kind}` : ""}`;
+  }
+
+  function syncPipelineButton() {
+    if (!els.pipelineAddBtn || !notice) return;
+    const map = readPipeline();
+    const on = !!map[notice.control_number];
+    els.pipelineAddBtn.textContent = on
+      ? "No Pipeline (Oportunidades)"
+      : "Adicionar ao Pipeline";
+    els.pipelineAddBtn.classList.toggle("is-on", on);
+  }
+
   function renderArbitration(panel) {
     arbitration = panel || null;
     const data = panel || {};
     els.arbMargin.textContent = pct(data.estimated_gross_margin_pct);
+    if (notice && notice.control_number && data.estimated_gross_margin_pct != null) {
+      storeMargin(notice.control_number, data.estimated_gross_margin_pct);
+    }
     els.arbCost.textContent = money(data.estimated_acquisition_cost);
     if (els.arbMaxBid) {
       els.arbMaxBid.textContent = money(data.max_bid_value);
@@ -227,6 +318,7 @@
       els.pncpLink.hidden = true;
     }
     renderArbitration(item.arbitration || null);
+    syncPipelineButton();
   }
 
   function renderAudit(payload) {
@@ -273,6 +365,8 @@
     `;
     if (payload.arbitration) {
       renderArbitration(payload.arbitration);
+    } else if (payload.estimated_margin_pct != null && notice) {
+      storeMargin(notice.control_number, payload.estimated_margin_pct);
     }
   }
 
@@ -382,7 +476,20 @@
     }
   }
 
+  function runPipelineAdd() {
+    if (!notice) return;
+    addNoticeToPipeline(notice);
+    syncPipelineButton();
+    setPipelineStatus(
+      "Edital adicionado ao Pipeline · coluna Oportunidades.",
+      "ok"
+    );
+  }
+
   els.auditBtn.addEventListener("click", runAudit);
   els.dispatchBtn.addEventListener("click", runDispatch);
+  if (els.pipelineAddBtn) {
+    els.pipelineAddBtn.addEventListener("click", runPipelineAdd);
+  }
   loadDetail();
 })();

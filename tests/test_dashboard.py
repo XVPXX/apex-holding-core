@@ -1036,6 +1036,16 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("sidebar-toggle", html)
         self.assertIn("Radar de Licitações", html)
         self.assertIn("municipality", html)
+        self.assertIn("muni-combo", html)
+        self.assertIn("municipality-suggest", html)
+        self.assertIn("Margem Média Encontrada", html)
+        self.assertIn("Oportunidades com Alerta", html)
+        self.assertIn("Top Licitações do Dia com Maior Valor", html)
+        self.assertIn("Adicionar ao Pipeline", html)
+        self.assertIn("home-exec-grid", html)
+        self.assertNotIn("home-kpis", html)
+        self.assertIn('type="text"', html)
+        self.assertIn("municipality-datalist", html)
         self.assertIn("Minhas Favoritas", html)
         self.assertIn("Pipeline de Pregões", html)
         self.assertIn("Configurações &amp; Agentes", html)
@@ -1121,7 +1131,19 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("sidebar-collapsed", js)
         self.assertIn("loadHomeOverview", js)
         self.assertIn("municipality", js)
+        self.assertIn("addToPipeline", js)
+        self.assertIn('data-pipe-add', js)
+        self.assertIn("loadMgMunicipalities", js)
+        self.assertIn("/api/geo/municipalities", js)
+        self.assertIn("renderHomeExecutiveCards", js)
+        self.assertIn("Analisar Margem", js)
         self.assertIn("ALERT_RULES_KEY", js)
+        css = (
+            Path(__file__).resolve().parents[1] / "src/core/static/dashboard.css"
+        ).read_text(encoding="utf-8")
+        self.assertIn(".app-shell.sidebar-collapsed .nav-label", css)
+        self.assertIn("font-size: 0 !important", css)
+        self.assertIn(".app-shell.sidebar-collapsed .nav-item", css)
         self.assertNotIn("\n  loadBids();\n})();", js)
         self.assertNotIn("itOnly", js)
         self.assertNotIn("it_only", js)
@@ -1158,6 +1180,8 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("Auditar Edital", html)
         self.assertIn("Painel de Arbitragem", html)
         self.assertIn("Despachar para o Slack", html)
+        self.assertIn("Adicionar ao Pipeline", html)
+        self.assertIn("pipeline-add-btn", html)
         self.assertIn("arb-table", html)
         self.assertIn("oficial", html.casefold())
         self.assertIn("detail.js", html)
@@ -1167,8 +1191,37 @@ class DashboardHttpTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn("official_description", detail_js)
         self.assertIn("itemDisplayName", detail_js)
+        self.assertIn("addNoticeToPipeline", detail_js)
+        self.assertIn("apex.dashboard.pipeline", detail_js)
         ctype = dict(headers).get("Content-Type", "")
         self.assertIn("text/html", ctype)
+
+    def test_mg_municipalities_api_and_static(self) -> None:
+        status, payload, _ = self._request("/api/geo/municipalities?uf=MG")
+        self.assertEqual(status, 200)
+        assert isinstance(payload, dict)
+        self.assertTrue(payload.get("ok"))
+        self.assertEqual(payload.get("uf"), "MG")
+        self.assertGreaterEqual(int(payload.get("count") or 0), 853)
+        names = payload.get("names") or []
+        self.assertGreaterEqual(len(names), 853)
+        self.assertIn("Muriaé", names)
+        self.assertIn("Belo Horizonte", names)
+        filtered_status, filtered, _ = self._request(
+            "/api/geo/municipalities?uf=MG&q=juiz&limit=5"
+        )
+        self.assertEqual(filtered_status, 200)
+        assert isinstance(filtered, dict)
+        self.assertTrue(
+            any("Juiz de Fora" == name for name in (filtered.get("names") or []))
+        )
+        st, body, headers = self._request(
+            "/static/data/mg-municipalities.json", raw=True
+        )
+        self.assertEqual(st, 200)
+        assert isinstance(body, bytes)
+        self.assertIn("application/json", dict(headers).get("Content-Type", ""))
+        self.assertIn(b"Muria", body)
 
     def test_cache_overview_endpoint(self) -> None:
         status, payload, _ = self._request("/api/cache/overview")
@@ -1293,8 +1346,9 @@ class DashboardHttpTests(unittest.TestCase):
             get_settings.cache_clear()
 
     def test_bids_endpoint_uf_filter(self) -> None:
+        # Datas vazias: janela relativa dos fixtures sim não deve ser pinada a YMD fixos.
         status, payload, _ = self._request(
-            "/api/bids?data_inicial=20261001&data_final=20261022&mode=sim&status=all&uf=SP&it_only=1"
+            "/api/bids?mode=sim&status=all&uf=SP&it_only=1"
         )
         self.assertEqual(status, 200)
         assert isinstance(payload, dict)

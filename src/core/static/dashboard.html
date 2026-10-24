@@ -103,30 +103,29 @@
             </button>
           </header>
 
-          <section class="home-kpis" id="home-kpis" aria-label="Indicadores do cache">
-            <article class="home-kpi glass">
-              <span class="metric-label">Editais no cache</span>
-              <strong id="home-total">0</strong>
+          <section class="home-exec-grid" id="home-exec" aria-label="Indicadores executivos">
+            <article class="home-exec-card glass" id="card-avg-margin">
+              <p class="exec-kicker">Margem Média Encontrada</p>
+              <p class="exec-value" id="home-avg-margin">—</p>
+              <p class="exec-meta" id="home-avg-margin-meta">
+                Com base nas auditorias deste navegador
+              </p>
             </article>
-            <article class="home-kpi glass">
-              <span class="metric-label">Ativas</span>
-              <strong id="home-active">0</strong>
+            <article class="home-exec-card glass is-alert" id="card-alert-ops">
+              <p class="exec-kicker">Oportunidades com Alerta</p>
+              <p class="exec-value" id="home-alert-count">0</p>
+              <p class="exec-meta" id="home-alert-meta">
+                Acima do limiar de margem ou regras locais
+              </p>
             </article>
-            <article class="home-kpi glass">
-              <span class="metric-label">UFs</span>
-              <strong id="home-ufs">0</strong>
-            </article>
-            <article class="home-kpi glass">
-              <span class="metric-label">Municípios</span>
-              <strong id="home-munis">0</strong>
-            </article>
-            <article class="home-kpi glass">
-              <span class="metric-label">Pipeline estimado</span>
-              <strong id="home-value">R$&nbsp;0,00</strong>
-            </article>
-            <article class="home-kpi glass">
-              <span class="metric-label">Favoritas</span>
-              <strong id="home-favorites">0</strong>
+            <article class="home-exec-card glass" id="card-pipeline-value">
+              <p class="exec-kicker">Pipeline estimado (ativas)</p>
+              <p class="exec-value" id="home-value">R$&nbsp;0,00</p>
+              <p class="exec-meta" id="home-cache-meta">
+                <span id="home-active">0</span> ativas ·
+                <span id="home-total">0</span> no cache ·
+                <span id="home-favorites">0</span> favoritas
+              </p>
             </article>
           </section>
 
@@ -151,13 +150,17 @@
             </button>
           </section>
 
-          <section class="home-highlights glass" aria-label="Oportunidades de alto sinal">
+          <section class="home-highlights glass" aria-label="Top licitações do dia">
             <header class="panel-subheader">
-              <h2>Oportunidades recentes</h2>
-              <p class="muted">Ativas no cache, ordenadas por valor estimado</p>
+              <h2>Top Licitações do Dia com Maior Valor</h2>
+              <p class="muted">Ativas no cache — análise de margem com um clique</p>
             </header>
             <div id="home-highlights">
-              <p class="empty">Nenhum edital no cache ainda. Abra o Radar para buscar.</p>
+              <p class="empty">
+                Nenhum edital no cache ainda. Abra o Radar para buscar — nos cards
+                use <strong>Analisar Margem</strong> ou
+                <strong>Adicionar ao Pipeline</strong>.
+              </p>
             </div>
           </section>
         </section>
@@ -211,10 +214,26 @@
                 <option value="SE">SE</option>
                 <option value="TO">TO</option>
               </select>
-              <label class="sr-only" for="municipality">Município</label>
-              <select id="municipality" aria-label="Município">
-                <option value="">Todos os municípios</option>
-              </select>
+              <div class="muni-combo" id="muni-combo">
+                <label class="sr-only" for="municipality">Município</label>
+                <input
+                  id="municipality"
+                  type="text"
+                  list="municipality-datalist"
+                  placeholder="Município (ex.: Muriaé)"
+                  autocomplete="off"
+                  aria-autocomplete="list"
+                  aria-controls="municipality-suggest"
+                  aria-expanded="false"
+                />
+                <datalist id="municipality-datalist"></datalist>
+                <ul
+                  class="muni-suggest"
+                  id="municipality-suggest"
+                  role="listbox"
+                  hidden
+                ></ul>
+              </div>
               <button type="submit" id="reload">Buscar</button>
             </form>
           </header>
