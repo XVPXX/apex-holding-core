@@ -45,17 +45,25 @@ class MgMunicipalitiesTests(unittest.TestCase):
             any("Belo Horizonte" == name for name in payload["names"])
         )
 
-    def test_municipalities_for_other_uf_uses_fallback(self) -> None:
+    def test_municipalities_for_other_uf_uses_chunk(self) -> None:
         payload = municipalities_for_uf(
             "SP",
             fallback=["Campinas", "Santos", "Ribeirão Preto"],
             query="cam",
         )
         self.assertEqual(payload["uf"], "SP")
-        self.assertIn("cache", payload["source"])
-        self.assertIn("ibge_lite", payload["source"])
+        self.assertIn("ibge_chunk", payload["source"])
+        self.assertGreaterEqual(int(payload.get("chunk_count") or 0), 640)
         self.assertTrue(payload["free_text"])
         self.assertIn("Campinas", payload["names"])
+
+    def test_sp_rj_full_lists(self) -> None:
+        sp = municipalities_for_uf("SP")
+        rj = municipalities_for_uf("RJ")
+        self.assertGreaterEqual(sp["count"], 640)
+        self.assertGreaterEqual(rj["count"], 90)
+        self.assertIn("São Paulo", sp["names"])
+        self.assertIn("Rio de Janeiro", rj["names"])
 
 
 if __name__ == "__main__":

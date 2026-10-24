@@ -7,7 +7,9 @@
   const ALERT_RULES_KEY = "apex.dashboard.alertRules";
   const MARGINS_KEY = "apex.dashboard.margins";
   const INTERESTS_KEY = "apex.dashboard.interestChips";
+  const CAPITAL_KEY = "apex.dashboard.capitalFilter";
   const MG_STATIC_PATH = "/static/data/mg-municipalities.json";
+  const UF_CHUNK_PATH = "/static/data/uf_municipalities";
 
   /** @type {Set<string>} */
   let favCache = new Set();
@@ -16,6 +18,10 @@
   /** @type {Record<string, object>} */
   let pipelineCache = {};
   let serverReady = false;
+  /** @type {AbortController | null} */
+  let bidsAbort = null;
+  /** @type {Record<string, string[]>} */
+  const ufCitiesCache = {};
 
   const BRAZIL_UFS = [
     "AC", "AL", "AP", "AM", "BA", "CE", "DF", "ES", "GO", "MA", "MT", "MS",
@@ -33,10 +39,18 @@
 
   const PIPELINE_LABELS = {
     oportunidades: "Oportunidades",
-    analise_edital: "Análise de Edital & Margem",
-    em_cotacao: "Em Cotação de Fornecedores",
-    proposta_enviada: "Proposta Enviada / Aguardando Pregão",
-    vencidas_ganhas: "Vencidas / Ganhas (Homologado)",
+    analise_edital: "Análise de Edital",
+    em_cotacao: "Em Cotação",
+    proposta_enviada: "Proposta Enviada",
+    vencidas_ganhas: "Vencidas / Ganhas",
+  };
+
+  const CAPITAL_PRESETS = {
+    all: null,
+    "100000": 100000,
+    "500000": 500000,
+    "1000000": 1000000,
+    custom: "custom",
   };
 
   const PIPELINE_STAGE_ALIASES = {
@@ -135,6 +149,11 @@
     homeHighlightsSub: document.getElementById("home-highlights-sub"),
     homeRefresh: document.getElementById("home-refresh"),
     interestChips: document.getElementById("interest-chips"),
+    capitalChips: document.getElementById("capital-chips"),
+    capitalCustomWrap: document.getElementById("capital-custom-wrap"),
+    capitalCustomMax: document.getElementById("capital-custom-max"),
+    radarStatus: document.getElementById("radar-status"),
+    radarError: document.getElementById("radar-error"),
     ufTrigger: document.getElementById("uf-trigger"),
     ufSuggest: document.getElementById("uf-suggest"),
     ufCombo: document.getElementById("uf-combo"),
@@ -436,6 +455,72 @@
     loadHomeOverview();
   }
 
+  function readCapitalFilter() {
+    try {
+      const raw = localStorage.getItem(CAPITAL_KEY);
+      if (!raw) return { preset: "all", max: null };
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object") return { preset: "all", max: null };
+      const preset = String(parsed.preset || "all");
+      if (!(preset in CAPITAL_PRESETS)) return { preset: "all", max: null };
+      if (preset === "custom") {
+        const max = Number(parsed.max);
+        return {
+          preset: "custom",
+          max: Number.isFinite(max) && max > 0 ? max : null,
+        };
+      }
+      if (preset === "all") return { preset: "all", max: null };
+      return { preset, max: Number(CAPITAL_PRESETS[preset]) };
+    } catch {
+      return { preset: "all", max: null };
+    }
+  }
+
+  function writeCapitalFilter(next) {
+    const payload = {
+      preset: next.preset || "all",
+      max: next.max != null && Number(next.max) > 0 ? Number(next.max) : null,
+    };
+    localStorage.setItem(CAPITAL_KEY, JSON.stringify(payload));
+  }
+
+  function syncCapitalChips() {
+    const filter = readCapitalFilter();
+    if (els.capitalChips) {
+      els.capitalChips.querySelectorAll(".capital-chip").forEach((chip) => {
+        const key = chip.getAttribute("data-capital") || "";
+        const on = key === filter.preset;
+        chip.classList.toggle("is-active", on);
+        chip.setAttribute("aria-pressed", on ? "true" : "false");
+      });
+    }
+    if (els.capitalCustomWrap) {
+      els.capitalCustomWrap.hidden = filter.preset !== "custom";
+    }
+    if (els.capitalCustomMax && filter.preset === "custom" && filter.max != null) {
+      els.capitalCustomMax.value = String(filter.max);
+    }
+  }
+
+  function setCapitalPreset(preset) {
+    const key = String(preset || "all");
+    if (!(key in CAPITAL_PRESETS)) return;
+    if (key === "custom") {
+      const typed = Number(els.capitalCustomMax && els.capitalCustomMax.value);
+      writeCapitalFilter({
+        preset: "custom",
+        max: Number.isFinite(typed) && typed > 0 ? typed : null,
+      });
+    } else if (key === "all") {
+      writeCapitalFilter({ preset: "all", max: null });
+    } else {
+      writeCapitalFilter({ preset: key, max: Number(CAPITAL_PRESETS[key]) });
+    }
+    syncCapitalChips();
+    loadHomeOverview();
+  }
+
   function foldCity(value) {
     return String(value || "")
       .normalize("NFD")
@@ -553,12 +638,31 @@
     const code = (uf || "").trim().toUpperCase();
     if (!code) return lastMunicipalities || [];
     if (code === "MG") return loadMgMunicipalities();
+    if (Array.isArray(ufCitiesCache[code]) && ufCitiesCache[code].length) {
+      lastMunicipalities = ufCitiesCache[code];
+      return lastMunicipalities;
+    }
+    // Full UF list (no low limit) — chunk on-demand via API.
     try {
       const response = await fetch(
-        `/api/geo/municipalities?uf=${encodeURIComponent(code)}&limit=80`
+        `/api/geo/municipalities?uf=${encodeURIComponent(code)}`
       );
       const payload = await response.json();
-      if (response.ok && Array.isArray(payload.names)) {
+      if (response.ok && Array.isArray(payload.names) && payload.names.length) {
+        ufCitiesCache[code] = payload.names;
+        lastMunicipalities = payload.names;
+        return lastMunicipalities;
+      }
+    } catch {
+      /* fall through to static chunk */
+    }
+    try {
+      const response = await fetch(
+        `${UF_CHUNK_PATH}/${encodeURIComponent(code.toLowerCase())}.json`
+      );
+      const payload = await response.json();
+      if (Array.isArray(payload.names) && payload.names.length) {
+        ufCitiesCache[code] = payload.names;
         lastMunicipalities = payload.names;
         return lastMunicipalities;
       }
@@ -755,7 +859,6 @@
         if (payload && payload.items) applyFavoritesPayload(payload);
       })
       .catch(() => {});
-    addToPipeline(control, source);
     return true;
   }
 
@@ -935,10 +1038,7 @@
   }
 
   function syncFavoritesIntoPipeline() {
-    const favs = readFavorites();
-    favs.forEach((control) => {
-      ensurePipelineEntry(control, foundItem(control));
-    });
+    // Favoritas → Pipeline is explicit via "Enviar ao Pipeline".
   }
 
   function setPipelineStage(control, stage) {
@@ -1073,7 +1173,25 @@
     return `<span class="badge logistics-muted">—</span>`;
   }
 
-  function rowHtml(item, favs) {
+  function rowActionsHtml(item, favs, variant) {
+    const control = item.control_number || "";
+    const path =
+      item.detail_path || `/bidding/${encodeURIComponent(control)}`;
+    const starred = favs.has(control);
+    const inPipe = isInPipeline(control);
+    const open = `<a class="row-cta primary gold-interactive" href="${escapeHtml(path)}">Abrir edital</a>`;
+    if (variant === "favorites") {
+      const send = inPipe
+        ? `<button type="button" class="row-cta secondary is-on" data-pipe-add="${escapeHtml(control)}" disabled>No Pipeline</button>`
+        : `<button type="button" class="row-cta secondary gold-interactive" data-pipe-add="${escapeHtml(control)}" title="Enviar à coluna Oportunidades">Enviar ao Pipeline</button>`;
+      return `${open}${send}`;
+    }
+    const favLabel = starred ? "Favoritada" : "Favoritar";
+    const fav = `<button type="button" class="row-cta secondary${starred ? " is-on" : ""}" data-fav="${escapeHtml(control)}" aria-pressed="${starred ? "true" : "false"}" title="${starred ? "Remover das Favoritas" : "Adicionar às Favoritas"}">${favLabel}</button>`;
+    return `${open}${fav}`;
+  }
+
+  function rowHtml(item, favs, variant) {
     const control = item.control_number || "";
     const path =
       item.detail_path || `/bidding/${encodeURIComponent(control)}`;
@@ -1081,8 +1199,8 @@
     const statusLabel = item.status === "active" ? "Ativa" : "Encerrada";
     const summary = item.executive_summary || "—";
     const starred = favs.has(control);
-    const inPipe = isInPipeline(control);
     const muni = item.municipality || "—";
+    const mode = variant || "radar";
     return `<tr data-control="${escapeHtml(control)}">
       <td class="fav-col">
         <button
@@ -1090,7 +1208,7 @@
           class="fav-btn${starred ? " is-on" : ""}"
           data-fav="${escapeHtml(control)}"
           aria-pressed="${starred ? "true" : "false"}"
-          title="${starred ? "Remover dos favoritos" : "Salvar favorito"}"
+          title="${starred ? "Remover das Favoritas" : "Adicionar às Favoritas"}"
         >${starred ? "★" : "☆"}</button>
       </td>
       <td class="control col-control">
@@ -1107,21 +1225,7 @@
       <td class="col-close">${escapeHtml(formatClose(item.proposal_close_at, item.countdown_label))}</td>
       <td class="col-status"><span class="badge ${statusClass}">${statusLabel}</span></td>
       <td class="col-action">
-        <div class="row-actions">
-          <a class="ghost-link row-action" href="${escapeHtml(path)}">Abrir</a>
-          <button
-            type="button"
-            class="ghost pipe-add gold-interactive${inPipe ? " is-on" : ""}"
-            data-pipe-add="${escapeHtml(control)}"
-            title="Adicionar à coluna Oportunidades"
-          >${inPipe ? "No Pipeline" : "Adicionar ao Pipeline"}</button>
-          <button
-            type="button"
-            class="ghost gold-interactive"
-            data-pipe-proposta="${escapeHtml(control)}"
-            title="Marcar Proposta Enviada / Aguardando Pregão"
-          >Proposta Enviada</button>
-        </div>
+        <div class="row-actions">${rowActionsHtml(item, favs, mode)}</div>
       </td>
     </tr>`;
   }
@@ -1135,7 +1239,7 @@
       }</td></tr>`;
       return;
     }
-    els.body.innerHTML = items.map((item) => rowHtml(item, favs)).join("");
+    els.body.innerHTML = items.map((item) => rowHtml(item, favs, "radar")).join("");
   }
 
   function renderFavorites() {
@@ -1143,11 +1247,15 @@
     const rows = favoriteItemsFromStorage();
     const favs = readFavorites();
     if (!rows.length) {
-      els.favoritesBody.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">${idleMessage()}</td></tr>`;
+      els.favoritesBody.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">
+        Nenhuma favorita ainda. No Radar, use <strong>Favoritar</strong> nos editais.
+      </td></tr>`;
       setSummary("0 favorito(s) · servidor");
       return;
     }
-    els.favoritesBody.innerHTML = rows.map((item) => rowHtml(item, favs)).join("");
+    els.favoritesBody.innerHTML = rows
+      .map((item) => rowHtml(item, favs, "favorites"))
+      .join("");
     setSummary(`${rows.length} favorito(s) · servidor`);
   }
 
@@ -1290,12 +1398,20 @@
     }
   }
 
+  function capitalFilterLabel(filter) {
+    if (!filter || filter.preset === "all" || filter.max == null) return "";
+    return `até ${money(filter.max)}`;
+  }
+
   async function loadHomeOverview() {
     syncInterestChips();
+    syncCapitalChips();
     const interests = readInterests();
-    const qs = interests.length
-      ? `?interests=${encodeURIComponent(interests.join(","))}`
-      : "";
+    const capital = readCapitalFilter();
+    const params = new URLSearchParams();
+    if (interests.length) params.set("interests", interests.join(","));
+    if (capital.max != null) params.set("max_value", String(capital.max));
+    const qs = params.toString() ? `?${params.toString()}` : "";
     try {
       const response = await fetch(`/api/cache/overview${qs}`);
       const payload = await response.json();
@@ -1303,9 +1419,13 @@
       renderHomeExecutiveCards(payload);
       if (els.homeSync) els.homeSync.textContent = formatSync(payload.last_sync);
       ensureMunicipalityOptions(payload.available_municipalities || []);
-      renderHomeHighlights(payload.highlights || [], interests);
+      renderHomeHighlights(payload.highlights || [], interests, capital);
+      const relevant =
+        payload.relevant_active_count != null
+          ? payload.relevant_active_count
+          : payload.active_count;
       setSummary(
-        `${payload.total_count || 0} no cache · ${payload.active_count || 0} ativas`
+        `${payload.total_count || 0} no cache · ${relevant || 0} relevantes`
       );
     } catch (err) {
       renderHomeExecutiveCards({});
@@ -1316,20 +1436,25 @@
     }
   }
 
-  function renderHomeHighlights(rows, interests) {
+  function renderHomeHighlights(rows, interests, capital) {
     if (!els.homeHighlights) return;
     lastHighlights = Array.isArray(rows) ? rows.slice() : [];
+    const favs = readFavorites();
     const labels = (interests || readInterests())
       .map((k) => INTEREST_LABELS[k] || k)
       .filter(Boolean);
+    const capLabel = capitalFilterLabel(capital || readCapitalFilter());
     if (els.homeHighlightsSub) {
-      els.homeHighlightsSub.textContent = labels.length
-        ? `Filtrado por: ${labels.join(" · ")}`
-        : "Selecione interesses acima para priorizar o funil";
+      const bits = [];
+      if (labels.length) bits.push(labels.join(" · "));
+      if (capLabel) bits.push(capLabel);
+      els.homeHighlightsSub.textContent = bits.length
+        ? `Filtrado por: ${bits.join(" · ")}`
+        : "Selecione interesses e teto de capital acima";
     }
     if (!rows.length) {
       els.homeHighlights.innerHTML =
-        '<p class="empty">Nenhuma oportunidade alinhada aos interesses no cache. Ajuste os chips ou abra o Radar.</p>';
+        '<p class="empty">Nenhuma oportunidade alinhada aos interesses e ao teto no cache. Ajuste os filtros ou abra o Radar.</p>';
       return;
     }
     els.homeHighlights.innerHTML = `
@@ -1349,6 +1474,7 @@
                 ? `${preview.slice(0, 93)}…`
                 : preview
               : "";
+            const starred = favs.has(control);
             return `<li class="home-top-card">
               <div class="top-copy">
                 <p class="top-agency">${escapeHtml(agency)}</p>
@@ -1358,12 +1484,13 @@
                 <p class="top-value">${escapeHtml(money(row.estimated_value))}</p>
               </div>
               <div class="top-actions">
-                <a href="${escapeHtml(path)}" class="analyze-margin-btn gold-interactive">Analisar Margem</a>
+                <a href="${escapeHtml(path)}" class="row-cta primary gold-interactive">Abrir edital</a>
                 <button
                   type="button"
-                  class="ghost pipe-add gold-interactive"
-                  data-pipe-add="${escapeHtml(control)}"
-                >Adicionar ao Pipeline</button>
+                  class="row-cta secondary${starred ? " is-on" : ""}"
+                  data-fav="${escapeHtml(control)}"
+                  aria-pressed="${starred ? "true" : "false"}"
+                >${starred ? "Favoritada" : "Favoritar"}</button>
               </div>
             </li>`;
           })
@@ -1483,8 +1610,48 @@
     return Boolean(q || ufs.length);
   }
 
+  function clearRadarMessages() {
+    if (els.radarStatus) {
+      els.radarStatus.hidden = true;
+      els.radarStatus.innerHTML = "";
+      els.radarStatus.className = "radar-status";
+    }
+    if (els.radarError) {
+      els.radarError.hidden = true;
+      els.radarError.innerHTML = "";
+      els.radarError.className = "error radar-error";
+    }
+    if (els.error) {
+      els.error.hidden = true;
+      els.error.classList.remove("is-soft");
+      els.error.textContent = "";
+    }
+  }
+
+  function showRadarSoft(message) {
+    if (!els.radarError) return;
+    els.radarError.hidden = false;
+    els.radarError.className = "error radar-error is-soft";
+    els.radarError.innerHTML = `${escapeHtml(message)}
+      <button type="button" class="ghost gold-interactive radar-retry" data-radar-retry>Tentar novamente</button>`;
+  }
+
+  function showRadarHard(message) {
+    if (!els.radarError) return;
+    els.radarError.hidden = false;
+    els.radarError.className = "error radar-error";
+    els.radarError.innerHTML = `${escapeHtml(message)}
+      <button type="button" class="ghost gold-interactive radar-retry" data-radar-retry>Tentar novamente</button>`;
+  }
+
   function showLiveLoadingState() {
     setSummary(LIVE_PNCP_MSG);
+    if (els.radarStatus) {
+      els.radarStatus.hidden = false;
+      els.radarStatus.className = "radar-status is-loading";
+      els.radarStatus.innerHTML = `<span class="live-fetch-spinner" aria-hidden="true"></span>
+        <span>${LIVE_PNCP_MSG}</span>`;
+    }
     if (!els.body) return;
     els.body.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">
       <div class="live-fetch" role="status" aria-live="polite">
@@ -1498,15 +1665,28 @@
     if (activeView !== "radar") {
       setView("radar");
     }
-    if (els.error) {
-      els.error.hidden = true;
-      els.error.classList.remove("is-soft");
+    clearRadarMessages();
+    if (bidsAbort) {
+      try {
+        bidsAbort.abort();
+      } catch {
+        /* ignore */
+      }
     }
+    bidsAbort = new AbortController();
+    const signal = bidsAbort.signal;
+
     const expectLive = mayHitLivePncp();
     if (expectLive) {
       showLiveLoadingState();
     } else {
       setSummary("Consultando cache local…");
+      if (els.radarStatus) {
+        els.radarStatus.hidden = false;
+        els.radarStatus.className = "radar-status is-loading";
+        els.radarStatus.innerHTML =
+          '<span class="live-fetch-spinner" aria-hidden="true"></span><span>Consultando cache local…</span>';
+      }
       if (els.body) {
         els.body.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">Carregando…</td></tr>`;
       }
@@ -1533,7 +1713,7 @@
     if (maxVal) params.set("max_value", maxVal);
 
     try {
-      const response = await fetch(`/api/bids?${params.toString()}`);
+      const response = await fetch(`/api/bids?${params.toString()}`, { signal });
       const payload = await response.json();
       if (!response.ok) {
         throw new Error(payload.error || `HTTP ${response.status}`);
@@ -1547,12 +1727,18 @@
       } else {
         syncUfTriggerLabel();
       }
-      ensureMunicipalitySelect(payload.available_municipalities || []);
+      const focusUf = ufs.length === 1 ? ufs[0] : "";
+      if (focusUf) {
+        await ensureMunicipalityOptions(await loadMunicipalitiesForUf(focusUf));
+      } else {
+        ensureMunicipalitySelect(payload.available_municipalities || []);
+      }
       if (params.get("municipality") && els.municipality) {
         els.municipality.value = params.get("municipality");
       }
       renderMetrics(payload);
       renderRows(lastItems);
+      if (els.radarStatus) els.radarStatus.hidden = true;
       const truncated = payload.truncated ? " · truncado" : "";
       const live =
         payload.live_fetch || payload.hydrated_from_live
@@ -1561,21 +1747,36 @@
             ? ` · ${payload.source}`
             : "";
       setSummary(`${payload.matched || lastItems.length} resultado(s)${live}${truncated}`);
-      if (payload.fallback_reason && els.error) {
-        els.error.hidden = false;
-        els.error.classList.add("is-soft");
-        els.error.textContent = payload.fallback_reason;
+      if (payload.fallback_reason) {
+        const soft =
+          /timeout|indispon|sqlite|cache local/i.test(
+            String(payload.fallback_reason)
+          )
+            ? payload.fallback_reason
+            : `${payload.fallback_reason} · resultados do cache local (SQLite).`;
+        showRadarSoft(soft);
       }
     } catch (err) {
+      if (err && err.name === "AbortError") return;
       hasLoaded = false;
       zeroMetrics();
+      if (els.radarStatus) els.radarStatus.hidden = true;
       if (els.body) {
-        els.body.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">Falha na busca.</td></tr>`;
+        els.body.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">
+          <div class="radar-empty-error">
+            <p>Falha na busca — PNCP pode ter estourado o tempo.</p>
+            <button type="button" class="row-cta primary gold-interactive" data-radar-retry>Tentar novamente</button>
+          </div>
+        </td></tr>`;
       }
-      if (els.error) {
-        els.error.hidden = false;
-        els.error.classList.remove("is-soft");
-        els.error.textContent = err.message || String(err);
+      const msg = err.message || String(err);
+      const softTimeout = /timeout|timed out|504|503|indispon/i.test(msg);
+      if (softTimeout) {
+        showRadarSoft(
+          `${msg} · tente de novo ou use o cache SQLite com filtros mais estreitos.`
+        );
+      } else {
+        showRadarHard(msg);
       }
       setSummary("Erro na busca");
     }
@@ -1595,24 +1796,31 @@
     const on = toggleFavorite(control, foundItem(control));
     btn.classList.toggle("is-on", on);
     btn.setAttribute("aria-pressed", on ? "true" : "false");
-    btn.textContent = on ? "★" : "☆";
+    if (btn.classList.contains("fav-btn")) {
+      btn.textContent = on ? "★" : "☆";
+    } else {
+      btn.textContent = on ? "Favoritada" : "Favoritar";
+    }
     if (activeView === "favorites") renderFavorites();
     if (activeView === "home") loadHomeOverview();
+    else if (activeView === "radar") renderRows(lastItems);
   }
 
   function onPipeAddClick(event, root) {
     const btn = event.target.closest("[data-pipe-add]");
     if (!btn || (root && !root.contains(btn))) return;
+    if (btn.disabled) return;
     event.preventDefault();
     const control = btn.getAttribute("data-pipe-add") || "";
     if (!control) return;
     addToPipeline(control, foundItem(control));
     btn.classList.add("is-on");
     btn.textContent = "No Pipeline";
+    btn.disabled = true;
     if (activeView === "pipeline") renderPipeline();
     else if (activeView === "favorites") renderFavorites();
     else if (activeView === "radar") renderRows(lastItems);
-    setSummary(`Adicionado ao Pipeline · Oportunidades · ${control}`);
+    setSummary(`Enviado ao Pipeline · Oportunidades · ${control}`);
   }
 
   /* —— Events —— */
@@ -1701,6 +1909,24 @@
       const chip = event.target.closest(".interest-chip");
       if (!chip || !els.interestChips.contains(chip)) return;
       toggleInterest(chip.getAttribute("data-interest") || "");
+    });
+  }
+  if (els.capitalChips) {
+    els.capitalChips.addEventListener("click", (event) => {
+      const chip = event.target.closest(".capital-chip");
+      if (!chip || !els.capitalChips.contains(chip)) return;
+      setCapitalPreset(chip.getAttribute("data-capital") || "all");
+    });
+  }
+  if (els.capitalCustomMax) {
+    els.capitalCustomMax.addEventListener("change", () => {
+      const typed = Number(els.capitalCustomMax.value);
+      writeCapitalFilter({
+        preset: "custom",
+        max: Number.isFinite(typed) && typed > 0 ? typed : null,
+      });
+      syncCapitalChips();
+      loadHomeOverview();
     });
   }
   if (els.municipality) {
@@ -1818,21 +2044,27 @@
 
   if (els.body) {
     els.body.addEventListener("click", (event) => {
+      if (event.target.closest("[data-radar-retry]")) {
+        loadBids();
+        return;
+      }
       onFavClick(event, els.body);
-      onPipeAddClick(event, els.body);
-      onPropostaClick(event, els.body);
     });
   }
   if (els.favoritesBody) {
     els.favoritesBody.addEventListener("click", (event) => {
       onFavClick(event, els.favoritesBody);
       onPipeAddClick(event, els.favoritesBody);
-      onPropostaClick(event, els.favoritesBody);
     });
   }
   if (els.homeHighlights) {
     els.homeHighlights.addEventListener("click", (event) => {
-      onPipeAddClick(event, els.homeHighlights);
+      onFavClick(event, els.homeHighlights);
+    });
+  }
+  if (els.radarError) {
+    els.radarError.addEventListener("click", (event) => {
+      if (event.target.closest("[data-radar-retry]")) loadBids();
     });
   }
 

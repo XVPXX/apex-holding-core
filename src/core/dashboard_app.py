@@ -253,9 +253,17 @@ class DashboardHandler(BaseHTTPRequestHandler):
             for part in interests_raw.replace(";", ",").split(",")
             if part.strip()
         ]
+        max_value = (
+            _first(params, "max_value", "")
+            or _first(params, "capital_max", "")
+            or ""
+        ).strip() or None
         try:
             cache = BiddingDbCache()
-            payload = cache.overview(interests=interests or None)
+            payload = cache.overview(
+                interests=interests or None,
+                max_value=max_value,
+            )
             payload["ok"] = True
             payload["source"] = "sqlite"
             self._send_json(payload)
@@ -267,6 +275,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     "source": "sqlite",
                     "total_count": 0,
                     "active_count": 0,
+                    "relevant_active_count": 0,
                     "uf_count": 0,
                     "municipality_count": 0,
                     "available_ufs": [],
@@ -279,12 +288,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     "closing_tomorrow_count": 0,
                     "propostas_pendentes_count": 0,
                     "interests": interests,
+                    "max_value": max_value,
                     "fallback_reason": str(exc),
                 }
             )
 
     def _handle_municipalities(self, query: dict[str, list[str]]) -> None:
-        """Autocomplete de municípios: MG = 853 oficiais; demais = cache."""
+        """Autocomplete: MG=853; demais UFs=chunk IBGE on-demand (+ cache)."""
         uf = (_first(query, "uf", "") or "").strip().upper()
         q = (_first(query, "q", "") or _first(query, "query", "") or "").strip()
         limit_raw = (_first(query, "limit", "") or "").strip()

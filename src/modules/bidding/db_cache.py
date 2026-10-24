@@ -707,17 +707,20 @@ class BiddingDbCache:
         *,
         today: datetime | None = None,
         interests: Sequence[str] | None = None,
+        max_value: Decimal | float | int | str | None = None,
     ) -> dict:
         """KPIs agregados do cache SQLite para o Dashboard home.
 
         Retorna counts, UFs distintas, soma de valor estimado, últimos sync e
-        destaques filtrados pelos interesses (chips) do usuário quando informados.
+        destaques filtrados pelos interesses (chips) e teto de capital quando
+        informados.
         """
         from src.modules.bidding.filters import fold_text, is_active
 
         now = today or datetime.now(BRASILIA)
         day = now.date() if hasattr(now, "date") else now
         interest_keys = _normalize_interest_keys(interests)
+        cap = _optional_overview_max(max_value)
         with self.session() as session:
             rows = list(session.scalars(select(CachedNoticeRow)).all())
             last_sync = session.scalar(select(func.max(CachedNoticeRow.updated_at)))
@@ -742,18 +745,21 @@ class BiddingDbCache:
             key=lambda name: name.casefold(),
         )
         active = [n for n in notices if is_active(n, today=day)]
+        relevant = [
+            n for n in active if _notice_within_capital(n, cap)
+        ]
         total = sum(
             (n.estimated_value for n in notices if n.estimated_value is not None),
             Decimal("0"),
         )
         active_total = sum(
-            (n.estimated_value for n in active if n.estimated_value is not None),
+            (n.estimated_value for n in relevant if n.estimated_value is not None),
             Decimal("0"),
         )
         tomorrow = day + timedelta(days=1)
         closing_today = 0
         closing_tomorrow = 0
-        for notice in active:
+        for notice in relevant:
             close = notice.proposal_close_at
             if close is None:
                 continue
@@ -770,11 +776,13 @@ class BiddingDbCache:
             if stage == "proposta_enviada":
                 propostas_pendentes += 1
 
-        # Destaques: preferir matches dos interesses; senão top valor nacional.
-        pool = active
+        # Destaques: preferir matches dos interesses; senão top valor (c/ teto).
+        pool = relevant
         if interest_keys:
             matched = [
-                n for n in active if _notice_matches_interests(n, interest_keys, fold_text)
+                n
+                for n in relevant
+                if _notice_matches_interests(n, interest_keys, fold_text)
             ]
             if matched:
                 pool = matched
@@ -810,12 +818,13 @@ class BiddingDbCache:
         return {
             "total_count": len(notices),
             "active_count": len(active),
+            "relevant_active_count": len(relevant),
             "uf_count": len(ufs),
             "municipality_count": len(municipalities),
             "available_ufs": ufs,
             "available_municipalities": municipalities,
             "estimated_pipeline_value": f"{total:.2f}" if notices else "0.00",
-            "active_pipeline_value": f"{active_total:.2f}" if active else "0.00",
+            "active_pipeline_value": f"{active_total:.2f}" if relevant else "0.00",
             "last_sync": last_sync.isoformat() if last_sync else None,
             "highlights": highlights,
             "favorites_count": favorites_count,
@@ -824,6 +833,7 @@ class BiddingDbCache:
             "closing_tomorrow_count": closing_tomorrow,
             "propostas_pendentes_count": propostas_pendentes,
             "interests": list(interest_keys),
+            "max_value": f"{cap:.2f}" if cap is not None else None,
             "cache_ttl_days": cache_ttl_days(),
         }
 
@@ -846,6 +856,32 @@ def _normalize_uf_set(
             continue
         result.add(code)
     return result
+
+
+def _optional_overview_max(
+    raw: Decimal | float | int | str | None,
+) -> Decimal | None:
+    if raw is None or raw == "":
+        return None
+    try:
+        value = Decimal(str(raw).strip().replace(",", "."))
+    except Exception:
+        return None
+    if value <= 0:
+        return None
+    return value
+
+
+def _notice_within_capital(notice: Any, cap: Decimal | None) -> bool:
+    if cap is None:
+        return True
+    value = getattr(notice, "estimated_value", None)
+    if value is None:
+        return False
+    try:
+        return Decimal(str(value)) <= cap
+    except Exception:
+        return False
 
 
 def _normalize_interest_keys(raw: Sequence[str] | None) -> tuple[str, ...]:

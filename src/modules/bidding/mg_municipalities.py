@@ -1,22 +1,59 @@
 """Datasets de municípios para autocomplete do Radar.
 
 - MG: 853 oficiais IBGE (`mg_municipalities.json`)
-- Demais UFs: lista lite (capitais + polos) + fallback do cache SQLite + texto livre
+- Demais UFs: chunks on-demand em `data/uf_municipalities/{uf}.json`
+  (lista completa IBGE por estado; evita um dump único do Brasil).
+- Fallback: IBGE lite + cache SQLite se o chunk estiver ausente.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import unicodedata
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Sequence
 
+LOGGER = logging.getLogger(__name__)
+
 DATA_PATH = Path(__file__).resolve().parent / "data" / "mg_municipalities.json"
 IBGE_LITE_PATH = Path(__file__).resolve().parent / "data" / "ibge_lite_municipalities.json"
+UF_CHUNKS_DIR = Path(__file__).resolve().parent / "data" / "uf_municipalities"
 
 # Contagem oficial IBGE de municípios de MG
 MG_MUNICIPALITY_COUNT = 853
+
+# Contagens oficiais IBGE (aproximadas / dataset embutido) — usadas em testes.
+UF_EXPECTED_MIN: dict[str, int] = {
+    "AC": 22,
+    "AL": 100,
+    "AM": 60,
+    "AP": 16,
+    "BA": 400,
+    "CE": 180,
+    "DF": 1,
+    "ES": 70,
+    "GO": 240,
+    "MA": 200,
+    "MG": 853,
+    "MS": 70,
+    "MT": 140,
+    "PA": 140,
+    "PB": 220,
+    "PE": 180,
+    "PI": 220,
+    "PR": 390,
+    "RJ": 90,
+    "RN": 160,
+    "RO": 50,
+    "RR": 15,
+    "RS": 490,
+    "SC": 290,
+    "SE": 70,
+    "SP": 640,
+    "TO": 130,
+}
 
 
 def fold_name(value: str) -> str:
@@ -86,6 +123,31 @@ def load_ibge_lite() -> dict[str, tuple[str, ...]]:
     return result
 
 
+@lru_cache(maxsize=32)
+def load_uf_chunk(uf: str) -> tuple[str, ...]:
+    """Carrega chunk on-demand com todos os municípios oficiais da UF."""
+    code = (uf or "").strip().upper()
+    if not code or code == "MG":
+        return ()
+    path = UF_CHUNKS_DIR / f"{code.lower()}.json"
+    if not path.is_file():
+        LOGGER.debug("uf_chunk_missing uf=%s path=%s", code, path)
+        return ()
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        LOGGER.warning("uf_chunk_read_failed uf=%s error=%s", code, exc)
+        return ()
+    names_raw = payload.get("names") or []
+    if not isinstance(names_raw, list):
+        return ()
+    cleaned = sorted(
+        {str(n).strip() for n in names_raw if str(n).strip()},
+        key=fold_name,
+    )
+    return tuple(cleaned)
+
+
 def mg_municipality_names() -> tuple[str, ...]:
     """Lista ordenada só com nomes oficiais."""
     return tuple(str(row["name"]) for row in load_mg_municipalities())
@@ -132,7 +194,7 @@ def municipalities_for_uf(
     """Resolve lista de municípios para a UF.
 
     MG → dataset completo (853).
-    Demais → IBGE lite ∪ cache SQLite (fallback); texto livre sempre permitido na UI.
+    Demais → chunk IBGE on-demand ∪ lite ∪ cache SQLite.
     """
     code = (uf or "").strip().upper()
     if code == "MG":
@@ -146,11 +208,14 @@ def municipalities_for_uf(
             "free_text": True,
         }
 
+    chunk = list(load_uf_chunk(code))
     lite = list(load_ibge_lite().get(code, ()))
     cache_names = [str(n).strip() for n in (fallback or []) if str(n).strip()]
-    merged = list(dict.fromkeys([*lite, *cache_names]))
+    merged = list(dict.fromkeys([*chunk, *lite, *cache_names]))
     names = filter_names(merged, query, limit=limit)
     sources: list[str] = []
+    if chunk:
+        sources.append("ibge_chunk")
     if lite:
         sources.append("ibge_lite")
     if cache_names:
@@ -163,6 +228,7 @@ def municipalities_for_uf(
         "matched": len(names),
         "names": names,
         "free_text": True,
+        "chunk_count": len(chunk),
         "lite_count": len(lite),
         "cache_count": len(cache_names),
     }

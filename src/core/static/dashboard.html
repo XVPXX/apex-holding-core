@@ -157,29 +157,65 @@
             </button>
           </section>
 
-          <section class="home-interests glass" aria-label="Interesses do Radar">
-            <header class="panel-subheader">
-              <h2>Interesses (macros do Radar)</h2>
-              <p class="muted">
-                Filtra oportunidades do home pelas categorias que você acompanha.
-              </p>
-            </header>
-            <div class="chips interest-chips" id="interest-chips">
-              <button type="button" class="chip interest-chip" data-interest="tecnologia" aria-pressed="false">
-                Tecnologia &amp; TI
-              </button>
-              <button type="button" class="chip interest-chip" data-interest="obra" aria-pressed="false">
-                Obras &amp; Engenharia
-              </button>
-              <button type="button" class="chip interest-chip" data-interest="veiculo" aria-pressed="false">
-                Veículos &amp; Autopeças
-              </button>
-              <button type="button" class="chip interest-chip" data-interest="saude" aria-pressed="false">
-                Saúde &amp; Insumos
-              </button>
-              <button type="button" class="chip interest-chip" data-interest="servicos" aria-pressed="false">
-                Serviços Gerais
-              </button>
+          <section class="home-prefs glass" aria-label="Preferências do Dashboard">
+            <div class="home-prefs-grid">
+              <div class="home-pref-block" aria-label="Interesses por categoria">
+                <header class="panel-subheader">
+                  <h2>Interesses</h2>
+                  <p class="muted">Categorias que você acompanha no home.</p>
+                </header>
+                <div class="chips interest-chips" id="interest-chips">
+                  <button type="button" class="chip interest-chip" data-interest="tecnologia" aria-pressed="false">
+                    Tecnologia &amp; TI
+                  </button>
+                  <button type="button" class="chip interest-chip" data-interest="obra" aria-pressed="false">
+                    Obras &amp; Engenharia
+                  </button>
+                  <button type="button" class="chip interest-chip" data-interest="veiculo" aria-pressed="false">
+                    Veículos &amp; Autopeças
+                  </button>
+                  <button type="button" class="chip interest-chip" data-interest="saude" aria-pressed="false">
+                    Saúde &amp; Insumos
+                  </button>
+                  <button type="button" class="chip interest-chip" data-interest="servicos" aria-pressed="false">
+                    Serviços Gerais
+                  </button>
+                </div>
+              </div>
+              <div class="home-pref-block" aria-label="Filtro de capital">
+                <header class="panel-subheader">
+                  <h2>Capital / valor</h2>
+                  <p class="muted">Teto para destaques e KPIs relevantes.</p>
+                </header>
+                <div class="chips capital-chips" id="capital-chips">
+                  <button type="button" class="chip capital-chip" data-capital="all" aria-pressed="true">
+                    Sem teto
+                  </button>
+                  <button type="button" class="chip capital-chip" data-capital="100000" aria-pressed="false">
+                    Até R$&nbsp;100&nbsp;mil
+                  </button>
+                  <button type="button" class="chip capital-chip" data-capital="500000" aria-pressed="false">
+                    Até R$&nbsp;500&nbsp;mil
+                  </button>
+                  <button type="button" class="chip capital-chip" data-capital="1000000" aria-pressed="false">
+                    Até R$&nbsp;1&nbsp;mi
+                  </button>
+                  <button type="button" class="chip capital-chip" data-capital="custom" aria-pressed="false">
+                    Personalizado
+                  </button>
+                </div>
+                <label class="capital-custom" id="capital-custom-wrap" hidden>
+                  <span class="sr-only">Valor máximo personalizado</span>
+                  <input
+                    id="capital-custom-max"
+                    type="number"
+                    min="1"
+                    step="1000"
+                    placeholder="Máx. R$"
+                    inputmode="decimal"
+                  />
+                </label>
+              </div>
             </div>
           </section>
 
@@ -187,14 +223,13 @@
             <header class="panel-subheader">
               <h2>Oportunidades do Seu Interesse</h2>
               <p class="muted" id="home-highlights-sub">
-                Ativas no cache alinhadas às macros selecionadas
+                Ativas no cache alinhadas às macros e ao teto de capital
               </p>
             </header>
             <div id="home-highlights">
               <p class="empty">
-                Nenhum edital no cache ainda. Abra o Radar para buscar — nos cards
-                use <strong>Analisar Margem</strong> ou
-                <strong>Adicionar ao Pipeline</strong>.
+                Nenhum edital no cache ainda. Abra o Radar para buscar — use
+                <strong>Abrir edital</strong> ou <strong>Favoritar</strong>.
               </p>
             </div>
           </section>
@@ -391,6 +426,9 @@
             </div>
           </section>
 
+          <div id="radar-status" class="radar-status" hidden role="status" aria-live="polite"></div>
+          <p id="radar-error" class="error radar-error" hidden></p>
+
           <section class="table-wrap glass" aria-label="Lista de licitações">
             <table id="bids-table">
               <thead>
@@ -424,7 +462,8 @@
           <header class="panel-header">
             <h1>Minhas Favoritas</h1>
             <p class="lede">
-              Editais salvos neste navegador. Clique ★ no Radar para gerenciar.
+              Editais salvos. Use <strong>Enviar ao Pipeline</strong> para abrir
+              a coluna Oportunidades do funil comercial.
             </p>
             <button type="button" class="ghost" id="clear-favorites">Limpar favoritos</button>
           </header>
@@ -465,23 +504,27 @@
           <div class="kanban" id="kanban-board" aria-label="Funil de pregões">
             <div class="kanban-col glass" data-stage="oportunidades">
               <h2>Oportunidades</h2>
-              <p class="kanban-col-hint">Salvas do Radar</p>
+              <p class="kanban-col-hint">Enviadas das Favoritas</p>
               <div class="kanban-cards" id="kanban-oportunidades"></div>
             </div>
             <div class="kanban-col glass" data-stage="analise_edital">
-              <h2>Análise de Edital &amp; Margem</h2>
+              <h2>Análise de Edital</h2>
+              <p class="kanban-col-hint">Margem &amp; requisitos</p>
               <div class="kanban-cards" id="kanban-analise-edital"></div>
             </div>
             <div class="kanban-col glass" data-stage="em_cotacao">
-              <h2>Em Cotação de Fornecedores</h2>
+              <h2>Em Cotação</h2>
+              <p class="kanban-col-hint">Fornecedores</p>
               <div class="kanban-cards" id="kanban-em-cotacao"></div>
             </div>
             <div class="kanban-col glass" data-stage="proposta_enviada">
-              <h2>Proposta Enviada / Aguardando Pregão</h2>
+              <h2>Proposta Enviada</h2>
+              <p class="kanban-col-hint">Aguardando pregão</p>
               <div class="kanban-cards" id="kanban-proposta-enviada"></div>
             </div>
             <div class="kanban-col glass" data-stage="vencidas_ganhas">
-              <h2>Vencidas / Ganhas (Homologado)</h2>
+              <h2>Vencidas / Ganhas</h2>
+              <p class="kanban-col-hint">Homologado</p>
               <div class="kanban-cards" id="kanban-vencidas-ganhas"></div>
             </div>
           </div>

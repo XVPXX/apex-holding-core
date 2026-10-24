@@ -173,6 +173,11 @@ class FavoritesPipelineDbTests(unittest.TestCase):
         controls = [h["control_number"] for h in overview["highlights"]]
         self.assertIn("TI-1", controls)
         self.assertNotIn("OBRA-1", controls)
+        capped = self.cache.overview(
+            today=now, interests=["tecnologia"], max_value=Decimal("10000")
+        )
+        self.assertEqual(capped.get("max_value"), "10000.00")
+        self.assertEqual(capped["highlights"], [])
 
     def test_purge_protects_favorites_and_pipeline(self) -> None:
         old = datetime.now(BRASILIA) - timedelta(days=60)
@@ -277,11 +282,12 @@ class IbgeLiteGeoTests(unittest.TestCase):
         self.assertIn("São Paulo", lite["SP"])
 
     def test_municipalities_for_uf_non_mg(self) -> None:
-        payload = municipalities_for_uf("SP", query="são", limit=10)
+        payload = municipalities_for_uf("SP", query="paulo", limit=20)
         self.assertEqual(payload["uf"], "SP")
-        self.assertIn("ibge_lite", payload["source"])
+        self.assertIn("ibge_chunk", payload["source"])
+        self.assertGreaterEqual(int(payload.get("chunk_count") or 0), 640)
         self.assertTrue(payload["free_text"])
-        self.assertTrue(any("São Paulo" in n for n in payload["names"]))
+        self.assertTrue(any(n == "São Paulo" for n in payload["names"]))
 
 
 class UnifiedAuditTests(unittest.TestCase):

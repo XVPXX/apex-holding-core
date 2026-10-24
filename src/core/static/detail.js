@@ -1,8 +1,14 @@
 (() => {
   const PIPELINE_KEY = "apex.dashboard.pipeline";
+  const FAVORITES_KEY = "apex.dashboard.favorites";
+  const FAVORITES_META_KEY = "apex.dashboard.favorites.meta";
   const MARGINS_KEY = "apex.dashboard.margins";
   /** @type {Record<string, object>} */
   let pipelineCache = {};
+  /** @type {Set<string>} */
+  let favCache = new Set();
+  /** @type {Record<string, object>} */
+  let favMetaCache = {};
 
   const els = {
     control: document.getElementById("detail-control"),
@@ -22,6 +28,7 @@
     countdown: document.getElementById("detail-countdown"),
     auditBtn: document.getElementById("audit-btn"),
     dispatchBtn: document.getElementById("dispatch-btn"),
+    favoriteBtn: document.getElementById("favorite-btn"),
     pipelineAddBtn: document.getElementById("pipeline-add-btn"),
     pipelineStatus: document.getElementById("pipeline-status"),
     pncpLink: document.getElementById("pncp-link"),
@@ -92,12 +99,17 @@
   }
 
   function itemDisplayName(item) {
-    // Official PNCP descricao only — never product_key shortcuts like "bolsa".
     const official = (item.official_description || "").trim();
     if (official) return official;
     const query = (item.query_string || "").trim();
     if (query) return query;
     return item.product_key || "item";
+  }
+
+  function truncate(text, max) {
+    const value = String(text || "").trim();
+    if (value.length <= max) return value;
+    return `${value.slice(0, Math.max(0, max - 1)).trim()}…`;
   }
 
   function readPipeline() {
@@ -112,6 +124,17 @@
     }
   }
 
+  function readLocalFavorites() {
+    try {
+      const raw = localStorage.getItem(FAVORITES_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.map(String) : [];
+    } catch {
+      return [];
+    }
+  }
+
   async function refreshPipelineCache() {
     try {
       const response = await fetch("/api/pipeline");
@@ -120,8 +143,28 @@
         pipelineCache = payload.items;
       }
     } catch {
-      /* soft degrade to localStorage */
+      /* soft degrade */
     }
+  }
+
+  async function refreshFavoritesCache() {
+    try {
+      const response = await fetch("/api/favorites");
+      const payload = await response.json();
+      if (response.ok && Array.isArray(payload.items)) {
+        favCache = new Set(
+          payload.items.map((row) => String(row.control_number || "")).filter(Boolean)
+        );
+        favMetaCache = {};
+        payload.items.forEach((row) => {
+          if (row && row.control_number) favMetaCache[row.control_number] = row;
+        });
+        return;
+      }
+    } catch {
+      /* soft degrade */
+    }
+    favCache = new Set(readLocalFavorites());
   }
 
   function storeMargin(control, marginPct) {
@@ -139,6 +182,34 @@
       localStorage.setItem(MARGINS_KEY, JSON.stringify(next));
     } catch {
       /* ignore quota */
+    }
+  }
+
+  function snapshotFavorite(item) {
+    if (!item || !item.control_number) return;
+    const control = item.control_number;
+    favMetaCache[control] = {
+      control_number: control,
+      executive_summary: item.executive_summary || item.object_text || "",
+      agency_name: item.agency_name || "",
+      uf: item.uf || "",
+      municipality: item.municipality || "",
+      estimated_value: item.estimated_value,
+      proposal_close_at: item.proposal_close_at || "",
+      status: item.status || "active",
+      detail_path: item.detail_path || `/bidding/${encodeURIComponent(control)}`,
+      low_logistics_cost: !!item.low_logistics_cost,
+      logistics_badge: item.logistics_badge || "",
+      distance_km: item.distance_km != null ? item.distance_km : null,
+    };
+  }
+
+  function persistLocalFavorites() {
+    try {
+      localStorage.setItem(FAVORITES_KEY, JSON.stringify([...favCache]));
+      localStorage.setItem(FAVORITES_META_KEY, JSON.stringify(favMetaCache));
+    } catch {
+      /* ignore */
     }
   }
 
@@ -207,14 +278,73 @@
     els.pipelineStatus.className = `dispatch-status${kind ? ` ${kind}` : ""}`;
   }
 
-  function syncPipelineButton() {
-    if (!els.pipelineAddBtn || !notice) return;
-    const map = readPipeline();
-    const on = !!map[notice.control_number];
-    els.pipelineAddBtn.textContent = on
-      ? "No Pipeline (Oportunidades)"
-      : "Adicionar ao Pipeline";
-    els.pipelineAddBtn.classList.toggle("is-on", on);
+  function syncActionButtons() {
+    if (!notice) return;
+    const control = notice.control_number;
+    const starred = favCache.has(control);
+    const inPipe = !!readPipeline()[control];
+    if (els.favoriteBtn) {
+      els.favoriteBtn.textContent = starred
+        ? "Nas Favoritas"
+        : "Adicionar às Favoritas";
+      els.favoriteBtn.classList.toggle("is-on", starred);
+    }
+    if (els.pipelineAddBtn) {
+      // Pipeline only after favorited (or already in pipeline).
+      const show = starred || inPipe;
+      els.pipelineAddBtn.hidden = !show;
+      els.pipelineAddBtn.disabled = inPipe;
+      els.pipelineAddBtn.textContent = inPipe
+        ? "No Pipeline (Oportunidades)"
+        : "Enviar ao Pipeline";
+      els.pipelineAddBtn.classList.toggle("is-on", inPipe);
+    }
+  }
+
+  function renderItemAccordion(lines) {
+    if (!els.arbLines) return;
+    if (!lines.length) {
+      els.arbLines.innerHTML = "";
+      return;
+    }
+    els.arbLines.innerHTML = lines
+      .map((item, idx) => {
+        const name = itemDisplayName(item);
+        const short = truncate(name, 110);
+        const qty = item.quantity != null ? item.quantity : "—";
+        const organUnit = money(
+          item.organ_unit_estimate != null
+            ? item.organ_unit_estimate
+            : item.estimated_unit_value
+        );
+        const organTotal = money(
+          item.organ_line_total != null
+            ? item.organ_line_total
+            : item.estimated_line_value
+        );
+        const marketUnit = money(item.unit_cost);
+        const marketTotal = money(item.line_total);
+        const mPct = pct(item.margin_pct);
+        const open = idx === 0 ? " open" : "";
+        return `<details class="arb-item" role="listitem"${open}>
+          <summary>
+            <span class="arb-item-title" title="${escapeHtml(name)}">${escapeHtml(short)}</span>
+            <span class="arb-item-meta">${escapeHtml(String(qty))} · margem ${escapeHtml(mPct)}</span>
+          </summary>
+          <div class="arb-item-body">
+            <p class="arb-item-full">${escapeHtml(name)}</p>
+            <dl class="arb-item-kpis">
+              <div><dt>Qtd</dt><dd>${escapeHtml(String(qty))}</dd></div>
+              <div><dt>Unit. órgão</dt><dd>${escapeHtml(organUnit)}</dd></div>
+              <div><dt>Total órgão</dt><dd>${escapeHtml(organTotal)}</dd></div>
+              <div><dt>Unit. mercado</dt><dd>${escapeHtml(marketUnit)}</dd></div>
+              <div><dt>Total mercado</dt><dd>${escapeHtml(marketTotal)}</dd></div>
+              <div><dt>Margem</dt><dd>${escapeHtml(mPct)}</dd></div>
+            </dl>
+          </div>
+        </details>`;
+      })
+      .join("");
   }
 
   function renderArbitration(panel) {
@@ -243,36 +373,7 @@
     if (els.arbBreakdown) {
       els.arbBreakdown.hidden = !hasBreakdown;
     }
-    if (els.arbLines) {
-      els.arbLines.innerHTML = lines
-        .map((item) => {
-          const qty = item.quantity != null ? item.quantity : "—";
-          const organUnit = money(
-            item.organ_unit_estimate != null
-              ? item.organ_unit_estimate
-              : item.estimated_unit_value
-          );
-          const organTotal = money(
-            item.organ_line_total != null
-              ? item.organ_line_total
-              : item.estimated_line_value
-          );
-          const marketUnit = money(item.unit_cost);
-          const marketTotal = money(item.line_total);
-          const mPct = pct(item.margin_pct);
-          const name = itemDisplayName(item);
-          return `<tr>
-            <td class="arb-col-name" title="${escapeHtml(name)}">${escapeHtml(name)}</td>
-            <td class="arb-col-num">${escapeHtml(String(qty))}</td>
-            <td class="arb-col-num">${escapeHtml(organUnit)}</td>
-            <td class="arb-col-num">${escapeHtml(organTotal)}</td>
-            <td class="arb-col-num">${escapeHtml(marketUnit)}</td>
-            <td class="arb-col-num">${escapeHtml(marketTotal)}</td>
-            <td class="arb-col-num arb-margin-cell">${escapeHtml(mPct)}</td>
-          </tr>`;
-        })
-        .join("");
-    }
+    renderItemAccordion(lines);
     if (els.arbSources) {
       els.arbSources.innerHTML = sources
         .map((src) => {
@@ -354,13 +455,16 @@
       els.pncpLink.hidden = true;
     }
     renderArbitration(item.arbitration || null);
-    syncPipelineButton();
+    syncActionButtons();
   }
 
   function renderAudit(payload) {
     els.auditPanel.hidden = false;
     if (!payload.ok) {
-      els.auditBody.innerHTML = `<p class="audit-error">${escapeHtml(payload.error || "Falha na auditoria.")}</p>`;
+      const hint = payload.hint
+        ? `<p class="muted">${escapeHtml(payload.hint)}</p>`
+        : "";
+      els.auditBody.innerHTML = `<p class="audit-error">${escapeHtml(payload.error || "Falha na auditoria.")}</p>${hint}`;
       return;
     }
     const alerts = Array.isArray(payload.risk_alerts) ? payload.risk_alerts : [];
@@ -461,12 +565,18 @@
         }),
       });
       const payload = await response.json();
+      if (response.status === 503 || payload.ok === false) {
+        renderAudit({
+          ok: false,
+          error: payload.error || "Auditoria indisponível (503).",
+          hint:
+            payload.hint ||
+            "Defina XAI_API_KEY no ambiente do Try Live — não é bug de UI.",
+        });
+        return;
+      }
       if (!response.ok && payload.ok !== false) {
         throw new Error(payload.error || `HTTP ${response.status}`);
-      }
-      if (payload.ok === false) {
-        renderAudit({ ok: false, error: payload.error || "Auditoria indisponível." });
-        return;
       }
       renderAudit({ ok: true, ...payload });
     } catch (err) {
@@ -539,22 +649,56 @@
     }
   }
 
+  function runFavoriteToggle() {
+    if (!notice || !notice.control_number) return;
+    const control = notice.control_number;
+    if (favCache.has(control)) {
+      favCache.delete(control);
+      delete favMetaCache[control];
+      persistLocalFavorites();
+      fetch("/api/favorites", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "remove", control_number: control }),
+      }).catch(() => {});
+      setPipelineStatus("Removido das Favoritas.", "ok");
+    } else {
+      snapshotFavorite(notice);
+      favCache.add(control);
+      persistLocalFavorites();
+      fetch("/api/favorites", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "add", ...favMetaCache[control] }),
+      }).catch(() => {});
+      setPipelineStatus("Adicionado às Favoritas.", "ok");
+    }
+    syncActionButtons();
+  }
+
   function runPipelineAdd() {
     if (!notice) return;
+    if (!favCache.has(notice.control_number) && !readPipeline()[notice.control_number]) {
+      setPipelineStatus("Favoritize o edital antes de enviar ao Pipeline.", "error");
+      return;
+    }
     addNoticeToPipeline(notice);
-    syncPipelineButton();
+    syncActionButtons();
     setPipelineStatus(
-      "Edital adicionado ao Pipeline · coluna Oportunidades.",
+      "Edital enviado ao Pipeline · coluna Oportunidades.",
       "ok"
     );
   }
 
   els.auditBtn.addEventListener("click", runAudit);
   els.dispatchBtn.addEventListener("click", runDispatch);
+  if (els.favoriteBtn) {
+    els.favoriteBtn.addEventListener("click", runFavoriteToggle);
+  }
   if (els.pipelineAddBtn) {
     els.pipelineAddBtn.addEventListener("click", runPipelineAdd);
   }
-  refreshPipelineCache().finally(() => {
+  Promise.all([refreshPipelineCache(), refreshFavoritesCache()]).finally(() => {
     loadDetail();
   });
 })();
