@@ -152,7 +152,15 @@
       control_number: control,
       stage: "oportunidades",
       executive_summary:
-        item.executive_summary || prev.executive_summary || "",
+        item.executive_summary ||
+        item.object_preview ||
+        prev.executive_summary ||
+        "",
+      object_preview:
+        item.object_preview ||
+        item.executive_summary ||
+        prev.object_preview ||
+        "",
       agency_name: item.agency_name || prev.agency_name || "",
       uf: item.uf || prev.uf || "",
       municipality: item.municipality || prev.municipality || "",
@@ -162,6 +170,8 @@
           : prev.estimated_value != null
             ? prev.estimated_value
             : null,
+      proposal_close_at:
+        item.proposal_close_at || prev.proposal_close_at || "",
       low_logistics_cost: !!(
         item.low_logistics_cost || prev.low_logistics_cost
       ),

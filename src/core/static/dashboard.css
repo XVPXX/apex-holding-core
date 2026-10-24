@@ -328,8 +328,8 @@ body {
 
 .kanban {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 0.75rem;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0.65rem;
   align-items: start;
 }
 
@@ -338,6 +338,13 @@ body {
   border-radius: var(--radius);
   min-height: 18rem;
   transition: border-color 0.15s ease, background 0.15s ease;
+  overflow: visible;
+}
+
+.kanban-col-hint {
+  margin: -0.35rem 0 0.65rem;
+  font-size: 0.72rem;
+  color: var(--muted);
 }
 
 .kanban-col.is-drag-over {
@@ -731,11 +738,24 @@ button {
   padding: 0.62rem 0.72rem;
 }
 
+/* Alto contraste nos menus nativos — nunca branco-sobre-branco. */
+select option,
+select optgroup {
+  background-color: #121822;
+  color: #e9edf2;
+}
+
 input[type="checkbox"] {
-  width: 1rem;
-  height: 1rem;
+  width: 1.05rem;
+  height: 1.05rem;
   padding: 0;
   accent-color: var(--accent);
+  cursor: pointer;
+  flex-shrink: 0;
+  background: #0c1018;
+  border: 1px solid rgba(196, 168, 110, 0.45);
+  border-radius: 4px;
+  color-scheme: dark;
 }
 
 .actions {
@@ -1710,7 +1730,7 @@ body.view-detail {
 
 .home-exec-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 0.85rem;
   margin-bottom: 1.15rem;
 }
@@ -1780,13 +1800,53 @@ body.view-detail {
   background: var(--panel);
   color: var(--ink);
   cursor: pointer;
-  transition: border-color 0.15s ease, background 0.15s ease;
+  transition:
+    border-color 0.16s ease,
+    background 0.16s ease,
+    box-shadow 0.16s ease,
+    transform 0.12s ease;
 }
 
-.shortcut:hover {
-  border-color: rgba(196, 168, 110, 0.45);
+.shortcut:hover,
+.gold-interactive:hover {
+  border-color: rgba(196, 168, 110, 0.7);
+  background: linear-gradient(
+    145deg,
+    rgba(196, 168, 110, 0.16),
+    rgba(16, 22, 32, 0.92)
+  );
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(196, 168, 110, 0.18);
+  transform: translateY(-2px);
   filter: none;
-  transform: none;
+}
+
+.shortcut:active,
+.gold-interactive:active {
+  transform: translateY(0) scale(0.985);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
+}
+
+.gold-interactive {
+  cursor: pointer;
+}
+
+.home-interests {
+  padding: 1.05rem 1.2rem 1.15rem;
+  border-radius: var(--radius);
+  margin-bottom: 1.15rem;
+}
+
+.interest-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.interest-chip.is-active,
+.interest-chip[aria-pressed="true"] {
+  border-color: rgba(196, 168, 110, 0.65);
+  background: rgba(196, 168, 110, 0.16);
+  color: var(--accent-bright);
 }
 
 .shortcut-title {
@@ -1908,14 +1968,24 @@ body.view-detail {
 }
 
 /* —— Radar search bar —— */
+.radar-header,
+.radar-search,
+.radar-search.glass,
+.view-panel[data-view="radar"] {
+  overflow: visible;
+}
+
 .radar-search {
   display: grid;
-  grid-template-columns: minmax(10rem, 1fr) 5.5rem minmax(9rem, 13rem) auto;
+  grid-template-columns: minmax(10rem, 1fr) minmax(7.5rem, 9rem) minmax(11rem, 15rem) auto;
   gap: 0.5rem;
   padding: 0.55rem;
   border-radius: var(--radius);
   align-items: center;
   min-width: min(100%, 36rem);
+  position: relative;
+  z-index: 40;
+  overflow: visible;
 }
 
 .radar-search input[type="search"],
@@ -1925,59 +1995,135 @@ body.view-detail {
   margin: 0;
 }
 
+.uf-combo,
 .muni-combo {
   position: relative;
   min-width: 0;
+  z-index: 50;
+  overflow: visible;
+}
+
+.uf-trigger {
+  width: 100%;
+  height: 2.85rem;
+  text-align: left;
+  font-weight: 600;
+  font-size: 0.86rem;
+  color: var(--ink);
+  background: rgba(0, 0, 0, 0.38);
+  border: 1px solid var(--line);
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding-right: 2.1rem;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath fill='%23c4a86e' d='M1.2 1.3L6 6.1l4.8-4.8L12 2.4 6 8.4 0 2.4z'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.75rem center;
+  background-size: 0.75rem 0.5rem;
+}
+
+.uf-trigger:hover,
+.uf-trigger[aria-expanded="true"] {
+  border-color: rgba(196, 168, 110, 0.55);
+  color: var(--accent-bright);
 }
 
 .muni-combo input {
   width: 100%;
 }
 
+.popover-menu,
+.uf-suggest,
 .muni-suggest {
   position: absolute;
-  z-index: 20;
+  z-index: 9999;
   left: 0;
   right: 0;
-  top: calc(100% + 0.25rem);
-  max-height: 16rem;
+  top: calc(100% + 0.3rem);
+  max-height: 18rem;
   overflow: auto;
   margin: 0;
-  padding: 0.35rem;
+  padding: 0.4rem;
   list-style: none;
   border-radius: 10px;
-  border: 1px solid var(--line);
-  background: rgba(12, 16, 24, 0.96);
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.35);
+  border: 1px solid rgba(196, 168, 110, 0.35);
+  background: #0c1018;
+  color: #e9edf2;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55);
 }
 
-.muni-suggest[hidden] {
+.uf-suggest {
+  min-width: 12.5rem;
+  right: auto;
+}
+
+.muni-suggest[hidden],
+.uf-suggest[hidden],
+.popover-menu[hidden] {
   display: none !important;
 }
 
-.muni-suggest button {
-  display: block;
+.muni-suggest button,
+.uf-suggest .uf-option {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
   width: 100%;
   text-align: left;
   padding: 0.55rem 0.65rem;
   border: 0;
   border-radius: 7px;
   background: transparent;
-  color: var(--ink);
+  color: #e9edf2;
   font-size: 0.86rem;
   cursor: pointer;
+  font-weight: 500;
 }
 
 .muni-suggest button:hover,
-.muni-suggest button.is-active {
-  background: rgba(196, 168, 110, 0.14);
+.muni-suggest button.is-active,
+.uf-suggest .uf-option:hover,
+.uf-suggest .uf-option.is-active {
+  background: rgba(196, 168, 110, 0.18);
   color: var(--accent-bright);
+}
+
+.uf-suggest .uf-option input[type="checkbox"] {
+  pointer-events: none;
+}
+
+.uf-suggest .uf-clear {
+  display: block;
+  width: 100%;
+  margin-bottom: 0.25rem;
+  padding: 0.45rem 0.55rem;
+  border: 0;
+  border-radius: 7px;
+  background: rgba(196, 168, 110, 0.1);
+  color: var(--accent-bright);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
 }
 
 .muni-suggest .muni-empty {
   padding: 0.55rem 0.65rem;
-  color: var(--muted);
+  color: #9aa6b8;
   font-size: 0.82rem;
+}
+
+.kanban-card .kc-agency {
+  margin: 0.2rem 0 0;
+  font-size: 0.78rem;
+  color: var(--accent-bright);
+  font-weight: 600;
+}
+
+.kanban-card .kc-close {
+  margin: 0.15rem 0 0;
+  font-size: 0.74rem;
+  color: var(--muted);
 }
 
 .row-actions {

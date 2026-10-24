@@ -44,6 +44,70 @@ CACHE_TTL_DAYS_ENV = "APEX_CACHE_TTL_DAYS"
 DEFAULT_CACHE_TTL_DAYS = 30
 DEFAULT_DB_RELATIVE = Path("var") / "bidding_cache.sqlite3"
 
+# Tokens dos chips do Radar → sinônimos para filtrar destaques do Dashboard.
+INTEREST_CATEGORY_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "tecnologia": (
+        "tecnologia",
+        " informatica",
+        "informática",
+        "notebook",
+        "computador",
+        "software",
+        "servidor",
+        "ssd",
+        "ti ",
+        " ti",
+        "rede",
+        "impressora",
+        "nobreak",
+        "licenca",
+        "licença",
+    ),
+    "obra": (
+        "obra",
+        "engenharia",
+        "construcao",
+        "construção",
+        "reforma",
+        "paviment",
+        "edific",
+    ),
+    "veiculo": (
+        "veiculo",
+        "veículo",
+        "autopeca",
+        "autopeça",
+        "automovel",
+        "automóvel",
+        "caminhao",
+        "caminhão",
+        "frota",
+        "onibus",
+        "ônibus",
+    ),
+    "saude": (
+        "saude",
+        "saúde",
+        "hospital",
+        "medicamento",
+        "insumo",
+        "medico",
+        "médico",
+        "farmac",
+        "ambulator",
+    ),
+    "servicos": (
+        "servico",
+        "serviço",
+        "limpeza",
+        "vigilancia",
+        "vigilância",
+        "manutencao",
+        "manutenção",
+        "terceiriz",
+    ),
+}
+
 _ENGINE_LOCK = threading.Lock()
 _ENGINES: dict[str, Engine] = {}
 
@@ -356,7 +420,7 @@ class BiddingDbCache:
         if not key:
             return None
         now = datetime.now(BRASILIA)
-        payload = dict(meta or {})
+        payload = _hydrate_funnel_meta(self, key, dict(meta or {}))
         with self.session() as session:
             row = session.get(FavoriteRow, key)
             if row is None:
@@ -469,7 +533,7 @@ class BiddingDbCache:
             return None
         canonical = normalize_pipeline_stage(stage)
         now = datetime.now(BRASILIA)
-        payload = dict(meta or {})
+        payload = _hydrate_funnel_meta(self, key, dict(meta or {}))
         with self.session() as session:
             row = session.get(PipelineCardRow, key)
             if row is None:
@@ -493,6 +557,10 @@ class BiddingDbCache:
                 or f"/bidding/{key}"
             )
             existing_meta = _meta_loads(row.meta_json)
+            if payload.get("proposal_close_at"):
+                existing_meta["proposal_close_at"] = payload.get("proposal_close_at")
+            if payload.get("object_preview"):
+                existing_meta["object_preview"] = payload.get("object_preview")
             existing_meta.update(
                 {
                     k: v
@@ -634,19 +702,29 @@ class BiddingDbCache:
             "deleted": deleted,
         }
 
-    def overview(self, *, today: datetime | None = None) -> dict:
+    def overview(
+        self,
+        *,
+        today: datetime | None = None,
+        interests: Sequence[str] | None = None,
+    ) -> dict:
         """KPIs agregados do cache SQLite para o Dashboard home.
 
         Retorna counts, UFs distintas, soma de valor estimado, últimos sync e
-        uma amostra de oportunidades de alto sinal (ativas, maior valor).
+        destaques filtrados pelos interesses (chips) do usuário quando informados.
         """
-        from src.modules.bidding.filters import is_active
+        from src.modules.bidding.filters import fold_text, is_active
 
         now = today or datetime.now(BRASILIA)
         day = now.date() if hasattr(now, "date") else now
+        interest_keys = _normalize_interest_keys(interests)
         with self.session() as session:
             rows = list(session.scalars(select(CachedNoticeRow)).all())
             last_sync = session.scalar(select(func.max(CachedNoticeRow.updated_at)))
+            favorites_count = int(
+                session.scalar(select(func.count()).select_from(FavoriteRow)) or 0
+            )
+            pipeline_rows = list(session.scalars(select(PipelineCardRow)).all())
         notices = [_row_to_notice(row) for row in rows]
         ufs = sorted(
             {
@@ -672,9 +750,36 @@ class BiddingDbCache:
             (n.estimated_value for n in active if n.estimated_value is not None),
             Decimal("0"),
         )
-        # High-signal: ativas ordenadas por valor desc, depois encerramento.
+        tomorrow = day + timedelta(days=1)
+        closing_today = 0
+        closing_tomorrow = 0
+        for notice in active:
+            close = notice.proposal_close_at
+            if close is None:
+                continue
+            close_day = close.date() if hasattr(close, "date") else close
+            if close_day == day:
+                closing_today += 1
+            elif close_day == tomorrow:
+                closing_tomorrow += 1
+
+        pipeline_count = len(pipeline_rows)
+        propostas_pendentes = 0
+        for row in pipeline_rows:
+            stage = normalize_pipeline_stage(row.stage)
+            if stage == "proposta_enviada":
+                propostas_pendentes += 1
+
+        # Destaques: preferir matches dos interesses; senão top valor nacional.
+        pool = active
+        if interest_keys:
+            matched = [
+                n for n in active if _notice_matches_interests(n, interest_keys, fold_text)
+            ]
+            if matched:
+                pool = matched
         ranked = sorted(
-            active,
+            pool,
             key=lambda n: (
                 -(n.estimated_value or Decimal("0")),
                 n.proposal_close_at or datetime.max.replace(tzinfo=BRASILIA),
@@ -693,17 +798,15 @@ class BiddingDbCache:
                     n.proposal_close_at.isoformat() if n.proposal_close_at else None
                 ),
                 "object_preview": (n.object_text or "")[:160],
+                "executive_summary": (n.object_text or "")[:120],
                 "detail_path": f"/bidding/{n.control_number}",
+                "interest_matched": bool(
+                    interest_keys
+                    and _notice_matches_interests(n, interest_keys, fold_text)
+                ),
             }
             for n in ranked
         ]
-        with self.session() as session:
-            favorites_count = int(
-                session.scalar(select(func.count()).select_from(FavoriteRow)) or 0
-            )
-            pipeline_count = int(
-                session.scalar(select(func.count()).select_from(PipelineCardRow)) or 0
-            )
         return {
             "total_count": len(notices),
             "active_count": len(active),
@@ -717,6 +820,10 @@ class BiddingDbCache:
             "highlights": highlights,
             "favorites_count": favorites_count,
             "pipeline_count": pipeline_count,
+            "closing_today_count": closing_today,
+            "closing_tomorrow_count": closing_tomorrow,
+            "propostas_pendentes_count": propostas_pendentes,
+            "interests": list(interest_keys),
             "cache_ttl_days": cache_ttl_days(),
         }
 
@@ -739,6 +846,89 @@ def _normalize_uf_set(
             continue
         result.add(code)
     return result
+
+
+def _normalize_interest_keys(raw: Sequence[str] | None) -> tuple[str, ...]:
+    """Normaliza chaves de interesse (chips) para o conjunto conhecido."""
+    if not raw:
+        return ()
+    seen: list[str] = []
+    for part in raw:
+        key = str(part or "").strip().casefold()
+        if not key:
+            continue
+        if key not in INTEREST_CATEGORY_KEYWORDS:
+            continue
+        if key not in seen:
+            seen.append(key)
+    return tuple(seen)
+
+
+def _notice_matches_interests(
+    notice: BiddingNotice,
+    interest_keys: Sequence[str],
+    fold_text,
+) -> bool:
+    if not interest_keys:
+        return True
+    hay = fold_text(
+        " ".join(
+            part
+            for part in (
+                notice.object_text or "",
+                notice.complementary_info or "",
+                notice.agency_name or "",
+            )
+            if part
+        )
+    )
+    for key in interest_keys:
+        synonyms = INTEREST_CATEGORY_KEYWORDS.get(key) or (key,)
+        for syn in synonyms:
+            needle = fold_text(syn).strip()
+            if needle and needle in hay:
+                return True
+    return False
+
+
+def _hydrate_funnel_meta(
+    cache: "BiddingDbCache",
+    control: str,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    """Preenche campos PNCP vazios a partir do aviso em cache (sem hit remoto)."""
+    merged = dict(payload)
+    notice = cache.get_by_control(control)
+    if notice is None:
+        return merged
+
+    def _blank(value: Any) -> bool:
+        if value is None:
+            return True
+        if isinstance(value, str) and not value.strip():
+            return True
+        return False
+
+    object_preview = (notice.object_text or "").strip()
+    if _blank(merged.get("executive_summary")) and object_preview:
+        merged["executive_summary"] = object_preview[:160]
+    if _blank(merged.get("object_preview")) and object_preview:
+        merged["object_preview"] = object_preview[:160]
+    if _blank(merged.get("agency_name")) and notice.agency_name:
+        merged["agency_name"] = notice.agency_name
+    if _blank(merged.get("uf")) and notice.uf:
+        merged["uf"] = (notice.uf or "").strip().upper()
+    if _blank(merged.get("municipality")) and notice.municipality:
+        merged["municipality"] = notice.municipality
+    if merged.get("estimated_value") is None and notice.estimated_value is not None:
+        merged["estimated_value"] = f"{notice.estimated_value:.2f}"
+    if _blank(merged.get("proposal_close_at")) and notice.proposal_close_at:
+        merged["proposal_close_at"] = notice.proposal_close_at.isoformat()
+    if _blank(merged.get("detail_path")):
+        merged["detail_path"] = f"/bidding/{control}"
+    if _blank(merged.get("status")) and notice.status_name:
+        merged["status"] = "active"
+    return merged
 
 
 def _favorite_to_dict(row: FavoriteRow) -> dict[str, Any]:
@@ -784,6 +974,8 @@ def _pipeline_to_dict(row: PipelineCardRow) -> dict[str, Any]:
         "municipality": row.municipality or "",
         "estimated_value": f"{value:.2f}" if value is not None else None,
         "executive_summary": row.executive_summary or "",
+        "object_preview": str(meta.get("object_preview") or row.executive_summary or ""),
+        "proposal_close_at": str(meta.get("proposal_close_at") or ""),
         "detail_path": row.detail_path or f"/bidding/{row.control_number}",
         "position": int(row.position or 0),
         "low_logistics_cost": bool(meta.get("low_logistics_cost")),
@@ -792,7 +984,13 @@ def _pipeline_to_dict(row: PipelineCardRow) -> dict[str, Any]:
         **{
             k: v
             for k, v in meta.items()
-            if k not in {"low_logistics_cost", "logistics_badge"}
+            if k
+            not in {
+                "low_logistics_cost",
+                "logistics_badge",
+                "object_preview",
+                "proposal_close_at",
+            }
         },
     }
 

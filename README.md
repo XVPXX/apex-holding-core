@@ -10,7 +10,7 @@ SaaS PNCP ops UI (**Apex Bidding Intelligence**) with a navigable left sidebar:
 | ◈ Dashboard | Executive KPIs from SQLite cache |
 | ⌕ Radar de Licitações | Hybrid search (term, multi-UF / Brasil, município, macros) |
 | ★ Minhas Favoritas | Saved favorites (**SQLite** via `/api/favorites`; one-time localStorage migrate) |
-| ▤ Pipeline de Pregões | Kanban: Oportunidades · Em Cotação · Proposta Enviada · Vencidas/Ganhas (**SQLite** via `/api/pipeline`) |
+| ▤ Pipeline de Pregões | Kanban 5 estágios: Oportunidades · Análise de Edital & Margem · Em Cotação de Fornecedores · Proposta Enviada / Aguardando Pregão · Vencidas / Ganhas (**SQLite** via `/api/pipeline`) |
 | ⚙ Configurações & Agentes | Slack webhook status (masked) + alert-rule stub |
 
 Financial arbitration (qty × unit cost + market sources), unified Grok+local margin audit, Slack dispatch.
@@ -47,7 +47,7 @@ APEX_PNCP_MODE=sim python3 -m src.core.dashboard_app 0.0.0.0 8080
 | `PATCH /api/pipeline` | Move card across columns |
 | `POST /api/pipeline/migrate` | One-shot localStorage → SQLite |
 | `GET /api/geo/municipalities?uf=` | MG=853 IBGE; other UFs=IBGE lite + cache; free text always OK |
-| `GET /api/cache/overview` | SQLite KPIs (+ favorites/pipeline counts) |
+| `GET /api/cache/overview` | SQLite KPIs (+ favorites/pipeline counts, closing today/tomorrow, propostas pendentes). Query `?interests=tecnologia,saude` filtra destaques por macros do Radar |
 | `POST /api/cache/purge` | TTL purge (protects favorites/pipeline) |
 | `GET /api/integrations` | Slack webhook **masked** + alert-rule metadata |
 | `POST /api/audit` | Unified Grok JSON + local arbitrage. Needs `XAI_API_KEY`; **503** if missing (no silent SIM) |

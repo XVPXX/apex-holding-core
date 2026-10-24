@@ -6,6 +6,7 @@
   const SIDEBAR_KEY = "apex.dashboard.sidebar.collapsed";
   const ALERT_RULES_KEY = "apex.dashboard.alertRules";
   const MARGINS_KEY = "apex.dashboard.margins";
+  const INTERESTS_KEY = "apex.dashboard.interestChips";
   const MG_STATIC_PATH = "/static/data/mg-municipalities.json";
 
   /** @type {Set<string>} */
@@ -24,6 +25,7 @@
 
   const PIPELINE_STAGES = [
     "oportunidades",
+    "analise_edital",
     "em_cotacao",
     "proposta_enviada",
     "vencidas_ganhas",
@@ -31,22 +33,34 @@
 
   const PIPELINE_LABELS = {
     oportunidades: "Oportunidades",
-    em_cotacao: "Em Cotação",
-    proposta_enviada: "Proposta Enviada",
-    vencidas_ganhas: "Vencidas/Ganhas",
+    analise_edital: "Análise de Edital & Margem",
+    em_cotacao: "Em Cotação de Fornecedores",
+    proposta_enviada: "Proposta Enviada / Aguardando Pregão",
+    vencidas_ganhas: "Vencidas / Ganhas (Homologado)",
   };
 
   const PIPELINE_STAGE_ALIASES = {
     identificada: "oportunidades",
     cotada: "em_cotacao",
     proposta: "proposta_enviada",
+    analise: "analise_edital",
+    homologado: "vencidas_ganhas",
   };
 
   const KANBAN_DOM_IDS = {
     oportunidades: "kanban-oportunidades",
+    analise_edital: "kanban-analise-edital",
     em_cotacao: "kanban-em-cotacao",
     proposta_enviada: "kanban-proposta-enviada",
     vencidas_ganhas: "kanban-vencidas-ganhas",
+  };
+
+  const INTEREST_LABELS = {
+    tecnologia: "Tecnologia & TI",
+    obra: "Obras & Engenharia",
+    veiculo: "Veículos & Autopeças",
+    saude: "Saúde & Insumos",
+    servicos: "Serviços Gerais",
   };
 
   const DEFAULT_ALERT_RULES = {
@@ -110,13 +124,20 @@
     homeActive: document.getElementById("home-active"),
     homeValue: document.getElementById("home-value"),
     homeFavorites: document.getElementById("home-favorites"),
-    homeAvgMargin: document.getElementById("home-avg-margin"),
-    homeAvgMarginMeta: document.getElementById("home-avg-margin-meta"),
-    homeAlertCount: document.getElementById("home-alert-count"),
-    homeAlertMeta: document.getElementById("home-alert-meta"),
+    homeClosing: document.getElementById("home-closing"),
+    homeClosingMeta: document.getElementById("home-closing-meta"),
+    homeGrokAudits: document.getElementById("home-grok-audits"),
+    homeGrokAuditsMeta: document.getElementById("home-grok-audits-meta"),
+    homePropostas: document.getElementById("home-propostas"),
+    homePropostasMeta: document.getElementById("home-propostas-meta"),
     homeSync: document.getElementById("home-sync"),
     homeHighlights: document.getElementById("home-highlights"),
+    homeHighlightsSub: document.getElementById("home-highlights-sub"),
     homeRefresh: document.getElementById("home-refresh"),
+    interestChips: document.getElementById("interest-chips"),
+    ufTrigger: document.getElementById("uf-trigger"),
+    ufSuggest: document.getElementById("uf-suggest"),
+    ufCombo: document.getElementById("uf-combo"),
   };
 
   let lastItems = [];
@@ -279,21 +300,20 @@
     if (!els.uf) return;
     const selected = new Set(
       Array.from(els.uf.selectedOptions || [])
-        .map((opt) => opt.value)
+        .map((opt) => (opt.value || "").trim().toUpperCase())
         .filter(Boolean)
     );
-    // Multi-select: Brasil = value "" (nacional). Keep multiple attribute.
     if (!els.uf.multiple) {
       els.uf.multiple = true;
       els.uf.setAttribute("aria-label", "UFs (multi-seleção; vazio = Brasil)");
-      els.uf.size = Math.min(8, BRAZIL_UFS.length + 1);
     }
-    const options = ['<option value="">Brasil (todas)</option>'];
-    BRAZIL_UFS.forEach((uf) => {
+    els.uf.hidden = true;
+    els.uf.innerHTML = BRAZIL_UFS.map((uf) => {
       const sel = selected.has(uf) ? " selected" : "";
-      options.push(`<option value="${uf}"${sel}>${uf}</option>`);
-    });
-    els.uf.innerHTML = options.join("");
+      return `<option value="${uf}"${sel}>${uf}</option>`;
+    }).join("");
+    syncUfTriggerLabel();
+    renderUfSuggest();
   }
 
   function selectedUfs() {
@@ -304,6 +324,116 @@
     if (!values.length) return [];
     if (values.includes("BR") || values.includes("BRASIL")) return [];
     return values;
+  }
+
+  function setSelectedUfs(ufs) {
+    if (!els.uf) return;
+    const wanted = new Set(
+      (ufs || []).map((u) => String(u || "").trim().toUpperCase()).filter(Boolean)
+    );
+    Array.from(els.uf.options).forEach((opt) => {
+      opt.selected = wanted.has((opt.value || "").trim().toUpperCase());
+    });
+    syncUfTriggerLabel();
+    renderUfSuggest();
+  }
+
+  function syncUfTriggerLabel() {
+    if (!els.ufTrigger) return;
+    const ufs = selectedUfs();
+    if (!ufs.length) {
+      els.ufTrigger.textContent = "Brasil (todas)";
+      return;
+    }
+    if (ufs.length <= 3) {
+      els.ufTrigger.textContent = ufs.join(", ");
+      return;
+    }
+    els.ufTrigger.textContent = `${ufs.slice(0, 2).join(", ")} +${ufs.length - 2}`;
+  }
+
+  function renderUfSuggest() {
+    if (!els.ufSuggest) return;
+    const selected = new Set(selectedUfs());
+    const rows = BRAZIL_UFS.map((uf) => {
+      const checked = selected.has(uf) ? "checked" : "";
+      const active = selected.has(uf) ? " is-active" : "";
+      return `<li role="option" aria-selected="${selected.has(uf) ? "true" : "false"}">
+        <button type="button" class="uf-option${active}" data-uf="${uf}">
+          <input type="checkbox" tabindex="-1" ${checked} aria-hidden="true" />
+          <span>${uf}</span>
+        </button>
+      </li>`;
+    }).join("");
+    els.ufSuggest.innerHTML = `
+      <li>
+        <button type="button" class="uf-clear" data-uf-clear="1">Brasil (todas)</button>
+      </li>
+      ${rows}`;
+  }
+
+  function hideUfSuggest() {
+    if (!els.ufSuggest) return;
+    els.ufSuggest.hidden = true;
+    if (els.ufTrigger) els.ufTrigger.setAttribute("aria-expanded", "false");
+  }
+
+  function showUfSuggest() {
+    if (!els.ufSuggest) return;
+    renderUfSuggest();
+    els.ufSuggest.hidden = false;
+    if (els.ufTrigger) els.ufTrigger.setAttribute("aria-expanded", "true");
+  }
+
+  function toggleUfSuggest() {
+    if (!els.ufSuggest) return;
+    if (els.ufSuggest.hidden) showUfSuggest();
+    else hideUfSuggest();
+  }
+
+  function readInterests() {
+    try {
+      const raw = localStorage.getItem(INTERESTS_KEY);
+      if (!raw) return ["tecnologia"];
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return ["tecnologia"];
+      const keys = parsed
+        .map((k) => String(k || "").trim().toLowerCase())
+        .filter((k) => INTEREST_LABELS[k]);
+      return keys.length ? keys : ["tecnologia"];
+    } catch {
+      return ["tecnologia"];
+    }
+  }
+
+  function writeInterests(keys) {
+    const clean = (keys || [])
+      .map((k) => String(k || "").trim().toLowerCase())
+      .filter((k) => INTEREST_LABELS[k]);
+    localStorage.setItem(INTERESTS_KEY, JSON.stringify(clean));
+  }
+
+  function syncInterestChips() {
+    if (!els.interestChips) return;
+    const active = new Set(readInterests());
+    els.interestChips.querySelectorAll(".interest-chip").forEach((chip) => {
+      const key = chip.getAttribute("data-interest") || "";
+      const on = active.has(key);
+      chip.classList.toggle("is-active", on);
+      chip.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+  }
+
+  function toggleInterest(key) {
+    const k = String(key || "").trim().toLowerCase();
+    if (!INTEREST_LABELS[k]) return;
+    const current = readInterests();
+    const next = current.includes(k)
+      ? current.filter((item) => item !== k)
+      : [...current, k];
+    writeInterests(next.length ? next : [k]);
+    syncInterestChips();
+    loadHomeOverview();
   }
 
   function foldCity(value) {
@@ -675,6 +805,11 @@
         source.object_preview ||
         prev.executive_summary ||
         "",
+      object_preview:
+        source.object_preview ||
+        source.executive_summary ||
+        prev.object_preview ||
+        "",
       agency_name: source.agency_name || prev.agency_name || "",
       uf: source.uf || prev.uf || "",
       municipality: source.municipality || prev.municipality || "",
@@ -684,6 +819,8 @@
           : prev.estimated_value != null
             ? prev.estimated_value
             : null,
+      proposal_close_at:
+        source.proposal_close_at || prev.proposal_close_at || "",
       low_logistics_cost: !!(
         source.low_logistics_cost || prev.low_logistics_cost
       ),
@@ -706,6 +843,13 @@
       })
       .catch(() => {});
     return true;
+  }
+
+  function markPropostaEnviada(control) {
+    if (!control) return;
+    ensurePipelineEntry(control, foundItem(control));
+    setPipelineStage(control, "proposta_enviada");
+    setSummary(`Proposta Enviada · ${control}`);
   }
 
   function isInPipeline(control) {
@@ -967,10 +1111,16 @@
           <a class="ghost-link row-action" href="${escapeHtml(path)}">Abrir</a>
           <button
             type="button"
-            class="ghost pipe-add${inPipe ? " is-on" : ""}"
+            class="ghost pipe-add gold-interactive${inPipe ? " is-on" : ""}"
             data-pipe-add="${escapeHtml(control)}"
             title="Adicionar à coluna Oportunidades"
           >${inPipe ? "No Pipeline" : "Adicionar ao Pipeline"}</button>
+          <button
+            type="button"
+            class="ghost gold-interactive"
+            data-pipe-proposta="${escapeHtml(control)}"
+            title="Marcar Proposta Enviada / Aguardando Pregão"
+          >Proposta Enviada</button>
         </div>
       </td>
     </tr>`;
@@ -1006,12 +1156,14 @@
     const map = readPipeline();
     const byStage = {
       oportunidades: [],
+      analise_edital: [],
       em_cotacao: [],
       proposta_enviada: [],
       vencidas_ganhas: [],
     };
     Object.values(map).forEach((entry) => {
       const stage = normalizePipelineStage(entry.stage);
+      if (!byStage[stage]) byStage[stage] = [];
       byStage[stage].push(entry);
     });
 
@@ -1024,25 +1176,48 @@
           const control = entry.control_number || "";
           const path =
             entry.detail_path || `/bidding/${encodeURIComponent(control)}`;
-          const nextStages = PIPELINE_STAGES.filter((s) => s !== stage);
-          const moves = nextStages
-            .slice(0, 2)
+          const stageIdx = PIPELINE_STAGES.indexOf(stage);
+          const forward = PIPELINE_STAGES.slice(stageIdx + 1, stageIdx + 3);
+          const back =
+            stageIdx > 0 ? [PIPELINE_STAGES[stageIdx - 1]] : [];
+          const moveTargets = [...forward, ...back].filter(
+            (s, i, arr) => arr.indexOf(s) === i
+          );
+          const moves = moveTargets
             .map(
               (s) =>
-                `<button type="button" class="ghost" data-pipe-move="${escapeHtml(control)}" data-stage="${s}">→ ${escapeHtml(PIPELINE_LABELS[s] || s)}</button>`
+                `<button type="button" class="ghost gold-interactive" data-pipe-move="${escapeHtml(control)}" data-stage="${s}">→ ${escapeHtml(PIPELINE_LABELS[s] || s)}</button>`
             )
             .join("");
+          const markProposta =
+            stage !== "proposta_enviada" && stage !== "vencidas_ganhas"
+              ? `<button type="button" class="ghost gold-interactive" data-pipe-proposta="${escapeHtml(control)}">Proposta Enviada</button>`
+              : "";
           const badge =
             entry.low_logistics_cost && entry.logistics_badge
               ? `<span class="badge logistics">${escapeHtml(entry.logistics_badge)}</span>`
               : "";
           const place = [entry.municipality, entry.uf].filter(Boolean).join(" / ") || "—";
+          const resumo =
+            entry.executive_summary ||
+            entry.object_preview ||
+            control ||
+            "—";
+          const agency = entry.agency_name || "Órgão não informado";
+          const closeLabel = formatClose(
+            entry.proposal_close_at,
+            entry.countdown_label
+          );
           return `<article class="kanban-card" draggable="true" data-control="${escapeHtml(control)}">
-            <p class="kc-title">${escapeHtml(entry.executive_summary || control || "—")}</p>
-            <p class="kc-meta">${escapeHtml(control)} · ${escapeHtml(place)} · ${escapeHtml(money(entry.estimated_value))}</p>
+            <p class="kc-title">${escapeHtml(resumo)}</p>
+            <p class="kc-agency">${escapeHtml(agency)}</p>
+            <p class="kc-meta">${escapeHtml(place)} · ${escapeHtml(money(entry.estimated_value))}</p>
+            <p class="kc-close">Encerramento: ${escapeHtml(closeLabel)}</p>
+            <p class="kc-meta muted">${escapeHtml(control)}</p>
             ${badge}
             <div class="kc-actions">
               <a class="ghost-link" href="${escapeHtml(path)}">Abrir</a>
+              ${markProposta}
               ${moves}
               <button type="button" class="ghost" data-pipe-remove="${escapeHtml(control)}">Remover</button>
             </div>
@@ -1053,13 +1228,16 @@
 
     PIPELINE_STAGES.forEach((stage) => {
       const node = document.getElementById(KANBAN_DOM_IDS[stage]);
-      if (node) node.innerHTML = cardsHtml(byStage[stage], stage);
+      if (node) node.innerHTML = cardsHtml(byStage[stage] || [], stage);
     });
     setSummary(`${Object.keys(map).length} no pipeline · servidor`);
   }
 
+  function countGrokAudits() {
+    return Object.keys(readMargins()).length;
+  }
+
   function renderHomeExecutiveCards(payload) {
-    const highlights = (payload && payload.highlights) || [];
     if (els.homeFavorites) {
       const serverFavs =
         payload && payload.favorites_count != null
@@ -1077,40 +1255,55 @@
       );
     }
 
-    const avg = averageStoredMargin();
-    if (els.homeAvgMargin) {
-      els.homeAvgMargin.textContent =
-        avg == null
-          ? "—"
-          : `${avg.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}%`;
+    const todayCount = Number((payload && payload.closing_today_count) || 0);
+    const tomorrowCount = Number((payload && payload.closing_tomorrow_count) || 0);
+    if (els.homeClosing) {
+      els.homeClosing.textContent = `${todayCount} / ${tomorrowCount}`;
     }
-    if (els.homeAvgMarginMeta) {
-      const n = Object.keys(readMargins()).length;
-      els.homeAvgMarginMeta.textContent =
-        n > 0
-          ? `${n} auditoria(s) neste navegador`
-          : "Audite um edital para popular a margem média";
+    if (els.homeClosingMeta) {
+      els.homeClosingMeta.textContent =
+        todayCount + tomorrowCount > 0
+          ? "Hoje · amanhã (ativas no cache)"
+          : "Nenhum pregão encerrando nas próximas 48h";
     }
 
-    const alerts = countAlertOpportunities(highlights);
-    const rules = readAlertRules();
-    if (els.homeAlertCount) els.homeAlertCount.textContent = String(alerts);
-    if (els.homeAlertMeta) {
-      els.homeAlertMeta.textContent = rules.enabled
-        ? `Limiar ${rules.margin_threshold_pct}% · regras locais`
-        : "Regras de alerta desativadas nas Configurações";
+    const audits = countGrokAudits();
+    if (els.homeGrokAudits) els.homeGrokAudits.textContent = String(audits);
+    if (els.homeGrokAuditsMeta) {
+      els.homeGrokAuditsMeta.textContent =
+        audits > 0
+          ? `${audits} margem(ns) auditada(s) neste navegador`
+          : "Use Analisar Margem nos editais";
+    }
+
+    const propostas =
+      payload && payload.propostas_pendentes_count != null
+        ? Number(payload.propostas_pendentes_count)
+        : Object.values(readPipeline()).filter(
+            (entry) =>
+              normalizePipelineStage(entry.stage) === "proposta_enviada"
+          ).length;
+    if (els.homePropostas) els.homePropostas.textContent = String(propostas);
+    if (els.homePropostasMeta) {
+      els.homePropostasMeta.textContent =
+        "Estágio Proposta Enviada / Aguardando Pregão";
     }
   }
 
   async function loadHomeOverview() {
+    syncInterestChips();
+    const interests = readInterests();
+    const qs = interests.length
+      ? `?interests=${encodeURIComponent(interests.join(","))}`
+      : "";
     try {
-      const response = await fetch("/api/cache/overview");
+      const response = await fetch(`/api/cache/overview${qs}`);
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
       renderHomeExecutiveCards(payload);
       if (els.homeSync) els.homeSync.textContent = formatSync(payload.last_sync);
       ensureMunicipalityOptions(payload.available_municipalities || []);
-      renderHomeHighlights(payload.highlights || []);
+      renderHomeHighlights(payload.highlights || [], interests);
       setSummary(
         `${payload.total_count || 0} no cache · ${payload.active_count || 0} ativas`
       );
@@ -1123,12 +1316,20 @@
     }
   }
 
-  function renderHomeHighlights(rows) {
+  function renderHomeHighlights(rows, interests) {
     if (!els.homeHighlights) return;
     lastHighlights = Array.isArray(rows) ? rows.slice() : [];
+    const labels = (interests || readInterests())
+      .map((k) => INTEREST_LABELS[k] || k)
+      .filter(Boolean);
+    if (els.homeHighlightsSub) {
+      els.homeHighlightsSub.textContent = labels.length
+        ? `Filtrado por: ${labels.join(" · ")}`
+        : "Selecione interesses acima para priorizar o funil";
+    }
     if (!rows.length) {
       els.homeHighlights.innerHTML =
-        '<p class="empty">Nenhum edital no cache ainda. Abra o Radar para buscar.</p>';
+        '<p class="empty">Nenhuma oportunidade alinhada aos interesses no cache. Ajuste os chips ou abra o Radar.</p>';
       return;
     }
     els.homeHighlights.innerHTML = `
@@ -1142,7 +1343,7 @@
             const place =
               [row.municipality, row.uf].filter(Boolean).join(" · ") || "—";
             const agency = row.agency_name || "Órgão não informado";
-            const preview = (row.object_preview || "").trim();
+            const preview = (row.object_preview || row.executive_summary || "").trim();
             const shortPreview = preview
               ? preview.length > 96
                 ? `${preview.slice(0, 93)}…`
@@ -1157,10 +1358,10 @@
                 <p class="top-value">${escapeHtml(money(row.estimated_value))}</p>
               </div>
               <div class="top-actions">
-                <a href="${escapeHtml(path)}" class="analyze-margin-btn">Analisar Margem</a>
+                <a href="${escapeHtml(path)}" class="analyze-margin-btn gold-interactive">Analisar Margem</a>
                 <button
                   type="button"
-                  class="ghost pipe-add"
+                  class="ghost pipe-add gold-interactive"
                   data-pipe-add="${escapeHtml(control)}"
                 >Adicionar ao Pipeline</button>
               </div>
@@ -1342,9 +1543,9 @@
       const keepUfs = new Set(ufs);
       ensureUfSelect();
       if (els.uf && keepUfs.size) {
-        Array.from(els.uf.options).forEach((opt) => {
-          opt.selected = keepUfs.has(opt.value);
-        });
+        setSelectedUfs([...keepUfs]);
+      } else {
+        syncUfTriggerLabel();
       }
       ensureMunicipalitySelect(payload.available_municipalities || []);
       if (params.get("municipality") && els.municipality) {
@@ -1449,20 +1650,57 @@
       if (hasLoaded) loadBids();
     });
   }
-  if (els.uf) {
-    els.uf.addEventListener("change", async () => {
-      if (els.municipality) els.municipality.value = "";
-      hideMunicipalitySuggest();
-      const ufs = selectedUfs();
-      const focusUf = ufs.length === 1 ? ufs[0] : "";
-      if (focusUf) {
-        const names = await loadMunicipalitiesForUf(focusUf);
-        await ensureMunicipalityOptions(names);
-      } else {
-        await ensureMunicipalityOptions([]);
+  async function onUfSelectionChanged() {
+    syncUfTriggerLabel();
+    renderUfSuggest();
+    if (els.municipality) els.municipality.value = "";
+    hideMunicipalitySuggest();
+    const ufs = selectedUfs();
+    const focusUf = ufs.length === 1 ? ufs[0] : ufs.includes("MG") ? "MG" : "";
+    if (focusUf) {
+      const names = await loadMunicipalitiesForUf(focusUf);
+      await ensureMunicipalityOptions(names);
+    } else {
+      await ensureMunicipalityOptions([]);
+    }
+    await refreshMunicipalitySuggest();
+    if (hasLoaded) loadBids();
+  }
+
+  if (els.ufTrigger) {
+    els.ufTrigger.addEventListener("click", (event) => {
+      event.preventDefault();
+      toggleUfSuggest();
+    });
+  }
+  if (els.ufSuggest) {
+    els.ufSuggest.addEventListener("click", (event) => {
+      const clear = event.target.closest("[data-uf-clear]");
+      if (clear) {
+        setSelectedUfs([]);
+        onUfSelectionChanged();
+        return;
       }
-      await refreshMunicipalitySuggest();
-      if (hasLoaded) loadBids();
+      const btn = event.target.closest("button[data-uf]");
+      if (!btn) return;
+      const uf = (btn.getAttribute("data-uf") || "").toUpperCase();
+      const current = new Set(selectedUfs());
+      if (current.has(uf)) current.delete(uf);
+      else current.add(uf);
+      setSelectedUfs([...current]);
+      onUfSelectionChanged();
+    });
+  }
+  if (els.uf) {
+    els.uf.addEventListener("change", () => {
+      onUfSelectionChanged();
+    });
+  }
+  if (els.interestChips) {
+    els.interestChips.addEventListener("click", (event) => {
+      const chip = event.target.closest(".interest-chip");
+      if (!chip || !els.interestChips.contains(chip)) return;
+      toggleInterest(chip.getAttribute("data-interest") || "");
     });
   }
   if (els.municipality) {
@@ -1514,9 +1752,13 @@
     });
   }
   document.addEventListener("click", (event) => {
-    const combo = document.getElementById("muni-combo");
-    if (combo && !combo.contains(event.target)) {
+    const muniCombo = document.getElementById("muni-combo");
+    if (muniCombo && !muniCombo.contains(event.target)) {
       hideMunicipalitySuggest();
+    }
+    const ufCombo = document.getElementById("uf-combo");
+    if (ufCombo && !ufCombo.contains(event.target)) {
+      hideUfSuggest();
     }
   });
   if (els.minValue) {
@@ -1568,16 +1810,24 @@
     });
   }
 
+  function onPropostaClick(event, root) {
+    const btn = event.target.closest("[data-pipe-proposta]");
+    if (!btn || !root.contains(btn)) return;
+    markPropostaEnviada(btn.getAttribute("data-pipe-proposta") || "");
+  }
+
   if (els.body) {
     els.body.addEventListener("click", (event) => {
       onFavClick(event, els.body);
       onPipeAddClick(event, els.body);
+      onPropostaClick(event, els.body);
     });
   }
   if (els.favoritesBody) {
     els.favoritesBody.addEventListener("click", (event) => {
       onFavClick(event, els.favoritesBody);
       onPipeAddClick(event, els.favoritesBody);
+      onPropostaClick(event, els.favoritesBody);
     });
   }
   if (els.homeHighlights) {
@@ -1615,6 +1865,11 @@
   const kanbanBoard = document.getElementById("kanban-board");
   if (kanbanBoard) {
     kanbanBoard.addEventListener("click", (event) => {
+      const proposta = event.target.closest("[data-pipe-proposta]");
+      if (proposta) {
+        markPropostaEnviada(proposta.getAttribute("data-pipe-proposta") || "");
+        return;
+      }
       const move = event.target.closest("[data-pipe-move]");
       if (move) {
         setPipelineStage(

@@ -1,16 +1,17 @@
 """Constantes e helpers do Pipeline Kanban (espelho da persistência localStorage).
 
-A UI persiste em `localStorage` (`apex.dashboard.pipeline`); estes helpers
-garantem chaves/estágios canônicos e migração das labels antigas.
+A UI persiste em `localStorage` (`apex.dashboard.pipeline`) e no SQLite; estes
+helpers garantem chaves/estágios canônicos e migração das labels antigas.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-# Colunas canônicas do funil comercial
+# Colunas canônicas do funil comercial (5 estágios)
 PIPELINE_STAGES: tuple[str, ...] = (
     "oportunidades",
+    "analise_edital",
     "em_cotacao",
     "proposta_enviada",
     "vencidas_ganhas",
@@ -18,12 +19,13 @@ PIPELINE_STAGES: tuple[str, ...] = (
 
 PIPELINE_STAGE_LABELS: dict[str, str] = {
     "oportunidades": "Oportunidades",
-    "em_cotacao": "Em Cotação",
-    "proposta_enviada": "Proposta Enviada",
-    "vencidas_ganhas": "Vencidas/Ganhas",
+    "analise_edital": "Análise de Edital & Margem",
+    "em_cotacao": "Em Cotação de Fornecedores",
+    "proposta_enviada": "Proposta Enviada / Aguardando Pregão",
+    "vencidas_ganhas": "Vencidas / Ganhas (Homologado)",
 }
 
-# Migração do Kanban anterior (Identificada / Cotada / Proposta)
+# Migração do Kanban anterior (4 colunas + aliases legados)
 _STAGE_ALIASES: dict[str, str] = {
     "identificada": "oportunidades",
     "cotada": "em_cotacao",
@@ -31,10 +33,19 @@ _STAGE_ALIASES: dict[str, str] = {
     "oportunidade": "oportunidades",
     "em cotacao": "em_cotacao",
     "em_cotação": "em_cotacao",
+    "em cotacao de fornecedores": "em_cotacao",
     "proposta enviada": "proposta_enviada",
+    "proposta_enviada_aguardando": "proposta_enviada",
+    "aguardando_pregao": "proposta_enviada",
+    "analise": "analise_edital",
+    "analise_edital_margem": "analise_edital",
+    "análise de edital": "analise_edital",
+    "analise de edital": "analise_edital",
+    "analise de edital & margem": "analise_edital",
     "vencidas": "vencidas_ganhas",
     "ganhas": "vencidas_ganhas",
     "vencidas/ganhas": "vencidas_ganhas",
+    "homologado": "vencidas_ganhas",
 }
 
 DEFAULT_PIPELINE_STAGE = "oportunidades"
@@ -53,7 +64,8 @@ def normalize_pipeline_stage(stage: str | None) -> str:
         return aliased
     # Labels com espaços / acentos leves
     folded = raw.replace("ç", "c").replace("ã", "a").replace("á", "a")
-    folded = folded.replace(" ", "_")
+    folded = folded.replace("é", "e").replace("ê", "e").replace("&", " ")
+    folded = "_".join(part for part in folded.replace("-", " ").split() if part)
     if folded in PIPELINE_STAGES:
         return folded
     aliased2 = _STAGE_ALIASES.get(folded)

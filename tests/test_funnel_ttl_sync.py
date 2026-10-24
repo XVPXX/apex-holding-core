@@ -90,16 +90,89 @@ class FavoritesPipelineDbTests(unittest.TestCase):
             stage="oportunidades",
             meta={"agency_name": "Pref", "uf": "SP"},
         )
-        moved = self.cache.move_pipeline_card("CTRL-2", "em_cotacao")
+        moved = self.cache.move_pipeline_card("CTRL-2", "analise_edital")
         self.assertIsNotNone(moved)
-        self.assertEqual(moved["stage"], "em_cotacao")
+        self.assertEqual(moved["stage"], "analise_edital")
         cards = self.cache.list_pipeline()
-        self.assertEqual(cards["CTRL-2"]["stage"], "em_cotacao")
+        self.assertEqual(cards["CTRL-2"]["stage"], "analise_edital")
+        self.cache.move_pipeline_card("CTRL-2", "em_cotacao")
         self.cache.move_pipeline_card("CTRL-2", "proposta_enviada")
         self.cache.move_pipeline_card("CTRL-2", "vencidas_ganhas")
         self.assertEqual(
             self.cache.list_pipeline()["CTRL-2"]["stage"], "vencidas_ganhas"
         )
+
+    def test_hydrate_favorite_and_pipeline_from_notice_cache(self) -> None:
+        notice = _notice("HYDRATE-1")
+        notice = notice.model_copy(
+            update={
+                "object_text": "Aquisição de servidores de tecnologia",
+                "agency_name": "Prefeitura de Belo Horizonte",
+                "municipality": "Belo Horizonte",
+                "estimated_value": Decimal("99999.00"),
+                "proposal_close_at": datetime.now(BRASILIA) + timedelta(days=3),
+            }
+        )
+        self.cache.upsert_notices([notice])
+        fav = self.cache.add_favorite("HYDRATE-1", meta={})
+        self.assertIsNotNone(fav)
+        assert fav is not None
+        self.assertEqual(fav["agency_name"], "Prefeitura de Belo Horizonte")
+        self.assertIn("servidores", fav["executive_summary"].casefold())
+        self.assertEqual(fav["estimated_value"], "99999.00")
+        self.assertTrue(fav.get("proposal_close_at"))
+
+        card = self.cache.upsert_pipeline_card(
+            "HYDRATE-1", stage="oportunidades", meta={}
+        )
+        self.assertIsNotNone(card)
+        assert card is not None
+        self.assertEqual(card["agency_name"], "Prefeitura de Belo Horizonte")
+        self.assertEqual(card["estimated_value"], "99999.00")
+        self.assertTrue(card.get("proposal_close_at"))
+
+    def test_overview_interest_filter_and_metrics(self) -> None:
+        now = datetime.now(BRASILIA)
+        close_today = now.replace(hour=23, minute=30, second=0, microsecond=0)
+        if close_today <= now:
+            close_today = now + timedelta(minutes=30)
+        close_tomorrow = (now + timedelta(days=1)).replace(
+            hour=12, minute=0, second=0, microsecond=0
+        )
+        self.cache.upsert_notices(
+            [
+                BiddingNotice(
+                    control_number="TI-1",
+                    object_text="Compra de notebooks e tecnologia",
+                    estimated_value=Decimal("50000"),
+                    agency_name="Pref TI",
+                    uf="MG",
+                    municipality="BH",
+                    proposal_close_at=close_today,
+                    status_name="Recebendo proposta",
+                ),
+                BiddingNotice(
+                    control_number="OBRA-1",
+                    object_text="Reforma e obras de pavimentação",
+                    estimated_value=Decimal("90000"),
+                    agency_name="Pref Obras",
+                    uf="MG",
+                    municipality="Uberlândia",
+                    proposal_close_at=close_tomorrow + timedelta(days=1),
+                    status_name="Recebendo proposta",
+                ),
+            ]
+        )
+        self.cache.upsert_pipeline_card(
+            "TI-1", stage="proposta_enviada", meta={"agency_name": "Pref TI"}
+        )
+        overview = self.cache.overview(today=now, interests=["tecnologia"])
+        self.assertGreaterEqual(overview["closing_today_count"], 1)
+        self.assertEqual(overview["propostas_pendentes_count"], 1)
+        self.assertEqual(overview["interests"], ["tecnologia"])
+        controls = [h["control_number"] for h in overview["highlights"]]
+        self.assertIn("TI-1", controls)
+        self.assertNotIn("OBRA-1", controls)
 
     def test_purge_protects_favorites_and_pipeline(self) -> None:
         old = datetime.now(BRASILIA) - timedelta(days=60)

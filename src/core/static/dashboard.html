@@ -104,18 +104,25 @@
           </header>
 
           <section class="home-exec-grid" id="home-exec" aria-label="Indicadores executivos">
-            <article class="home-exec-card glass" id="card-avg-margin">
-              <p class="exec-kicker">Margem Média Encontrada</p>
-              <p class="exec-value" id="home-avg-margin">—</p>
-              <p class="exec-meta" id="home-avg-margin-meta">
-                Com base nas auditorias deste navegador
+            <article class="home-exec-card glass" id="card-closing">
+              <p class="exec-kicker">Pregões Encerrando Hoje/Amanhã</p>
+              <p class="exec-value" id="home-closing">0 / 0</p>
+              <p class="exec-meta" id="home-closing-meta">
+                Ativas no cache com encerramento iminente
               </p>
             </article>
-            <article class="home-exec-card glass is-alert" id="card-alert-ops">
-              <p class="exec-kicker">Oportunidades com Alerta</p>
-              <p class="exec-value" id="home-alert-count">0</p>
-              <p class="exec-meta" id="home-alert-meta">
-                Acima do limiar de margem ou regras locais
+            <article class="home-exec-card glass" id="card-grok-audits">
+              <p class="exec-kicker">Margens Auditas Pelo Grok</p>
+              <p class="exec-value" id="home-grok-audits">0</p>
+              <p class="exec-meta" id="home-grok-audits-meta">
+                Auditorias salvas neste navegador
+              </p>
+            </article>
+            <article class="home-exec-card glass" id="card-propostas">
+              <p class="exec-kicker">Propostas Pendentes</p>
+              <p class="exec-value" id="home-propostas">0</p>
+              <p class="exec-meta" id="home-propostas-meta">
+                No estágio Proposta Enviada / Aguardando Pregão
               </p>
             </article>
             <article class="home-exec-card glass" id="card-pipeline-value">
@@ -132,28 +139,56 @@
           <p class="home-sync muted" id="home-sync">Última sincronização: —</p>
 
           <section class="home-shortcuts" aria-label="Atalhos">
-            <button type="button" class="shortcut glass" data-goto="radar">
+            <button type="button" class="shortcut glass gold-interactive" data-goto="radar">
               <span class="shortcut-title">Radar de Licitações</span>
               <span class="shortcut-meta">Busca híbrida · UF · município · macros</span>
             </button>
-            <button type="button" class="shortcut glass" data-goto="favorites">
+            <button type="button" class="shortcut glass gold-interactive" data-goto="favorites">
               <span class="shortcut-title">Minhas Favoritas</span>
-              <span class="shortcut-meta">Editais salvos neste navegador</span>
+              <span class="shortcut-meta">Editais salvos no servidor</span>
             </button>
-            <button type="button" class="shortcut glass" data-goto="pipeline">
+            <button type="button" class="shortcut glass gold-interactive" data-goto="pipeline">
               <span class="shortcut-title">Pipeline de Pregões</span>
-              <span class="shortcut-meta">Kanban comercial local</span>
+              <span class="shortcut-meta">Funil comercial · 5 estágios</span>
             </button>
-            <button type="button" class="shortcut glass" data-goto="settings">
+            <button type="button" class="shortcut glass gold-interactive" data-goto="settings">
               <span class="shortcut-title">Configurações</span>
               <span class="shortcut-meta">Slack · regras de alerta</span>
             </button>
           </section>
 
-          <section class="home-highlights glass" aria-label="Top licitações do dia">
+          <section class="home-interests glass" aria-label="Interesses do Radar">
             <header class="panel-subheader">
-              <h2>Top Licitações do Dia com Maior Valor</h2>
-              <p class="muted">Ativas no cache — análise de margem com um clique</p>
+              <h2>Interesses (macros do Radar)</h2>
+              <p class="muted">
+                Filtra oportunidades do home pelas categorias que você acompanha.
+              </p>
+            </header>
+            <div class="chips interest-chips" id="interest-chips">
+              <button type="button" class="chip interest-chip" data-interest="tecnologia" aria-pressed="false">
+                Tecnologia &amp; TI
+              </button>
+              <button type="button" class="chip interest-chip" data-interest="obra" aria-pressed="false">
+                Obras &amp; Engenharia
+              </button>
+              <button type="button" class="chip interest-chip" data-interest="veiculo" aria-pressed="false">
+                Veículos &amp; Autopeças
+              </button>
+              <button type="button" class="chip interest-chip" data-interest="saude" aria-pressed="false">
+                Saúde &amp; Insumos
+              </button>
+              <button type="button" class="chip interest-chip" data-interest="servicos" aria-pressed="false">
+                Serviços Gerais
+              </button>
+            </div>
+          </section>
+
+          <section class="home-highlights glass" aria-label="Oportunidades por interesse">
+            <header class="panel-subheader">
+              <h2>Oportunidades do Seu Interesse</h2>
+              <p class="muted" id="home-highlights-sub">
+                Ativas no cache alinhadas às macros selecionadas
+              </p>
             </header>
             <div id="home-highlights">
               <p class="empty">
@@ -183,50 +218,69 @@
                 placeholder="tecnologia, obras, saúde, veículos…"
                 autocomplete="off"
               />
-              <label class="sr-only" for="uf">UF</label>
-              <select
-                id="uf"
-                aria-label="UFs (multi-seleção; vazio = Brasil)"
-                multiple
-                size="1"
-                title="Ctrl/Cmd+clique para multi-UF · vazio = Brasil"
-              >
-                <option value="">Brasil (todas)</option>
-                <option value="AC">AC</option>
-                <option value="AL">AL</option>
-                <option value="AP">AP</option>
-                <option value="AM">AM</option>
-                <option value="BA">BA</option>
-                <option value="CE">CE</option>
-                <option value="DF">DF</option>
-                <option value="ES">ES</option>
-                <option value="GO">GO</option>
-                <option value="MA">MA</option>
-                <option value="MT">MT</option>
-                <option value="MS">MS</option>
-                <option value="MG">MG</option>
-                <option value="PA">PA</option>
-                <option value="PB">PB</option>
-                <option value="PR">PR</option>
-                <option value="PE">PE</option>
-                <option value="PI">PI</option>
-                <option value="RJ">RJ</option>
-                <option value="RN">RN</option>
-                <option value="RS">RS</option>
-                <option value="RO">RO</option>
-                <option value="RR">RR</option>
-                <option value="SC">SC</option>
-                <option value="SP">SP</option>
-                <option value="SE">SE</option>
-                <option value="TO">TO</option>
-              </select>
+              <div class="uf-combo" id="uf-combo">
+                <label class="sr-only" for="uf-trigger">UF</label>
+                <button
+                  type="button"
+                  class="uf-trigger"
+                  id="uf-trigger"
+                  aria-haspopup="listbox"
+                  aria-expanded="false"
+                  aria-controls="uf-suggest"
+                  title="Multi-UF · vazio = Brasil"
+                >
+                  Brasil (todas)
+                </button>
+                <select
+                  id="uf"
+                  aria-label="UFs (multi-seleção; vazio = Brasil)"
+                  multiple
+                  hidden
+                  tabindex="-1"
+                >
+                  <option value="AC">AC</option>
+                  <option value="AL">AL</option>
+                  <option value="AP">AP</option>
+                  <option value="AM">AM</option>
+                  <option value="BA">BA</option>
+                  <option value="CE">CE</option>
+                  <option value="DF">DF</option>
+                  <option value="ES">ES</option>
+                  <option value="GO">GO</option>
+                  <option value="MA">MA</option>
+                  <option value="MT">MT</option>
+                  <option value="MS">MS</option>
+                  <option value="MG">MG</option>
+                  <option value="PA">PA</option>
+                  <option value="PB">PB</option>
+                  <option value="PR">PR</option>
+                  <option value="PE">PE</option>
+                  <option value="PI">PI</option>
+                  <option value="RJ">RJ</option>
+                  <option value="RN">RN</option>
+                  <option value="RS">RS</option>
+                  <option value="RO">RO</option>
+                  <option value="RR">RR</option>
+                  <option value="SC">SC</option>
+                  <option value="SP">SP</option>
+                  <option value="SE">SE</option>
+                  <option value="TO">TO</option>
+                </select>
+                <ul
+                  class="uf-suggest popover-menu"
+                  id="uf-suggest"
+                  role="listbox"
+                  aria-multiselectable="true"
+                  hidden
+                ></ul>
+              </div>
               <div class="muni-combo" id="muni-combo">
                 <label class="sr-only" for="municipality">Município</label>
                 <input
                   id="municipality"
                   type="text"
                   list="municipality-datalist"
-                  placeholder="Município (ex.: Muriaé)"
+                  placeholder="Digite o município (ex: Belo Horizonte)..."
                   autocomplete="off"
                   aria-autocomplete="list"
                   aria-controls="municipality-suggest"
@@ -234,7 +288,7 @@
                 />
                 <datalist id="municipality-datalist"></datalist>
                 <ul
-                  class="muni-suggest"
+                  class="muni-suggest popover-menu"
                   id="municipality-suggest"
                   role="listbox"
                   hidden
@@ -411,18 +465,23 @@
           <div class="kanban" id="kanban-board" aria-label="Funil de pregões">
             <div class="kanban-col glass" data-stage="oportunidades">
               <h2>Oportunidades</h2>
+              <p class="kanban-col-hint">Salvas do Radar</p>
               <div class="kanban-cards" id="kanban-oportunidades"></div>
             </div>
+            <div class="kanban-col glass" data-stage="analise_edital">
+              <h2>Análise de Edital &amp; Margem</h2>
+              <div class="kanban-cards" id="kanban-analise-edital"></div>
+            </div>
             <div class="kanban-col glass" data-stage="em_cotacao">
-              <h2>Em Cotação</h2>
+              <h2>Em Cotação de Fornecedores</h2>
               <div class="kanban-cards" id="kanban-em-cotacao"></div>
             </div>
             <div class="kanban-col glass" data-stage="proposta_enviada">
-              <h2>Proposta Enviada</h2>
+              <h2>Proposta Enviada / Aguardando Pregão</h2>
               <div class="kanban-cards" id="kanban-proposta-enviada"></div>
             </div>
             <div class="kanban-col glass" data-stage="vencidas_ganhas">
-              <h2>Vencidas/Ganhas</h2>
+              <h2>Vencidas / Ganhas (Homologado)</h2>
               <div class="kanban-cards" id="kanban-vencidas-ganhas"></div>
             </div>
           </div>

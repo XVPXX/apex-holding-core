@@ -1042,9 +1042,9 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("municipality", html)
         self.assertIn("muni-combo", html)
         self.assertIn("municipality-suggest", html)
-        self.assertIn("Margem Média Encontrada", html)
-        self.assertIn("Oportunidades com Alerta", html)
-        self.assertIn("Top Licitações do Dia com Maior Valor", html)
+        self.assertIn("Pregões Encerrando Hoje/Amanhã", html)
+        self.assertIn("Margens Auditas Pelo Grok", html)
+        self.assertIn("Propostas Pendentes", html)
         self.assertIn("Adicionar ao Pipeline", html)
         self.assertIn("home-exec-grid", html)
         self.assertNotIn("home-kpis", html)
@@ -1058,10 +1058,21 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("alert-rules-form", html)
         self.assertIn("kanban-board", html)
         self.assertIn("Oportunidades", html)
-        self.assertIn("Em Cotação", html)
-        self.assertIn("Proposta Enviada", html)
-        self.assertIn("Vencidas/Ganhas", html)
+        self.assertIn("Análise de Edital", html)
+        self.assertIn("Em Cotação de Fornecedores", html)
+        self.assertIn("Proposta Enviada / Aguardando Pregão", html)
+        self.assertIn("Vencidas / Ganhas (Homologado)", html)
         self.assertIn('data-stage="oportunidades"', html)
+        self.assertIn('data-stage="analise_edital"', html)
+        self.assertIn("Oportunidades do Seu Interesse", html)
+        self.assertIn("Pregões Encerrando Hoje/Amanhã", html)
+        self.assertIn("Margens Auditas Pelo Grok", html)
+        self.assertIn("Propostas Pendentes", html)
+        self.assertIn("Digite o município (ex: Belo Horizonte)", html)
+        self.assertIn("uf-suggest", html)
+        self.assertIn("interest-chips", html)
+        self.assertNotIn("Município (ex.: Muriaé)", html)
+        self.assertNotIn("Top Licitações do Dia com Maior Valor", html)
         self.assertIn("col-logistics", html)
         self.assertNotIn("Identificada", html)
         self.assertIn("min_value", html)
@@ -1126,9 +1137,14 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("renderPipeline", js)
         self.assertIn("BRAZIL_UFS", js)
         self.assertIn("oportunidades", js)
+        self.assertIn("analise_edital", js)
         self.assertIn("em_cotacao", js)
         self.assertIn("proposta_enviada", js)
         self.assertIn("vencidas_ganhas", js)
+        self.assertIn("INTERESTS_KEY", js)
+        self.assertIn("markPropostaEnviada", js)
+        self.assertIn("uf-suggest", js)
+        self.assertIn("gold-interactive", js)
         self.assertIn("renderMetrics(payload)", js)
         self.assertIn("low_logistics_cost", js)
         self.assertIn("draggable", js)
@@ -1239,6 +1255,21 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("active_count", payload)
         self.assertIn("available_municipalities", payload)
         self.assertIn("highlights", payload)
+        self.assertIn("closing_today_count", payload)
+        self.assertIn("closing_tomorrow_count", payload)
+        self.assertIn("propostas_pendentes_count", payload)
+
+    def test_cache_overview_accepts_interests(self) -> None:
+        status, payload, _ = self._request(
+            "/api/cache/overview?interests=tecnologia,saude"
+        )
+        self.assertEqual(status, 200)
+        assert isinstance(payload, dict)
+        self.assertTrue(payload.get("ok"))
+        self.assertEqual(
+            list(payload.get("interests") or []),
+            ["tecnologia", "saude"],
+        )
 
     def test_favorites_and_pipeline_api_crud(self) -> None:
         status, payload, _ = self._request(
@@ -1279,16 +1310,18 @@ class DashboardHttpTests(unittest.TestCase):
         status, moved, _ = self._request(
             "/api/pipeline",
             method="PATCH",
-            body={"control_number": "FUNNEL-1", "stage": "em_cotacao"},
+            body={"control_number": "FUNNEL-1", "stage": "analise_edital"},
         )
         self.assertEqual(status, 200)
         assert isinstance(moved, dict)
-        self.assertEqual(moved["item"]["stage"], "em_cotacao")
+        self.assertEqual(moved["item"]["stage"], "analise_edital")
 
         status, board, _ = self._request("/api/pipeline")
         self.assertEqual(status, 200)
         assert isinstance(board, dict)
         self.assertIn("FUNNEL-1", board.get("items") or {})
+        self.assertIn("analise_edital", board.get("stages") or [])
+        self.assertEqual(len(board.get("stages") or []), 5)
 
     def test_geo_sp_uses_ibge_lite(self) -> None:
         status, payload, _ = self._request("/api/geo/municipalities?uf=SP&q=paulo")

@@ -96,7 +96,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._handle_integrations()
                 return
             if path == "/api/cache/overview":
-                self._handle_cache_overview()
+                self._handle_cache_overview(parse_qs(parsed.query))
                 return
             if path == "/api/geo/municipalities":
                 self._handle_municipalities(parse_qs(parsed.query))
@@ -240,11 +240,22 @@ class DashboardHandler(BaseHTTPRequestHandler):
         """Status de integrações (Slack mascarado — nunca expõe o segredo completo)."""
         self._send_json(integrations_status())
 
-    def _handle_cache_overview(self) -> None:
+    def _handle_cache_overview(self, query: dict[str, list[str]] | None = None) -> None:
         """KPIs do SQLite para o Dashboard home (sem hit PNCP)."""
+        params = query or {}
+        interests_raw = (
+            _first(params, "interests", "")
+            or _first(params, "interest", "")
+            or _first(params, "chips", "")
+        )
+        interests = [
+            part.strip()
+            for part in interests_raw.replace(";", ",").split(",")
+            if part.strip()
+        ]
         try:
             cache = BiddingDbCache()
-            payload = cache.overview()
+            payload = cache.overview(interests=interests or None)
             payload["ok"] = True
             payload["source"] = "sqlite"
             self._send_json(payload)
@@ -264,6 +275,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     "active_pipeline_value": "0.00",
                     "last_sync": None,
                     "highlights": [],
+                    "closing_today_count": 0,
+                    "closing_tomorrow_count": 0,
+                    "propostas_pendentes_count": 0,
+                    "interests": interests,
                     "fallback_reason": str(exc),
                 }
             )
