@@ -138,26 +138,13 @@
 
           <p class="home-sync muted" id="home-sync">Última sincronização: —</p>
 
-          <section class="home-shortcuts" aria-label="Atalhos">
-            <button type="button" class="shortcut glass gold-interactive" data-goto="radar">
-              <span class="shortcut-title">Radar de Licitações</span>
-              <span class="shortcut-meta">Busca híbrida · UF · município · macros</span>
-            </button>
-            <button type="button" class="shortcut glass gold-interactive" data-goto="favorites">
-              <span class="shortcut-title">Minhas Favoritas</span>
-              <span class="shortcut-meta">Editais salvos no servidor</span>
-            </button>
-            <button type="button" class="shortcut glass gold-interactive" data-goto="pipeline">
-              <span class="shortcut-title">Pipeline de Pregões</span>
-              <span class="shortcut-meta">Funil comercial · 5 estágios</span>
-            </button>
-            <button type="button" class="shortcut glass gold-interactive" data-goto="settings">
-              <span class="shortcut-title">Configurações</span>
-              <span class="shortcut-meta">Slack · regras de alerta</span>
-            </button>
-          </section>
-
           <section class="home-prefs glass" aria-label="Preferências do Dashboard">
+            <header class="panel-subheader home-prefs-head">
+              <h2>Preferências</h2>
+              <p class="muted">
+                Interesses à esquerda · teto de capital à direita — filtram os destaques abaixo.
+              </p>
+            </header>
             <div class="home-prefs-grid">
               <div class="home-pref-block" aria-label="Interesses por categoria">
                 <header class="panel-subheader">
@@ -182,41 +169,60 @@
                   </button>
                 </div>
               </div>
-              <div class="home-pref-block" aria-label="Filtro de capital">
+              <div class="home-pref-block home-pref-capital" aria-label="Filtro de capital">
                 <header class="panel-subheader">
                   <h2>Capital / valor</h2>
-                  <p class="muted">Teto para destaques e KPIs relevantes.</p>
+                  <p class="muted">Teto para destaques (presets ou personalizado).</p>
                 </header>
-                <div class="chips capital-chips" id="capital-chips">
+                <div class="chips capital-chips" id="capital-chips" role="group" aria-label="Teto de capital">
                   <button type="button" class="chip capital-chip" data-capital="all" aria-pressed="true">
                     Sem teto
                   </button>
                   <button type="button" class="chip capital-chip" data-capital="100000" aria-pressed="false">
-                    Até R$&nbsp;100&nbsp;mil
+                    ≤&nbsp;R$&nbsp;100&nbsp;mil
                   </button>
                   <button type="button" class="chip capital-chip" data-capital="500000" aria-pressed="false">
-                    Até R$&nbsp;500&nbsp;mil
+                    ≤&nbsp;R$&nbsp;500&nbsp;mil
                   </button>
                   <button type="button" class="chip capital-chip" data-capital="1000000" aria-pressed="false">
-                    Até R$&nbsp;1&nbsp;mi
+                    ≤&nbsp;R$&nbsp;1&nbsp;mi
                   </button>
                   <button type="button" class="chip capital-chip" data-capital="custom" aria-pressed="false">
                     Personalizado
                   </button>
                 </div>
                 <label class="capital-custom" id="capital-custom-wrap" hidden>
-                  <span class="sr-only">Valor máximo personalizado</span>
+                  <span class="capital-custom-label">Máx. personalizado (R$)</span>
                   <input
                     id="capital-custom-max"
                     type="number"
                     min="1"
                     step="1000"
-                    placeholder="Máx. R$"
+                    placeholder="Ex.: 250000"
                     inputmode="decimal"
                   />
                 </label>
               </div>
             </div>
+          </section>
+
+          <section class="home-shortcuts" aria-label="Atalhos">
+            <button type="button" class="shortcut glass gold-interactive" data-goto="radar">
+              <span class="shortcut-title">Radar de Licitações</span>
+              <span class="shortcut-meta">Busca híbrida · UF · município · macros</span>
+            </button>
+            <button type="button" class="shortcut glass gold-interactive" data-goto="favorites">
+              <span class="shortcut-title">Minhas Favoritas</span>
+              <span class="shortcut-meta">Editais salvos no servidor</span>
+            </button>
+            <button type="button" class="shortcut glass gold-interactive" data-goto="pipeline">
+              <span class="shortcut-title">Pipeline de Pregões</span>
+              <span class="shortcut-meta">Funil comercial · 5 estágios</span>
+            </button>
+            <button type="button" class="shortcut glass gold-interactive" data-goto="settings">
+              <span class="shortcut-title">Configurações</span>
+              <span class="shortcut-meta">Slack · regras de alerta</span>
+            </button>
           </section>
 
           <section class="home-highlights glass" aria-label="Oportunidades por interesse">
@@ -315,13 +321,14 @@
                   id="municipality"
                   type="text"
                   list="municipality-datalist"
-                  placeholder="Digite o município (ex: Belo Horizonte)..."
+                  placeholder="Selecione a UF, depois digite o município…"
                   autocomplete="off"
                   aria-autocomplete="list"
                   aria-controls="municipality-suggest"
                   aria-expanded="false"
                 />
                 <datalist id="municipality-datalist"></datalist>
+                <p class="muni-status muted" id="muni-status" aria-live="polite" hidden></p>
                 <ul
                   class="muni-suggest popover-menu"
                   id="municipality-suggest"

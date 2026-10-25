@@ -926,6 +926,21 @@ def main(argv: list[str] | None = None) -> int:
         stream=sys.stdout,
         force=True,
     )
+    # Load project `.env` into process env before any secret reads.
+    # (get_settings() also load_dotenv's; this makes os.getenv see keys early.)
+    try:
+        from dotenv import load_dotenv
+
+        env_path = Path(__file__).resolve().parents[2] / ".env"
+        loaded = load_dotenv(env_path, override=False)
+        LOGGER.info(
+            "dashboard.dotenv path=%s exists=%s loaded=%s",
+            env_path,
+            env_path.is_file(),
+            bool(loaded),
+        )
+    except Exception as exc:  # pragma: no cover - soft degrade
+        LOGGER.warning("dashboard.dotenv_failed error=%s", exc)
     args = list(sys.argv[1:] if argv is None else argv)
     host = DEFAULT_HOST
     port = DEFAULT_PORT
