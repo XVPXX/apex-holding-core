@@ -266,9 +266,16 @@
 
   function isCriticalClose(item) {
     const secs = Number(item && item.seconds_remaining);
-    if (Number.isFinite(secs) && secs >= 0) return secs < 86400;
+    if (Number.isFinite(secs) && secs >= 0) return secs > 0 && secs < 86400;
+    // Fallback only when API omits seconds: "1d 6h" must NOT look critical.
     const label = String((item && item.countdown_label) || "").toLowerCase();
-    return /\b(\d+)\s*h\b/.test(label) || /menos de|hoje|minut/.test(label);
+    if (!label || label === "—" || label === "encerrado") return false;
+    if (/\b\d+\s*d\b/.test(label)) return false;
+    return (
+      /\b\d+\s*h\b/.test(label) ||
+      /\b\d+\s*m\b/.test(label) ||
+      /menos de|hoje|amanh[ãa]|minut/.test(label)
+    );
   }
 
   function countdownBadgeHtml(item) {
