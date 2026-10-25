@@ -40,9 +40,15 @@
     arbViability: document.getElementById("arb-viability"),
     arbNote: document.getElementById("arb-note"),
     arbAnchor: document.getElementById("arb-anchor"),
+    arbCoverage: document.getElementById("arb-coverage"),
+    arbCostHint: document.getElementById("arb-cost-hint"),
+    arbItemsSub: document.getElementById("arb-items-sub"),
     arbBreakdown: document.getElementById("arb-breakdown"),
     arbLines: document.getElementById("arb-lines"),
     arbSources: document.getElementById("arb-sources"),
+    arbSourcesWrap: document.getElementById("arb-sources-wrap"),
+    objectTeaser: document.getElementById("detail-object-teaser"),
+    backLink: document.getElementById("back-link"),
     dispatchStatus: document.getElementById("dispatch-status"),
     error: document.getElementById("error"),
   };
@@ -301,10 +307,33 @@
     }
   }
 
+  function organLineTotal(item) {
+    const raw =
+      item.organ_line_total != null
+        ? item.organ_line_total
+        : item.estimated_line_value;
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  function sumOrganTotals(lines) {
+    let sum = 0;
+    let has = false;
+    lines.forEach((item) => {
+      const n = organLineTotal(item);
+      if (n != null) {
+        sum += n;
+        has = true;
+      }
+    });
+    return has ? sum : null;
+  }
+
   function renderItemAccordion(lines) {
     if (!els.arbLines) return;
     if (!lines.length) {
-      els.arbLines.innerHTML = "";
+      els.arbLines.innerHTML =
+        '<p class="empty muted">Nenhum item oficial isolado neste edital.</p>';
       return;
     }
     els.arbLines.innerHTML = lines
@@ -322,14 +351,19 @@
             ? item.organ_line_total
             : item.estimated_line_value
         );
-        const marketUnit = money(item.unit_cost);
-        const marketTotal = money(item.line_total);
-        const mPct = pct(item.margin_pct);
+        const hasMarket = item.unit_cost != null || item.line_total != null;
+        const marketUnit = hasMarket ? money(item.unit_cost) : "Sem cotação";
+        const marketTotal = hasMarket ? money(item.line_total) : "Sem cotação";
+        const mPct =
+          item.margin_pct != null ? pct(item.margin_pct) : "Sem cotação";
         const open = idx === 0 ? " open" : "";
-        return `<details class="arb-item" role="listitem"${open}>
+        const pricedClass = hasMarket ? "" : " is-unpriced";
+        return `<details class="arb-item${pricedClass}" role="listitem"${open}>
           <summary>
             <span class="arb-item-title" title="${escapeHtml(name)}">${escapeHtml(short)}</span>
-            <span class="arb-item-meta">${escapeHtml(String(qty))} · margem ${escapeHtml(mPct)}</span>
+            <span class="arb-item-meta">${escapeHtml(String(qty))} un. · ${escapeHtml(
+              hasMarket ? `margem ${mPct}` : "sem cotação de mercado"
+            )}</span>
           </summary>
           <div class="arb-item-body">
             <p class="arb-item-full">${escapeHtml(name)}</p>
@@ -337,9 +371,9 @@
               <div><dt>Qtd</dt><dd>${escapeHtml(String(qty))}</dd></div>
               <div><dt>Unit. órgão</dt><dd>${escapeHtml(organUnit)}</dd></div>
               <div><dt>Total órgão</dt><dd>${escapeHtml(organTotal)}</dd></div>
-              <div><dt>Unit. mercado</dt><dd>${escapeHtml(marketUnit)}</dd></div>
-              <div><dt>Total mercado</dt><dd>${escapeHtml(marketTotal)}</dd></div>
-              <div><dt>Margem</dt><dd>${escapeHtml(mPct)}</dd></div>
+              <div><dt>Unit. mercado</dt><dd class="${hasMarket ? "" : "is-empty"}">${escapeHtml(marketUnit)}</dd></div>
+              <div><dt>Total mercado</dt><dd class="${hasMarket ? "" : "is-empty"}">${escapeHtml(marketTotal)}</dd></div>
+              <div><dt>Margem</dt><dd class="${hasMarket ? "" : "is-empty"}">${escapeHtml(mPct)}</dd></div>
             </dl>
           </div>
         </details>`;
@@ -350,43 +384,120 @@
   function renderArbitration(panel) {
     arbitration = panel || null;
     const data = panel || {};
-    els.arbMargin.textContent = pct(data.estimated_gross_margin_pct);
-    if (notice && notice.control_number && data.estimated_gross_margin_pct != null) {
-      storeMargin(notice.control_number, data.estimated_gross_margin_pct);
-    }
-    els.arbCost.textContent = money(data.estimated_acquisition_cost);
+    const lines = Array.isArray(data.line_items) ? data.line_items : [];
+    const sources = Array.isArray(data.market_sources) ? data.market_sources : [];
+    const pricedCount = lines.filter(
+      (item) => item.unit_cost != null || item.line_total != null
+    ).length;
+    const organSum = sumOrganTotals(lines);
+    const hasCost = data.estimated_acquisition_cost != null && data.estimated_acquisition_cost !== "";
+
     if (els.arbMaxBid) {
       els.arbMaxBid.textContent = money(data.max_bid_value);
     }
     if (els.arbAnchor && data.max_bid_value != null) {
       els.arbAnchor.textContent = `Âncora: valor estimado do edital ${money(data.max_bid_value)}`;
     }
-    const code = data.viability || "risco";
-    const label = data.viability_label || "Risco";
+
+    if (els.arbCost) {
+      els.arbCost.classList.toggle("is-empty", !hasCost);
+      if (hasCost) {
+        els.arbCost.textContent = money(data.estimated_acquisition_cost);
+      } else if (lines.length) {
+        els.arbCost.textContent = "Sem cotação";
+      } else {
+        els.arbCost.textContent = "—";
+      }
+    }
+    if (els.arbCostHint) {
+      if (!hasCost && organSum != null && organSum > 0) {
+        els.arbCostHint.hidden = false;
+        els.arbCostHint.textContent = `Soma órgão: ${money(organSum)}`;
+      } else if (!hasCost && lines.length) {
+        els.arbCostHint.hidden = false;
+        els.arbCostHint.textContent = "Catálogo sem match — use as buscas abaixo ou Auditar";
+      } else {
+        els.arbCostHint.hidden = true;
+        els.arbCostHint.textContent = "";
+      }
+    }
+
+    const noMarketMargin = !hasCost && data.estimated_gross_margin_pct == null;
+    els.arbMargin.textContent = noMarketMargin
+      ? "—"
+      : pct(data.estimated_gross_margin_pct);
+    if (notice && notice.control_number && data.estimated_gross_margin_pct != null) {
+      storeMargin(notice.control_number, data.estimated_gross_margin_pct);
+    }
+
+    let code = data.viability || "risco";
+    let label = data.viability_label || "Risco";
+    if (noMarketMargin && lines.length) {
+      code = "sem-cotacao";
+      label = "Sem cotação";
+    } else if (!lines.length && data.estimated_gross_margin_pct == null) {
+      code = "sem-cotacao";
+      label = "Sem itens";
+    }
     els.arbViability.textContent = label;
     els.arbViability.className = `viability-pill ${escapeHtml(code)}`;
-    els.arbNote.textContent = data.note || "";
 
-    const lines = Array.isArray(data.line_items) ? data.line_items : [];
-    const sources = Array.isArray(data.market_sources) ? data.market_sources : [];
+    if (els.arbCoverage) {
+      if (lines.length) {
+        els.arbCoverage.hidden = false;
+        els.arbCoverage.textContent = `${pricedCount} de ${lines.length} item(ns) com cotação de mercado`;
+      } else {
+        els.arbCoverage.hidden = false;
+        els.arbCoverage.textContent =
+          "Nenhum item isolado — margem indisponível até haver linhas PNCP ou parse do objeto.";
+      }
+    }
+    if (els.arbItemsSub) {
+      els.arbItemsSub.textContent = lines.length
+        ? pricedCount
+          ? `Comparativo órgão × mercado · ${pricedCount}/${lines.length} cotados`
+          : "Itens do órgão listados — ainda sem preço de mercado no catálogo"
+        : "Aguardando itens oficiais ou parse do objeto";
+    }
+
+    const noteBits = [];
+    if (data.note) noteBits.push(data.note);
+    if (!hasCost && lines.length) {
+      noteBits.push(
+        "Custo Total Itens fica em “Sem cotação” até haver match no catálogo Apex ou auditoria Grok."
+      );
+    }
+    els.arbNote.textContent = noteBits.join(" ");
+
     const hasBreakdown = lines.length > 0 || sources.length > 0;
     if (els.arbBreakdown) {
       els.arbBreakdown.hidden = !hasBreakdown;
     }
     renderItemAccordion(lines);
     if (els.arbSources) {
-      els.arbSources.innerHTML = sources
-        .map((src) => {
-          const store = src.store_name || "Fonte";
-          const price = money(src.unit_price_estimate);
-          const href = src.url || "#";
-          const q = src.query_string || src.product_key || "";
-          return `<li>
+      els.arbSources.innerHTML = sources.length
+        ? sources
+            .map((src) => {
+              const store = src.store_name || "Fonte";
+              const price = money(src.unit_price_estimate);
+              const href = src.url || "#";
+              const q = src.query_string || src.product_key || "";
+              const priced =
+                src.unit_price_estimate != null &&
+                Number(src.unit_price_estimate) > 0;
+              return `<li>
             <a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(store)}</a>
-            <span class="src-meta">${escapeHtml(q)} · est. ${escapeHtml(price)}</span>
+            <span class="src-meta">${escapeHtml(q)}${
+              priced ? ` · est. ${escapeHtml(price)}` : " · abrir busca"
+            }</span>
           </li>`;
-        })
-        .join("");
+            })
+            .join("")
+        : '<li class="muted">Nenhum link de busca gerado para este objeto.</li>';
+    }
+    if (els.arbSourcesWrap) {
+      // Open sources when market cost is missing so the user sees next steps.
+      els.arbSourcesWrap.open = !hasCost && sources.length > 0;
     }
   }
 
@@ -435,13 +546,26 @@
         els.logistics.innerHTML = `<span class="badge logistics">${escapeHtml(item.logistics_badge)}</span><span class="muted">${escapeHtml(dist)}</span>`;
       } else if (item.distance_km != null) {
         els.logistics.textContent = `${Number(item.distance_km).toLocaleString("pt-BR")} km de Muriaé/MG`;
+      } else if (item.municipality || item.uf) {
+        els.logistics.textContent =
+          "Fora do raio logístico curado (HQ Muriaé/MG · ~150 km)";
       } else {
-        els.logistics.textContent = "Sem estimativa logística";
+        els.logistics.textContent = "Município não informado — sem estimativa logística";
       }
     }
     els.modality.textContent = item.modality_name || "—";
     els.value.textContent = money(item.estimated_value);
     els.object.textContent = item.object_text || "—";
+    if (els.objectTeaser) {
+      const full = (item.object_text || item.executive_summary || "").trim();
+      if (full) {
+        els.objectTeaser.hidden = false;
+        els.objectTeaser.textContent = truncate(full, 220);
+      } else {
+        els.objectTeaser.hidden = true;
+        els.objectTeaser.textContent = "";
+      }
+    }
     if (item.complementary_info) {
       els.complement.hidden = false;
       els.complement.textContent = item.complementary_info;
@@ -453,6 +577,10 @@
       els.pncpLink.href = item.source_url;
     } else {
       els.pncpLink.hidden = true;
+    }
+    if (els.backLink) {
+      els.backLink.href = "/#radar";
+      els.backLink.textContent = "← Voltar ao Radar";
     }
     renderArbitration(item.arbitration || null);
     syncActionButtons();
@@ -633,7 +761,15 @@
     if (!control) {
       els.error.hidden = false;
       els.error.textContent = "Número de controle ausente na URL.";
+      els.summary.textContent = "Edital não encontrado";
       return;
+    }
+    if (els.summary && els.summary.textContent === "Carregando edital…") {
+      els.summary.textContent = `Carregando ${control}…`;
+    }
+    if (els.arbNote) {
+      els.arbNote.textContent =
+        "Buscando itens PNCP e cotação de mercado — isso pode levar alguns segundos.";
     }
     try {
       const response = await fetch(`/api/bids/${encodeURIComponent(control)}`);
@@ -642,10 +778,18 @@
         throw new Error(payload.error || `HTTP ${response.status}`);
       }
       renderDetail(payload);
+      if (els.error) {
+        els.error.hidden = true;
+        els.error.textContent = "";
+      }
     } catch (err) {
       els.summary.textContent = "Edital não encontrado";
       els.error.hidden = false;
       els.error.textContent = err.message || String(err);
+      if (els.arbNote) {
+        els.arbNote.textContent =
+          "Falha ao carregar o painel de arbitragem. Tente recarregar a página.";
+      }
     }
   }
 
@@ -698,7 +842,12 @@
   if (els.pipelineAddBtn) {
     els.pipelineAddBtn.addEventListener("click", runPipelineAdd);
   }
-  Promise.all([refreshPipelineCache(), refreshFavoritesCache()]).finally(() => {
-    loadDetail();
-  });
+  // Load the edital immediately — don't block on favorites/pipeline hydrate.
+  loadDetail();
+  refreshPipelineCache().catch(() => {});
+  refreshFavoritesCache()
+    .catch(() => {})
+    .finally(() => {
+      if (notice) syncActionButtons();
+    });
 })();

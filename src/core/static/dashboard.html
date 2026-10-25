@@ -209,24 +209,25 @@
               <p class="section-kicker">Descoberta</p>
               <h1>Radar de Oportunidades</h1>
               <p class="lede">
-                Prefs sticky (interesses · capital · UF) + busca no cache e no PNCP.
-                Cards focam município, valor e um resumo curto do edital.
+                Um painel de filtros — interesses, capital e UF sticky alimentam o feed;
+                busca, município e prazos disparam a consulta no cache/PNCP.
               </p>
             </div>
           </header>
 
-          <section class="radar-prefs home-prefs glass" aria-label="Preferências sticky do Radar">
+          <form class="radar-prefs home-prefs glass" id="hero-search" autocomplete="off" aria-label="Filtros do Radar">
             <header class="panel-subheader home-prefs-head">
               <h2>Filtros sticky</h2>
               <p class="muted">
-                Persistentes neste navegador — alimentam o feed de oportunidades e a busca.
+                Preferências persistentes + busca. Capital define o teto; UF sticky é a geo do feed.
               </p>
             </header>
+
             <div class="home-prefs-grid">
               <div class="home-pref-block" aria-label="Interesses por categoria">
                 <header class="panel-subheader">
                   <h2>Interesses</h2>
-                  <p class="muted">Macros que priorizam o feed.</p>
+                  <p class="muted">Macros do feed de oportunidades.</p>
                 </header>
                 <div class="chips interest-chips" id="interest-chips">
                   <button type="button" class="chip interest-chip" data-interest="tecnologia" aria-pressed="false">
@@ -246,10 +247,11 @@
                   </button>
                 </div>
               </div>
+
               <div class="home-pref-block home-pref-capital" aria-label="Filtro de capital">
                 <header class="panel-subheader">
                   <h2>Capital / valor</h2>
-                  <p class="muted">Teto para o feed e a busca.</p>
+                  <p class="muted">Teto (máx.) do feed e da busca.</p>
                 </header>
                 <div class="chips capital-chips" id="capital-chips" role="group" aria-label="Teto de capital">
                   <button type="button" class="chip capital-chip" data-capital="all" aria-pressed="true">
@@ -279,16 +281,76 @@
                     inputmode="decimal"
                   />
                 </label>
+                <!-- max_value syncado pelo capital sticky (sem UI duplicada) -->
+                <input id="max_value" type="hidden" value="" />
               </div>
-              <div class="home-pref-block home-pref-uf" aria-label="UF sticky do Radar">
+
+              <div class="home-pref-block home-pref-geo" aria-label="Geografia sticky">
                 <header class="panel-subheader">
-                  <h2>UF / estado</h2>
-                  <p class="muted">Filtro geográfico sticky do feed.</p>
+                  <h2>UF · município</h2>
+                  <p class="muted">UF sticky do feed; município afina a busca.</p>
                 </header>
-                <label class="home-uf-label" for="home-uf">
-                  <span class="sr-only">UF sticky</span>
-                  <select id="home-uf" aria-label="UF sticky do Radar">
-                    <option value="">Brasil (todas)</option>
+                <div class="radar-geo-row">
+                  <label class="home-uf-label" for="home-uf">
+                    <span class="field-label">UF</span>
+                    <select id="home-uf" aria-label="UF sticky do Radar">
+                      <option value="">Brasil (todas)</option>
+                      <option value="AC">AC</option>
+                      <option value="AL">AL</option>
+                      <option value="AP">AP</option>
+                      <option value="AM">AM</option>
+                      <option value="BA">BA</option>
+                      <option value="CE">CE</option>
+                      <option value="DF">DF</option>
+                      <option value="ES">ES</option>
+                      <option value="GO">GO</option>
+                      <option value="MA">MA</option>
+                      <option value="MT">MT</option>
+                      <option value="MS">MS</option>
+                      <option value="MG">MG</option>
+                      <option value="PA">PA</option>
+                      <option value="PB">PB</option>
+                      <option value="PR">PR</option>
+                      <option value="PE">PE</option>
+                      <option value="PI">PI</option>
+                      <option value="RJ">RJ</option>
+                      <option value="RN">RN</option>
+                      <option value="RS">RS</option>
+                      <option value="RO">RO</option>
+                      <option value="RR">RR</option>
+                      <option value="SC">SC</option>
+                      <option value="SP">SP</option>
+                      <option value="SE">SE</option>
+                      <option value="TO">TO</option>
+                    </select>
+                  </label>
+                  <div class="muni-combo" id="muni-combo">
+                    <label class="field-label" for="municipality">Município</label>
+                    <input
+                      id="municipality"
+                      type="text"
+                      placeholder="Selecione a UF, depois digite o município…"
+                      autocomplete="off"
+                      spellcheck="false"
+                      role="combobox"
+                      aria-autocomplete="list"
+                      aria-controls="municipality-suggest"
+                      aria-expanded="false"
+                      aria-haspopup="listbox"
+                    />
+                    <p class="muni-status muted" id="muni-status" aria-live="polite" hidden></p>
+                    <ul
+                      class="muni-suggest popover-menu"
+                      id="municipality-suggest"
+                      role="listbox"
+                      hidden
+                    ></ul>
+                  </div>
+                </div>
+                <!-- Multi-UF legado (sync a partir da UF sticky; sem UI duplicada) -->
+                <div class="uf-combo" id="uf-combo" hidden aria-hidden="true">
+                  <button type="button" class="uf-trigger" id="uf-trigger" hidden tabindex="-1" aria-hidden="true">Brasil (todas)</button>
+                  <select id="uf" aria-label="UFs (sync sticky)" multiple hidden tabindex="-1">
                     <option value="AC">AC</option>
                     <option value="AL">AL</option>
                     <option value="AP">AP</option>
@@ -317,99 +379,77 @@
                     <option value="SE">SE</option>
                     <option value="TO">TO</option>
                   </select>
-                </label>
+                  <ul class="uf-suggest popover-menu" id="uf-suggest" role="listbox" aria-multiselectable="true" hidden></ul>
+                </div>
               </div>
             </div>
-          </section>
 
-          <form class="radar-search glass" id="hero-search" autocomplete="off">
-              <label class="sr-only" for="search">Busca</label>
-              <input
-                id="search"
-                type="search"
-                placeholder="tecnologia, obras, saúde, veículos…"
-                autocomplete="off"
-              />
-              <div class="uf-combo" id="uf-combo">
-                <label class="sr-only" for="uf-trigger">UF</label>
-                <button
-                  type="button"
-                  class="uf-trigger"
-                  id="uf-trigger"
-                  aria-haspopup="listbox"
-                  aria-expanded="false"
-                  aria-controls="uf-suggest"
-                  title="Multi-UF · vazio = Brasil"
-                >
-                  Brasil (todas)
-                </button>
-                <select
-                  id="uf"
-                  aria-label="UFs (multi-seleção; vazio = Brasil)"
-                  multiple
-                  hidden
-                  tabindex="-1"
-                >
-                  <option value="AC">AC</option>
-                  <option value="AL">AL</option>
-                  <option value="AP">AP</option>
-                  <option value="AM">AM</option>
-                  <option value="BA">BA</option>
-                  <option value="CE">CE</option>
-                  <option value="DF">DF</option>
-                  <option value="ES">ES</option>
-                  <option value="GO">GO</option>
-                  <option value="MA">MA</option>
-                  <option value="MT">MT</option>
-                  <option value="MS">MS</option>
-                  <option value="MG">MG</option>
-                  <option value="PA">PA</option>
-                  <option value="PB">PB</option>
-                  <option value="PR">PR</option>
-                  <option value="PE">PE</option>
-                  <option value="PI">PI</option>
-                  <option value="RJ">RJ</option>
-                  <option value="RN">RN</option>
-                  <option value="RS">RS</option>
-                  <option value="RO">RO</option>
-                  <option value="RR">RR</option>
-                  <option value="SC">SC</option>
-                  <option value="SP">SP</option>
-                  <option value="SE">SE</option>
-                  <option value="TO">TO</option>
-                </select>
-                <ul
-                  class="uf-suggest popover-menu"
-                  id="uf-suggest"
-                  role="listbox"
-                  aria-multiselectable="true"
-                  hidden
-                ></ul>
-              </div>
-              <div class="muni-combo" id="muni-combo">
-                <label class="sr-only" for="municipality">Município</label>
+            <div class="radar-search-row" aria-label="Busca e refinamentos">
+              <label class="radar-search-field radar-search-q">
+                <span class="field-label">Busca</span>
                 <input
-                  id="municipality"
-                  type="text"
-                  placeholder="Selecione a UF, depois digite o município…"
+                  id="search"
+                  type="search"
+                  placeholder="tecnologia, obras, saúde, veículos…"
                   autocomplete="off"
-                  spellcheck="false"
-                  role="combobox"
-                  aria-autocomplete="list"
-                  aria-controls="municipality-suggest"
-                  aria-expanded="false"
-                  aria-haspopup="listbox"
                 />
-                <p class="muni-status muted" id="muni-status" aria-live="polite" hidden></p>
-                <ul
-                  class="muni-suggest popover-menu"
-                  id="municipality-suggest"
-                  role="listbox"
-                  hidden
-                ></ul>
+              </label>
+              <label class="radar-search-field">
+                <span class="field-label">Status</span>
+                <select id="status">
+                  <option value="all">Todos</option>
+                  <option value="active" selected>Ativas</option>
+                  <option value="closed">Encerradas</option>
+                </select>
+              </label>
+              <label class="radar-search-field">
+                <span class="field-label">Ordenar</span>
+                <select id="sort">
+                  <option value="close_asc" selected>Encerramento (urgentes)</option>
+                  <option value="value_desc">Valor (maior)</option>
+                </select>
+              </label>
+              <label class="radar-search-field">
+                <span class="field-label">Valor mín. (R$)</span>
+                <input id="min_value" type="number" min="0" step="0.01" placeholder="0" inputmode="decimal" />
+              </label>
+              <label class="radar-search-field">
+                <span class="field-label">Data inicial</span>
+                <input
+                  id="data_inicial"
+                  type="text"
+                  inputmode="numeric"
+                  placeholder="DD/MM/AAAA"
+                  maxlength="10"
+                  autocomplete="off"
+                  aria-label="Data inicial (DD/MM/AAAA)"
+                />
+              </label>
+              <label class="radar-search-field">
+                <span class="field-label">Data final</span>
+                <input
+                  id="data_final"
+                  type="text"
+                  inputmode="numeric"
+                  placeholder="DD/MM/AAAA"
+                  maxlength="10"
+                  autocomplete="off"
+                  aria-label="Data final (DD/MM/AAAA)"
+                />
+              </label>
+              <div class="radar-search-actions">
+                <button type="submit" id="reload" class="gold-interactive">Buscar</button>
+                <button type="button" class="ghost" id="radar-refresh-feed" title="Recarregar feed do cache">
+                  Atualizar feed
+                </button>
               </div>
-              <button type="submit" id="reload">Buscar</button>
-            </form>
+            </div>
+            <input id="favorites_only" type="checkbox" hidden />
+            <div id="filters-panel" hidden aria-hidden="true"></div>
+            <div id="chips-panel" class="quick-chips" hidden aria-hidden="true">
+              <div class="chips" id="search-chips"></div>
+            </div>
+          </form>
 
           <section class="metrics" id="metrics" aria-label="Indicadores da busca">
             <div class="metric glass">
@@ -430,63 +470,6 @@
             </div>
           </section>
 
-          <section class="filters glass" id="filters-panel" aria-label="Filtros avançados">
-            <label>
-              Status
-              <select id="status">
-                <option value="all">Todos</option>
-                <option value="active" selected>Ativas</option>
-                <option value="closed">Encerradas</option>
-              </select>
-            </label>
-            <label>
-              Valor mín. (R$)
-              <input id="min_value" type="number" min="0" step="0.01" placeholder="0" inputmode="decimal" />
-            </label>
-            <label title="Sincronizado com o teto de capital sticky acima">
-              Valor máx. (R$)
-              <input id="max_value" type="number" min="0" step="0.01" placeholder="via capital" inputmode="decimal" />
-            </label>
-            <label class="sort-field">
-              Ordenar
-              <select id="sort">
-                <option value="close_asc" selected>
-                  Encerramento (mais urgentes)
-                </option>
-                <option value="value_desc">Valor (maior primeiro)</option>
-              </select>
-            </label>
-            <label>
-              Data inicial
-              <input
-                id="data_inicial"
-                type="text"
-                inputmode="numeric"
-                placeholder="DD/MM/AAAA"
-                maxlength="10"
-                autocomplete="off"
-                aria-label="Data inicial (DD/MM/AAAA)"
-              />
-            </label>
-            <label>
-              Data final
-              <input
-                id="data_final"
-                type="text"
-                inputmode="numeric"
-                placeholder="DD/MM/AAAA"
-                maxlength="10"
-                autocomplete="off"
-                aria-label="Data final (DD/MM/AAAA)"
-              />
-            </label>
-            <input id="favorites_only" type="checkbox" hidden />
-          </section>
-
-          <div id="chips-panel" class="quick-chips" hidden aria-hidden="true">
-            <div class="chips" id="search-chips"></div>
-          </div>
-
           <div id="radar-status" class="radar-status" hidden role="status" aria-live="polite"></div>
           <p id="radar-error" class="error radar-error" hidden></p>
 
@@ -498,9 +481,6 @@
                   Ajuste os filtros sticky ou busque no PNCP.
                 </p>
               </div>
-              <button type="button" class="ghost" id="radar-refresh-feed" title="Recarregar feed do cache">
-                Atualizar feed
-              </button>
             </header>
             <div id="radar-cards" class="radar-cards">
               <p class="empty">Carregando oportunidades do cache…</p>

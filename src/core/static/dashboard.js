@@ -476,9 +476,12 @@
 
   function onStickyPrefsChanged() {
     syncCapitalToMaxInput();
+    // Sticky prefs always drive the cache feed. A prior PNCP search
+    // (hasLoaded) must not swallow interesse/capital/UF changes via loadBids,
+    // which never sends `interests`.
     if (activeView === "radar") {
-      if (hasLoaded) loadBids();
-      else loadRadarFeed();
+      hasLoaded = false;
+      loadRadarFeed();
     } else {
       loadHomeOverview();
     }
@@ -1395,8 +1398,19 @@
     const interests = readInterests();
     const capital = readCapitalFilter();
     const homeUf = readHomeUf();
-    if (homeUf && selectedUfs().length === 0) {
+    if (homeUf) {
       setSelectedUfs([homeUf]);
+      // Warm municipality typeahead for the sticky UF (placeholder + status).
+      try {
+        const names = await loadMunicipalitiesForUf(homeUf);
+        lastMunicipalities = names;
+        setMunicipalityStatus(homeUf, names.length);
+        await ensureMunicipalityOptions(names);
+      } catch {
+        setMunicipalityStatus(homeUf, 0);
+      }
+    } else if (selectedUfs().length === 0) {
+      setSelectedUfs([]);
     }
     const params = new URLSearchParams();
     if (interests.length) params.set("interests", interests.join(","));
@@ -1866,6 +1880,15 @@
       panel.classList.toggle("is-active", on);
     });
     setDocumentTitle(activeView);
+    // Keep URL hash aligned (detail "Voltar ao Radar" uses /#radar).
+    try {
+      const nextHash = `#${activeView}`;
+      if (window.location.hash !== nextHash) {
+        history.replaceState(null, "", nextHash);
+      }
+    } catch {
+      /* ignore */
+    }
 
     if (activeView === "home") {
       loadHomeOverview();
@@ -1895,7 +1918,12 @@
   function mayHitLivePncp() {
     const q = (els.search && els.search.value ? els.search.value : "").trim();
     const ufs = selectedUfs();
-    return Boolean(q || ufs.length);
+    const stickyUf = readHomeUf();
+    const muni = (els.municipality && els.municipality.value
+      ? els.municipality.value
+      : ""
+    ).trim();
+    return Boolean(q || ufs.length || stickyUf || muni);
   }
 
   function clearRadarMessages() {
@@ -1983,6 +2011,10 @@
       }
     }
 
+    // Sticky UF is canonical; keep hidden multi-select aligned.
+    const stickyUf = readHomeUf();
+    if (stickyUf) setSelectedUfs([stickyUf]);
+    else if (!selectedUfs().length) setSelectedUfs([]);
     const ufs = selectedUfs();
     const params = new URLSearchParams({
       data_inicial: inputToYmd(els.dataInicial ? els.dataInicial.value : ""),
@@ -1997,6 +2029,8 @@
     } else if (ufs.length > 1) {
       params.set("ufs", ufs.join(","));
       params.set("uf", ufs.join(","));
+    } else if (stickyUf) {
+      params.set("uf", stickyUf);
     }
     const minVal = els.minValue ? (els.minValue.value || "").trim() : "";
     syncCapitalToMaxInput();
@@ -2009,11 +2043,6 @@
           : "";
     if (minVal) params.set("min_value", minVal);
     if (maxVal) params.set("max_value", maxVal);
-    // Sticky UF seeds the geo filter when the multi-UF picker is empty.
-    const stickyUf = readHomeUf();
-    if (stickyUf && !ufs.length) {
-      params.set("uf", stickyUf);
-    }
 
     try {
       const response = await fetch(`/api/bids?${params.toString()}`, { signal });
@@ -2263,11 +2292,27 @@
     });
   }
   if (els.homeUf) {
-    els.homeUf.addEventListener("change", () => {
+    els.homeUf.addEventListener("change", async () => {
       writeHomeUf(els.homeUf.value || "");
       const uf = readHomeUf();
+      // Sticky UF is the single geo source of truth — keep multi-UF in sync
+      // for /api/bids without exposing a second picker.
       if (uf) setSelectedUfs([uf]);
-      else if (activeView === "radar") setSelectedUfs([]);
+      else setSelectedUfs([]);
+      if (els.municipality) els.municipality.value = "";
+      hideMunicipalitySuggest();
+      if (uf) {
+        if (uf === "MG") mgMunicipalities = null;
+        else if (ufCitiesCache[uf]) delete ufCitiesCache[uf];
+        const names = await loadMunicipalitiesForUf(uf);
+        lastMunicipalities = names;
+        setMunicipalityStatus(uf, names.length);
+        await ensureMunicipalityOptions(names);
+      } else {
+        lastMunicipalities = [];
+        setMunicipalityStatus("", 0);
+        await ensureMunicipalityOptions([]);
+      }
       onStickyPrefsChanged();
     });
   }
@@ -2529,7 +2574,20 @@
   ensureUfSelect();
   syncHomeUfSelect();
   ensureMunicipalityOptions([]);
+  function viewFromHash() {
+    const hash = (window.location.hash || "").replace(/^#/, "").toLowerCase();
+    const allowed = ["home", "radar", "favorites", "pipeline", "settings"];
+    return allowed.includes(hash) ? hash : "home";
+  }
+
+  window.addEventListener("hashchange", () => {
+    const next = viewFromHash();
+    if (next !== activeView) setView(next);
+  });
+
   bootstrapServerState().finally(() => {
-    setView("home");
+    const initial = viewFromHash();
+    if (initial === "home") setView("home");
+    else setView(initial);
   });
 })();

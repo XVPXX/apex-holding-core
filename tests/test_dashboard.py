@@ -1058,6 +1058,9 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertNotIn("municipality-datalist", html)
         self.assertIn("home-uf", html)
         self.assertIn("Filtros sticky", html)
+        self.assertIn("radar-search-row", html)
+        self.assertIn('id="max_value" type="hidden"', html)
+        self.assertIn('id="hero-search"', html)
         self.assertIn("Minhas Favoritas", html)
         self.assertIn("Pipeline de Pregões", html)
         self.assertIn("Configurações &amp; Agentes", html)
@@ -1228,6 +1231,9 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("oficial", html.casefold())
         self.assertIn("detail.js", html)
         self.assertIn("detail-secondary", html)
+        self.assertIn("arb-coverage", html)
+        self.assertIn("Custo Total Itens", html)
+        self.assertIn("Voltar ao Radar", html)
         detail_js = (
             Path(__file__).resolve().parents[1] / "src/core/static/detail.js"
         ).read_text(encoding="utf-8")
@@ -1236,6 +1242,8 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("addNoticeToPipeline", detail_js)
         self.assertIn("runFavoriteToggle", detail_js)
         self.assertIn("apex.dashboard.pipeline", detail_js)
+        self.assertIn("Sem cotação", detail_js)
+        self.assertIn("sumOrganTotals", detail_js)
         ctype = dict(headers).get("Content-Type", "")
         self.assertIn("text/html", ctype)
 
