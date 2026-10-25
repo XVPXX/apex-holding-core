@@ -258,6 +258,21 @@ class DashboardHandler(BaseHTTPRequestHandler):
             or _first(params, "capital_max", "")
             or ""
         ).strip() or None
+        min_value = (
+            _first(params, "min_value", "")
+            or _first(params, "capital_min", "")
+            or ""
+        ).strip() or None
+        offer_kind = (
+            _first(params, "offer_kind", "")
+            or _first(params, "kind", "")
+            or "all"
+        ).strip().casefold() or "all"
+        modality = (
+            _first(params, "modality", "")
+            or _first(params, "modalidade", "")
+            or "all"
+        ).strip().casefold() or "all"
         uf = (
             _first(params, "uf", "")
             or _first(params, "home_uf", "")
@@ -268,7 +283,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
             payload = cache.overview(
                 interests=interests or None,
                 max_value=max_value,
+                min_value=min_value,
                 uf=uf,
+                offer_kind=offer_kind,
+                modality=modality,
             )
             payload["ok"] = True
             payload["source"] = "sqlite"
@@ -554,6 +572,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
             min_value=_first(query, "min_value", ""),
             max_value=_first(query, "max_value", ""),
             sort=_first(query, "sort", "close_asc"),
+            offer_kind=_first(query, "offer_kind", "")
+            or _first(query, "kind", "")
+            or "all",
+            modality=_first(query, "modality", "")
+            or _first(query, "modalidade", "")
+            or _first(query, "codigo_modalidade", "")
+            or "all",
         )
         mode_param = _first(query, "mode", "")
         mode = self.dashboard_mode
@@ -844,6 +869,18 @@ def notice_from_audit_payload(payload: dict[str, Any]) -> BiddingNotice:
     if not control:
         raise PncpError("control_number é obrigatório para auditar o edital.")
     value = _optional_decimal(payload.get("estimated_value"))
+    secret_raw = payload.get("budget_secret")
+    budget_secret = secret_raw is True or str(secret_raw).strip().lower() in {
+        "1",
+        "true",
+        "sim",
+        "yes",
+    }
+    # Âncora manual removida: editais sigilosos usam COGS automático + margem padrão.
+    # Ignora payload legado `manual_anchor_value` / `manual_max_bid`.
+    if budget_secret or (value is not None and value == 0):
+        value = None
+        budget_secret = True
     terms_raw = payload.get("matched_terms") or []
     if isinstance(terms_raw, str):
         terms = tuple(part.strip() for part in terms_raw.split(",") if part.strip())
@@ -866,6 +903,7 @@ def notice_from_audit_payload(payload: dict[str, Any]) -> BiddingNotice:
         object_text=str(payload.get("object_text") or "").strip(),
         complementary_info=str(payload.get("complementary_info") or "").strip(),
         estimated_value=value,
+        budget_secret=budget_secret,
         proposal_open_at=_parse_dt(payload.get("proposal_open_at")),
         proposal_close_at=_parse_dt(payload.get("proposal_close_at")),
         status_name=str(payload.get("status_name") or "").strip(),

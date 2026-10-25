@@ -53,7 +53,7 @@
             data-view="radar"
           >
             <span class="nav-ico" aria-hidden="true">⌕</span>
-            <span class="nav-label">Radar de Licitações</span>
+            <span class="nav-label">Radar de Oportunidades</span>
           </button>
           <button
             type="button"
@@ -91,393 +91,323 @@
         <section class="view-panel is-active" id="view-home" data-view="home">
           <header class="home-header">
             <div>
-              <p class="section-kicker">Visão geral</p>
+              <p class="section-kicker">Painel analítico</p>
               <h1>Dashboard</h1>
               <p class="lede home-lede">
-                Pipeline sincronizado do cache local — atalhos para Radar,
-                Favoritas e Pipeline.
+                Encerramentos, margens e volume do funil — descoberta no Radar.
               </p>
             </div>
-            <button type="button" class="ghost" id="home-refresh">
-              Atualizar KPIs
-            </button>
+            <div class="home-header-actions">
+              <button type="button" class="row-cta secondary" data-goto="radar">Abrir Radar</button>
+              <button type="button" class="ghost" id="home-refresh">Atualizar</button>
+            </div>
           </header>
 
           <section class="home-exec-grid" id="home-exec" aria-label="Indicadores executivos">
             <article class="home-exec-card glass" id="card-closing">
-              <p class="exec-kicker">Pregões Encerrando Hoje/Amanhã</p>
+              <p class="exec-kicker">Encerrando hoje / amanhã</p>
               <p class="exec-value" id="home-closing">0 / 0</p>
               <p class="exec-meta" id="home-closing-meta">
-                Ativas no cache com encerramento iminente
+                Ativas no cache com prazo iminente
               </p>
             </article>
             <article class="home-exec-card glass" id="card-grok-audits">
-              <p class="exec-kicker">Margens Auditas Pelo Grok</p>
+              <p class="exec-kicker">Margens auditadas (Grok)</p>
               <p class="exec-value" id="home-grok-audits">0</p>
               <p class="exec-meta" id="home-grok-audits-meta">
                 Auditorias salvas neste navegador
               </p>
             </article>
             <article class="home-exec-card glass" id="card-propostas">
-              <p class="exec-kicker">Propostas Pendentes</p>
+              <p class="exec-kicker">Propostas pendentes</p>
               <p class="exec-value" id="home-propostas">0</p>
               <p class="exec-meta" id="home-propostas-meta">
-                No estágio Proposta Enviada / Aguardando Pregão
+                Estágio Proposta Enviada no funil
               </p>
             </article>
             <article class="home-exec-card glass" id="card-pipeline-value">
-              <p class="exec-kicker">Pipeline estimado (ativas)</p>
+              <p class="exec-kicker">Valor no pipeline</p>
               <p class="exec-value" id="home-value">R$&nbsp;0,00</p>
+              <p class="exec-meta muted" id="home-value-secret-hint" hidden></p>
               <p class="exec-meta" id="home-cache-meta">
-                <span id="home-active">0</span> ativas ·
-                <span id="home-total">0</span> no cache ·
-                <span id="home-favorites">0</span> favoritas
+                <span id="home-active">0</span> ativas no cache ·
+                <span id="home-favorites">0</span> favoritas ·
+                <span id="home-total">0</span> total
               </p>
             </article>
           </section>
 
           <p class="home-sync muted" id="home-sync">Última sincronização: —</p>
 
-          <section class="home-prefs glass" aria-label="Preferências persistentes do Dashboard">
-            <header class="panel-subheader home-prefs-head">
-              <h2>Preferências (persistentes)</h2>
-              <p class="muted">
-                Configuração sticky do home — interesses, capital e UF ficam salvos neste
-                navegador até você mudar. Diferente dos filtros ad-hoc do Radar.
-              </p>
-            </header>
-            <div class="home-prefs-grid">
-              <div class="home-pref-block" aria-label="Interesses por categoria">
-                <header class="panel-subheader">
-                  <h2>Interesses</h2>
-                  <p class="muted">Categorias que você acompanha no home.</p>
-                </header>
-                <div class="chips interest-chips" id="interest-chips">
-                  <button type="button" class="chip interest-chip" data-interest="tecnologia" aria-pressed="false">
-                    Tecnologia &amp; TI
-                  </button>
-                  <button type="button" class="chip interest-chip" data-interest="obra" aria-pressed="false">
-                    Obras &amp; Engenharia
-                  </button>
-                  <button type="button" class="chip interest-chip" data-interest="veiculo" aria-pressed="false">
-                    Veículos &amp; Autopeças
-                  </button>
-                  <button type="button" class="chip interest-chip" data-interest="saude" aria-pressed="false">
-                    Saúde &amp; Insumos
-                  </button>
-                  <button type="button" class="chip interest-chip" data-interest="servicos" aria-pressed="false">
-                    Serviços Gerais
-                  </button>
-                </div>
-              </div>
-              <div class="home-pref-block home-pref-capital" aria-label="Filtro de capital">
-                <header class="panel-subheader">
-                  <h2>Capital / valor</h2>
-                  <p class="muted">Teto para destaques (presets ou personalizado).</p>
-                </header>
-                <div class="chips capital-chips" id="capital-chips" role="group" aria-label="Teto de capital">
-                  <button type="button" class="chip capital-chip" data-capital="all" aria-pressed="true">
-                    Sem teto
-                  </button>
-                  <button type="button" class="chip capital-chip" data-capital="100000" aria-pressed="false">
-                    ≤&nbsp;R$&nbsp;100&nbsp;mil
-                  </button>
-                  <button type="button" class="chip capital-chip" data-capital="500000" aria-pressed="false">
-                    ≤&nbsp;R$&nbsp;500&nbsp;mil
-                  </button>
-                  <button type="button" class="chip capital-chip" data-capital="1000000" aria-pressed="false">
-                    ≤&nbsp;R$&nbsp;1&nbsp;mi
-                  </button>
-                  <button type="button" class="chip capital-chip" data-capital="custom" aria-pressed="false">
-                    Personalizado
-                  </button>
-                </div>
-                <label class="capital-custom" id="capital-custom-wrap" hidden>
-                  <span class="capital-custom-label">Máx. personalizado (R$)</span>
-                  <input
-                    id="capital-custom-max"
-                    type="number"
-                    min="1"
-                    step="1000"
-                    placeholder="Ex.: 250000"
-                    inputmode="decimal"
-                  />
-                </label>
-              </div>
-              <div class="home-pref-block home-pref-uf" aria-label="UF persistente do home">
-                <header class="panel-subheader">
-                  <h2>UF / estado</h2>
-                  <p class="muted">Filtro geográfico sticky dos destaques e KPIs.</p>
-                </header>
-                <label class="home-uf-label" for="home-uf">
-                  <span class="sr-only">UF persistente</span>
-                  <select id="home-uf" aria-label="UF persistente do Dashboard">
-                    <option value="">Brasil (todas)</option>
-                    <option value="AC">AC</option>
-                    <option value="AL">AL</option>
-                    <option value="AP">AP</option>
-                    <option value="AM">AM</option>
-                    <option value="BA">BA</option>
-                    <option value="CE">CE</option>
-                    <option value="DF">DF</option>
-                    <option value="ES">ES</option>
-                    <option value="GO">GO</option>
-                    <option value="MA">MA</option>
-                    <option value="MT">MT</option>
-                    <option value="MS">MS</option>
-                    <option value="MG">MG</option>
-                    <option value="PA">PA</option>
-                    <option value="PB">PB</option>
-                    <option value="PR">PR</option>
-                    <option value="PE">PE</option>
-                    <option value="PI">PI</option>
-                    <option value="RJ">RJ</option>
-                    <option value="RN">RN</option>
-                    <option value="RS">RS</option>
-                    <option value="RO">RO</option>
-                    <option value="RR">RR</option>
-                    <option value="SC">SC</option>
-                    <option value="SP">SP</option>
-                    <option value="SE">SE</option>
-                    <option value="TO">TO</option>
-                  </select>
-                </label>
-              </div>
-            </div>
-          </section>
-
-          <section class="home-shortcuts" aria-label="Atalhos">
-            <button type="button" class="shortcut glass gold-interactive" data-goto="radar">
-              <span class="shortcut-title">Radar de Licitações</span>
-              <span class="shortcut-meta">Busca híbrida · UF · município · macros</span>
-            </button>
-            <button type="button" class="shortcut glass gold-interactive" data-goto="favorites">
-              <span class="shortcut-title">Minhas Favoritas</span>
-              <span class="shortcut-meta">Editais salvos no servidor</span>
-            </button>
-            <button type="button" class="shortcut glass gold-interactive" data-goto="pipeline">
-              <span class="shortcut-title">Pipeline de Pregões</span>
-              <span class="shortcut-meta">Funil comercial · 5 estágios</span>
-            </button>
-            <button type="button" class="shortcut glass gold-interactive" data-goto="settings">
-              <span class="shortcut-title">Configurações</span>
-              <span class="shortcut-meta">Slack · regras de alerta</span>
-            </button>
-          </section>
-
-          <section class="home-highlights glass" aria-label="Oportunidades por interesse">
+          <section class="home-analytics glass" aria-label="Análise da carteira">
             <header class="panel-subheader">
-              <h2>Oportunidades do Seu Interesse</h2>
-              <p class="muted" id="home-highlights-sub">
-                Ativas no cache alinhadas às macros e ao teto de capital
+              <h2>Sua carteira</h2>
+              <p class="muted" id="home-analytics-sub">
+                Resumo do que você já marcou — favoritas e etapas do funil.
               </p>
             </header>
-            <div id="home-highlights">
-              <p class="empty">
-                Nenhum edital no cache ainda. Abra o Radar para buscar — use
-                <strong>Abrir edital</strong> ou <strong>Favoritar</strong>.
-              </p>
+            <div class="home-analytics-grid">
+              <div class="home-funnel-snap" id="home-funnel-snap" aria-label="Funil resumido">
+                <p class="analytics-kicker">Funil (5 estágios)</p>
+                <ul class="funnel-bars" id="home-funnel-bars">
+                  <li><span>Oportunidades</span><strong data-stage-count="oportunidades">0</strong></li>
+                  <li><span>Análise</span><strong data-stage-count="analise_edital">0</strong></li>
+                  <li><span>Cotação</span><strong data-stage-count="em_cotacao">0</strong></li>
+                  <li><span>Proposta</span><strong data-stage-count="proposta_enviada">0</strong></li>
+                  <li><span>Vencidas</span><strong data-stage-count="vencidas_ganhas">0</strong></li>
+                </ul>
+                <button type="button" class="row-cta secondary" data-goto="pipeline">Abrir Pipeline</button>
+              </div>
+              <div class="home-fav-snap" id="home-fav-snap" aria-label="Favoritas recentes">
+                <p class="analytics-kicker">Favoritas recentes</p>
+                <div id="home-fav-list">
+                  <p class="empty muted">Nenhuma favorita ainda — marque no Radar.</p>
+                </div>
+                <button type="button" class="row-cta secondary" data-goto="favorites">Ver Favoritas</button>
+              </div>
+              <div class="home-radar-cta glass gold-interactive" id="home-radar-cta">
+                <p class="analytics-kicker">Descobrir editais</p>
+                <h3>Radar de Oportunidades</h3>
+                <p class="muted">
+                  Interesses, capital e UF sticky — busca no cache e no PNCP.
+                  A listagem de oportunidades mora aqui, não mais na Dashboard.
+                </p>
+                <button type="button" class="row-cta primary gold-interactive" data-goto="radar">
+                  Abrir Radar
+                </button>
+              </div>
             </div>
           </section>
+
+          <!-- Kept for JS hooks; opportunities live on Radar -->
+          <div id="home-highlights" hidden></div>
+          <p id="home-highlights-sub" hidden></p>
         </section>
 
-        <!-- Radar -->
+        <!-- Radar de Oportunidades -->
         <section class="view-panel" id="view-radar" data-view="radar" hidden>
-          <header class="radar-header">
+          <header class="radar-header radar-header-compact">
             <div class="radar-copy">
-              <p class="section-kicker">Busca operacional</p>
-              <h1>Radar de Licitações</h1>
-              <p class="lede">
-                Busca híbrida no PNCP — termo, UF, município e macros.
-              </p>
+              <p class="section-kicker">Descoberta</p>
+              <h1>Radar de Oportunidades</h1>
             </div>
-            <form class="radar-search glass" id="hero-search" autocomplete="off">
-              <label class="sr-only" for="search">Busca</label>
-              <input
-                id="search"
-                type="search"
-                placeholder="tecnologia, obras, saúde, veículos…"
-                autocomplete="off"
-              />
-              <div class="uf-combo" id="uf-combo">
-                <label class="sr-only" for="uf-trigger">UF</label>
-                <button
-                  type="button"
-                  class="uf-trigger"
-                  id="uf-trigger"
-                  aria-haspopup="listbox"
-                  aria-expanded="false"
-                  aria-controls="uf-suggest"
-                  title="Multi-UF · vazio = Brasil"
-                >
-                  Brasil (todas)
-                </button>
-                <select
-                  id="uf"
-                  aria-label="UFs (multi-seleção; vazio = Brasil)"
-                  multiple
-                  hidden
-                  tabindex="-1"
-                >
-                  <option value="AC">AC</option>
-                  <option value="AL">AL</option>
-                  <option value="AP">AP</option>
-                  <option value="AM">AM</option>
-                  <option value="BA">BA</option>
-                  <option value="CE">CE</option>
-                  <option value="DF">DF</option>
-                  <option value="ES">ES</option>
-                  <option value="GO">GO</option>
-                  <option value="MA">MA</option>
-                  <option value="MT">MT</option>
-                  <option value="MS">MS</option>
-                  <option value="MG">MG</option>
-                  <option value="PA">PA</option>
-                  <option value="PB">PB</option>
-                  <option value="PR">PR</option>
-                  <option value="PE">PE</option>
-                  <option value="PI">PI</option>
-                  <option value="RJ">RJ</option>
-                  <option value="RN">RN</option>
-                  <option value="RS">RS</option>
-                  <option value="RO">RO</option>
-                  <option value="RR">RR</option>
-                  <option value="SC">SC</option>
-                  <option value="SP">SP</option>
-                  <option value="SE">SE</option>
-                  <option value="TO">TO</option>
-                </select>
-                <ul
-                  class="uf-suggest popover-menu"
-                  id="uf-suggest"
-                  role="listbox"
-                  aria-multiselectable="true"
-                  hidden
-                ></ul>
+            <section class="metrics radar-metrics-top" id="metrics" aria-label="Indicadores da busca">
+              <div class="metric glass">
+                <span class="metric-label">Exibidas</span>
+                <strong id="metric-matched">0</strong>
               </div>
-              <div class="muni-combo" id="muni-combo">
-                <label class="sr-only" for="municipality">Município</label>
-                <input
-                  id="municipality"
-                  type="text"
-                  placeholder="Selecione a UF, depois digite o município…"
-                  autocomplete="off"
-                  spellcheck="false"
-                  role="combobox"
-                  aria-autocomplete="list"
-                  aria-controls="municipality-suggest"
-                  aria-expanded="false"
-                  aria-haspopup="listbox"
-                />
-                <p class="muni-status muted" id="muni-status" aria-live="polite" hidden></p>
-                <ul
-                  class="muni-suggest popover-menu"
-                  id="municipality-suggest"
-                  role="listbox"
-                  hidden
-                ></ul>
+              <div class="metric glass">
+                <span class="metric-label">Ativas</span>
+                <strong id="metric-active">0</strong>
               </div>
-              <button type="submit" id="reload">Buscar</button>
-            </form>
+              <div class="metric glass">
+                <span class="metric-label">Estados</span>
+                <strong id="metric-ufs">0</strong>
+              </div>
+              <div class="metric glass">
+                <span class="metric-label">Valor estimado</span>
+                <strong id="metric-value">R$&nbsp;0,00</strong>
+              </div>
+            </section>
           </header>
 
-          <section class="metrics" id="metrics" aria-label="Indicadores da busca">
-            <div class="metric glass">
-              <span class="metric-label">Exibidas</span>
-              <strong id="metric-matched">0</strong>
-            </div>
-            <div class="metric glass">
-              <span class="metric-label">Ativas</span>
-              <strong id="metric-active">0</strong>
-            </div>
-            <div class="metric glass">
-              <span class="metric-label">Estados</span>
-              <strong id="metric-ufs">0</strong>
-            </div>
-            <div class="metric glass">
-              <span class="metric-label">Valor estimado</span>
-              <strong id="metric-value">R$&nbsp;0,00</strong>
-            </div>
-          </section>
+          <form class="radar-prefs home-prefs glass radar-prefs-compact" id="hero-search" autocomplete="off" aria-label="Filtros do Radar">
+            <div class="radar-sticky-primary">
+              <div class="home-pref-block" aria-label="Interesses">
+                <span class="field-label">Interesses</span>
+                <div class="chips interest-chips" id="interest-chips">
+                  <button type="button" class="chip interest-chip" data-interest="none" aria-pressed="false">Nenhum</button>
+                  <button type="button" class="chip interest-chip" data-interest="tecnologia" aria-pressed="false">TI</button>
+                  <button type="button" class="chip interest-chip" data-interest="obra" aria-pressed="false">Obras</button>
+                  <button type="button" class="chip interest-chip" data-interest="veiculo" aria-pressed="false">Veículos</button>
+                  <button type="button" class="chip interest-chip" data-interest="saude" aria-pressed="false">Saúde</button>
+                  <button type="button" class="chip interest-chip" data-interest="servicos" aria-pressed="false">Serviços</button>
+                </div>
+              </div>
 
-          <section class="filters glass" id="filters-panel" aria-label="Filtros avançados">
-            <label>
-              Status
-              <select id="status">
-                <option value="all">Todos</option>
-                <option value="active" selected>Ativas</option>
-                <option value="closed">Encerradas</option>
-              </select>
-            </label>
-            <label>
-              Valor mín. (R$)
-              <input id="min_value" type="number" min="0" step="0.01" placeholder="0" inputmode="decimal" />
-            </label>
-            <label>
-              Valor máx. (R$)
-              <input id="max_value" type="number" min="0" step="0.01" placeholder="—" inputmode="decimal" />
-            </label>
-            <label class="sort-field">
-              Ordenar
-              <select id="sort">
-                <option value="close_asc" selected>
-                  Encerramento (mais urgentes)
-                </option>
-                <option value="value_desc">Valor (maior primeiro)</option>
-              </select>
-            </label>
-            <label>
-              Data inicial
-              <input
-                id="data_inicial"
-                type="text"
-                inputmode="numeric"
-                placeholder="DD/MM/AAAA"
-                maxlength="10"
-                autocomplete="off"
-                aria-label="Data inicial (DD/MM/AAAA)"
-              />
-            </label>
-            <label>
-              Data final
-              <input
-                id="data_final"
-                type="text"
-                inputmode="numeric"
-                placeholder="DD/MM/AAAA"
-                maxlength="10"
-                autocomplete="off"
-                aria-label="Data final (DD/MM/AAAA)"
-              />
-            </label>
+              <div class="home-pref-block home-pref-geo" aria-label="Geografia">
+                <div class="radar-geo-row">
+                  <label class="home-uf-label" for="home-uf">
+                    <span class="field-label">UF</span>
+                    <select id="home-uf" aria-label="UF sticky do Radar">
+                      <option value="">Brasil</option>
+                      <option value="AC">AC</option>
+                      <option value="AL">AL</option>
+                      <option value="AP">AP</option>
+                      <option value="AM">AM</option>
+                      <option value="BA">BA</option>
+                      <option value="CE">CE</option>
+                      <option value="DF">DF</option>
+                      <option value="ES">ES</option>
+                      <option value="GO">GO</option>
+                      <option value="MA">MA</option>
+                      <option value="MT">MT</option>
+                      <option value="MS">MS</option>
+                      <option value="MG">MG</option>
+                      <option value="PA">PA</option>
+                      <option value="PB">PB</option>
+                      <option value="PR">PR</option>
+                      <option value="PE">PE</option>
+                      <option value="PI">PI</option>
+                      <option value="RJ">RJ</option>
+                      <option value="RN">RN</option>
+                      <option value="RS">RS</option>
+                      <option value="RO">RO</option>
+                      <option value="RR">RR</option>
+                      <option value="SC">SC</option>
+                      <option value="SP">SP</option>
+                      <option value="SE">SE</option>
+                      <option value="TO">TO</option>
+                    </select>
+                  </label>
+                  <div class="muni-combo" id="muni-combo">
+                    <label class="field-label" for="municipality">Município</label>
+                    <input
+                      id="municipality"
+                      type="text"
+                      placeholder="Cidade…"
+                      autocomplete="off"
+                      spellcheck="false"
+                      role="combobox"
+                      aria-autocomplete="list"
+                      aria-controls="municipality-suggest"
+                      aria-expanded="false"
+                      aria-haspopup="listbox"
+                    />
+                    <p class="muni-status muted" id="muni-status" aria-live="polite" hidden></p>
+                    <ul class="muni-suggest popover-menu" id="municipality-suggest" role="listbox" hidden></ul>
+                  </div>
+                </div>
+                <div class="uf-combo" id="uf-combo" hidden aria-hidden="true">
+                  <button type="button" class="uf-trigger" id="uf-trigger" hidden tabindex="-1" aria-hidden="true">Brasil</button>
+                  <select id="uf" aria-label="UFs" multiple hidden tabindex="-1">
+                    <option value="AC">AC</option><option value="AL">AL</option><option value="AP">AP</option>
+                    <option value="AM">AM</option><option value="BA">BA</option><option value="CE">CE</option>
+                    <option value="DF">DF</option><option value="ES">ES</option><option value="GO">GO</option>
+                    <option value="MA">MA</option><option value="MT">MT</option><option value="MS">MS</option>
+                    <option value="MG">MG</option><option value="PA">PA</option><option value="PB">PB</option>
+                    <option value="PR">PR</option><option value="PE">PE</option><option value="PI">PI</option>
+                    <option value="RJ">RJ</option><option value="RN">RN</option><option value="RS">RS</option>
+                    <option value="RO">RO</option><option value="RR">RR</option><option value="SC">SC</option>
+                    <option value="SP">SP</option><option value="SE">SE</option><option value="TO">TO</option>
+                  </select>
+                  <ul class="uf-suggest popover-menu" id="uf-suggest" role="listbox" aria-multiselectable="true" hidden></ul>
+                </div>
+              </div>
+
+              <div class="home-pref-block home-pref-capital" aria-label="Capital">
+                <span class="field-label">Capital</span>
+                <div class="chips capital-chips" id="capital-chips" role="group" aria-label="Teto de capital">
+                  <button type="button" class="chip capital-chip" data-capital="all" aria-pressed="true">Sem teto</button>
+                  <button type="button" class="chip capital-chip" data-capital="100000" aria-pressed="false">≤&nbsp;100k</button>
+                  <button type="button" class="chip capital-chip" data-capital="500000" aria-pressed="false">≤&nbsp;500k</button>
+                  <button type="button" class="chip capital-chip" data-capital="1000000" aria-pressed="false">≤&nbsp;1&nbsp;mi</button>
+                  <button type="button" class="chip capital-chip" data-capital="custom" aria-pressed="false">Outro</button>
+                </div>
+                <div class="capital-range-row">
+                  <label class="capital-min-field" for="min_value">
+                    <span class="sr-only">Mínimo</span>
+                    <input id="min_value" type="number" min="0" step="0.01" placeholder="Mín. R$" inputmode="decimal" />
+                  </label>
+                  <label class="capital-custom" id="capital-custom-wrap" hidden for="capital-custom-max">
+                    <span class="sr-only">Máximo personalizado</span>
+                    <input id="capital-custom-max" type="number" min="1" step="1000" placeholder="Máx. R$" inputmode="decimal" />
+                  </label>
+                </div>
+                <input id="max_value" type="hidden" value="" />
+              </div>
+            </div>
+
+            <div class="radar-search-row" aria-label="Busca">
+              <label class="radar-search-field radar-search-q">
+                <span class="field-label">Busca</span>
+                <input id="search" type="search" placeholder="termo, órgão, objeto…" autocomplete="off" />
+              </label>
+              <label class="radar-search-field radar-search-status">
+                <span class="field-label">Status</span>
+                <select id="status">
+                  <option value="all">Todos</option>
+                  <option value="active" selected>Ativas</option>
+                  <option value="closed">Encerradas</option>
+                </select>
+              </label>
+              <label class="radar-search-field radar-search-sort">
+                <span class="field-label">Ordenar</span>
+                <select id="sort">
+                  <option value="close_asc" selected>Urgentes</option>
+                  <option value="close_desc">Mais longe</option>
+                  <option value="value_desc">Maior valor</option>
+                  <option value="value_asc">Menor valor</option>
+                </select>
+              </label>
+              <div class="radar-search-actions">
+                <button type="submit" id="reload" class="row-cta primary gold-interactive">Buscar no PNCP</button>
+                <button type="button" class="row-cta secondary" id="radar-refresh-feed" title="Recarregar oportunidades do cache">
+                  Atualizar feed
+                </button>
+              </div>
+            </div>
+
+            <details class="radar-filters-more">
+              <summary>Mais filtros · modalidade, tipo, datas</summary>
+              <div class="radar-filters-more-body">
+                <div class="home-pref-block home-pref-modality" aria-label="Modalidade PNCP">
+                  <span class="field-label">Modalidade</span>
+                  <div class="chips modality-chips" id="modality-chips" role="group" aria-label="Modalidade">
+                    <button type="button" class="chip modality-chip" data-modality="all" aria-pressed="true">Todas</button>
+                    <button type="button" class="chip modality-chip" data-modality="pregao_eletronico" aria-pressed="false">Pregão el.</button>
+                    <button type="button" class="chip modality-chip" data-modality="dispensa" aria-pressed="false">Dispensa</button>
+                    <button type="button" class="chip modality-chip" data-modality="credenciamento" aria-pressed="false">Credenc.</button>
+                    <button type="button" class="chip modality-chip" data-modality="concorrencia_eletronica" aria-pressed="false">Concorr.</button>
+                  </div>
+                </div>
+                <div class="home-pref-block home-pref-kind" aria-label="Tipo de oferta">
+                  <span class="field-label">Produto / serviço</span>
+                  <div class="chips offer-kind-chips" id="offer-kind-chips" role="group" aria-label="Tipo">
+                    <button type="button" class="chip offer-kind-chip" data-kind="all" aria-pressed="true">Ambos</button>
+                    <button type="button" class="chip offer-kind-chip" data-kind="produto" aria-pressed="false">Produto</button>
+                    <button type="button" class="chip offer-kind-chip" data-kind="servico" aria-pressed="false">Serviço</button>
+                  </div>
+                </div>
+                <div class="radar-dates-row">
+                  <label class="radar-search-field">
+                    <span class="field-label">Data inicial</span>
+                    <input id="data_inicial" type="text" inputmode="numeric" placeholder="DD/MM/AAAA" maxlength="10" autocomplete="off" />
+                  </label>
+                  <label class="radar-search-field">
+                    <span class="field-label">Data final</span>
+                    <input id="data_final" type="text" inputmode="numeric" placeholder="DD/MM/AAAA" maxlength="10" autocomplete="off" />
+                  </label>
+                </div>
+              </div>
+            </details>
+
             <input id="favorites_only" type="checkbox" hidden />
-          </section>
-
-          <section class="quick-chips" id="chips-panel" aria-label="Atalhos por macro-categoria">
-            <p class="chips-label">Atalhos</p>
-            <div class="chips" id="search-chips">
-              <button type="button" class="chip" data-q="tecnologia">
-                Tecnologia &amp; TI
-              </button>
-              <button type="button" class="chip" data-q="obra">
-                Obras &amp; Engenharia
-              </button>
-              <button type="button" class="chip" data-q="veiculo">
-                Veículos &amp; Autopeças
-              </button>
-              <button type="button" class="chip" data-q="saude">
-                Saúde &amp; Insumos
-              </button>
-              <button type="button" class="chip" data-q="servicos">
-                Serviços Gerais
-              </button>
+            <div id="filters-panel" hidden aria-hidden="true"></div>
+            <div id="chips-panel" class="quick-chips" hidden aria-hidden="true">
+              <div class="chips" id="search-chips"></div>
             </div>
-          </section>
+          </form>
 
           <div id="radar-status" class="radar-status" hidden role="status" aria-live="polite"></div>
           <p id="radar-error" class="error radar-error" hidden></p>
 
-          <section class="table-wrap glass" aria-label="Lista de licitações">
+          <section class="radar-feed glass" aria-label="Oportunidades">
+            <header class="panel-subheader radar-feed-head">
+              <div>
+                <h2 id="radar-feed-title">Feed do cache</h2>
+                <p class="muted" id="radar-feed-sub">
+                  Ajuste os filtros sticky ou busque no PNCP.
+                </p>
+              </div>
+            </header>
+            <div id="radar-cards" class="radar-cards">
+              <p class="empty">Carregando oportunidades do cache…</p>
+            </div>
+          </section>
+
+          <!-- Dense table kept for favorites parity hooks; Radar UI is card-first -->
+          <section class="table-wrap glass" id="radar-table-wrap" hidden aria-hidden="true">
             <table id="bids-table">
               <thead>
                 <tr>
@@ -494,49 +424,42 @@
                   <th class="col-action"></th>
                 </tr>
               </thead>
-              <tbody id="bids-body">
-                <tr>
-                  <td colspan="11" class="empty">
-                    Use a busca ou um atalho para carregar oportunidades no PNCP.
-                  </td>
-                </tr>
-              </tbody>
+              <tbody id="bids-body"></tbody>
             </table>
           </section>
         </section>
 
         <!-- Favorites -->
         <section class="view-panel" id="view-favorites" data-view="favorites" hidden>
-          <header class="panel-header">
-            <h1>Minhas Favoritas</h1>
-            <p class="lede">
-              Editais salvos. Use <strong>Enviar ao Pipeline</strong> para abrir
-              a coluna Oportunidades do funil comercial.
-            </p>
-            <button type="button" class="ghost" id="clear-favorites">Limpar favoritos</button>
+          <header class="panel-header favorites-header">
+            <div>
+              <h1>Minhas Favoritas</h1>
+              <p class="lede">Editais salvos · envie ao Pipeline quando for cotar.</p>
+            </div>
+            <button type="button" class="ghost" id="clear-favorites">Limpar</button>
           </header>
-          <section class="table-wrap glass" aria-label="Favoritos">
+          <div id="favorites-empty" class="empty-state glass" hidden>
+            <p class="empty-state-title">Nenhuma favorita ainda</p>
+            <p class="muted">No Radar, use <strong>Favoritar</strong> nos editais que valem a pena.</p>
+            <button type="button" class="row-cta primary gold-interactive" data-goto="radar">
+              Ir ao Radar de Oportunidades
+            </button>
+          </div>
+          <section class="table-wrap glass" id="favorites-table-wrap" aria-label="Favoritos">
             <table id="favorites-table">
               <thead>
                 <tr>
                   <th class="fav-col">★</th>
-                  <th class="col-control">Controle</th>
                   <th class="col-summary">Resumo</th>
                   <th class="col-agency">Órgão</th>
                   <th class="col-uf">UF</th>
                   <th class="col-muni">Município</th>
-                  <th class="col-logistics">Logística</th>
                   <th class="col-value">Valor</th>
-                  <th class="col-close">Encerramento</th>
-                  <th class="col-status">Status</th>
+                  <th class="col-close">Prazo</th>
                   <th class="col-action"></th>
                 </tr>
               </thead>
-              <tbody id="favorites-body">
-                <tr>
-                  <td colspan="11" class="empty">Nenhum favorito salvo.</td>
-                </tr>
-              </tbody>
+              <tbody id="favorites-body"></tbody>
             </table>
           </section>
         </section>
@@ -545,9 +468,7 @@
         <section class="view-panel" id="view-pipeline" data-view="pipeline" hidden>
           <header class="panel-header">
             <h1>Pipeline de Pregões</h1>
-            <p class="lede">
-              Funil comercial local — arraste os cards ou use os controles.
-            </p>
+            <p class="lede">Arraste os cards entre colunas ou mude o estágio no seletor.</p>
           </header>
           <div class="kanban" id="kanban-board" aria-label="Funil de pregões">
             <div class="kanban-col glass" data-stage="oportunidades">

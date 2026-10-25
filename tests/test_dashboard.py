@@ -18,18 +18,23 @@ from src.modules.bidding.dashboard import (
     CATEGORY_CHIP_QUERIES,
     DashboardFilters,
     apply_dashboard_filters,
+    classify_offer_kind,
     clear_notice_index,
     default_date_window,
     load_dashboard,
     load_notice_detail,
+    matches_modality,
+    matches_offer_kind,
     matches_search,
     matches_uf,
     matches_value_range,
+    modality_code_for,
     notice_status,
     parse_dashboard_date,
     parse_dashboard_filters,
     remember_notices,
     resolve_dashboard_mode,
+    resolve_live_modality_code,
     serialize_notice,
     sort_notices,
 )
@@ -64,6 +69,7 @@ def _notice(
     open_at: str = "2026-10-01T08:00:00",
     agency: str = "Órgão Teste",
     uf: str = "SP",
+    modality_name: str = "Pregão - Eletrônico",
 ) -> BiddingNotice:
     return BiddingNotice(
         control_number=control,
@@ -73,7 +79,7 @@ def _notice(
         proposal_close_at=_at(close_at),
         agency_name=agency,
         uf=uf,
-        modality_name="Pregão",
+        modality_name=modality_name,
         status_name="Divulgada no PNCP",
     )
 
@@ -366,6 +372,63 @@ class DashboardFilterTests(unittest.TestCase):
         )
         selected = apply_dashboard_filters(notices, filters)
         self.assertEqual([n.control_number for n in selected], ["in"])
+
+    def test_classify_offer_kind_credenciamento_fornecimento_is_produto(self) -> None:
+        """Credenciamento NÃO força serviço — fornecimento/Material conta como produto."""
+        cred_fornec = _notice(
+            "cred-kit",
+            "CREDENCIAMENTO DE EMPRESAS PARA FORNECIMENTO DE KITS ESCOLARES",
+            modality_name="Credenciamento",
+        )
+        cred_serv = _notice(
+            "cred-serv",
+            "Prestação de serviços especializados de instalação e manutenção",
+            modality_name="Credenciamento",
+        )
+        pregao_aq = _notice(
+            "pregao-aq",
+            "Aquisição de equipamentos de informática",
+            modality_name="Pregão - Eletrônico",
+        )
+        self.assertEqual(classify_offer_kind(cred_fornec), "produto")
+        self.assertEqual(classify_offer_kind(cred_serv), "servico")
+        self.assertEqual(classify_offer_kind(pregao_aq), "produto")
+        self.assertTrue(matches_offer_kind(cred_fornec, "produto"))
+        self.assertFalse(matches_offer_kind(cred_serv, "produto"))
+
+    def test_modality_filter_and_live_bias(self) -> None:
+        pregao = _notice("p1", "Aquisição de notebooks", modality_name="Pregão - Eletrônico")
+        cred = _notice("c1", "Credenciamento de clínicas", modality_name="Credenciamento")
+        self.assertTrue(matches_modality(pregao, "pregao_eletronico"))
+        self.assertFalse(matches_modality(cred, "pregao_eletronico"))
+        self.assertEqual(modality_code_for("pregao_eletronico"), 6)
+        self.assertEqual(modality_code_for("12"), 12)
+        filters = parse_dashboard_filters(
+            data_inicial="",
+            data_final="",
+            offer_kind="produto",
+            modality="all",
+        )
+        self.assertEqual(filters.offer_kind, "produto")
+        self.assertEqual(resolve_live_modality_code(filters), 6)
+        filters_mod = parse_dashboard_filters(
+            data_inicial="",
+            data_final="",
+            modality="credenciamento",
+        )
+        self.assertEqual(filters_mod.modality, "credenciamento")
+        self.assertEqual(resolve_live_modality_code(filters_mod), 12)
+        selected = apply_dashboard_filters(
+            [pregao, cred],
+            DashboardFilters(
+                data_inicial="",
+                data_final="",
+                status="active",
+                modality="pregao_eletronico",
+            ),
+            today=datetime(2026, 10, 22).date(),
+        )
+        self.assertEqual([n.control_number for n in selected], ["p1"])
 
     def test_parse_filters_value_and_sort(self) -> None:
         filters = parse_dashboard_filters(
@@ -1025,35 +1088,50 @@ class DashboardHttpTests(unittest.TestCase):
         assert isinstance(body, bytes)
         html = body.decode("utf-8")
         self.assertIn("Apex Holding", html)
-        # Home = Dashboard / Visão geral — nunca landar em "Radar de Oportunidades".
+        # Home = Dashboard / Visão geral; Radar de Oportunidades vive na nav + view-radar.
         self.assertIn("Dashboard", html)
         self.assertIn("Visão geral", html)
         self.assertIn('data-view="home"', html)
         self.assertIn('id="view-home"', html)
-        self.assertNotIn("Radar de Oportunidades", html)
+        self.assertIn('id="view-radar"', html)
+        self.assertIn('id="nav-home"', html)
+        self.assertIn('class="nav-item is-active"', html)
         self.assertNotIn("Apex Bidding Intelligence", html)
         self.assertIn("metric-matched", html)
+        self.assertIn("radar-metrics-top", html)
+        self.assertIn("Buscar no PNCP", html)
+        self.assertIn("Atualizar feed", html)
+        self.assertIn("radar-refresh-feed", html)
         self.assertIn("search-chips", html)
         self.assertNotIn("Dashboard vazio", html)
         self.assertNotIn("Dashboard Vazio", html)
         self.assertIn("sidebar", html)
         self.assertIn("sidebar-toggle", html)
-        self.assertIn("Radar de Licitações", html)
+        self.assertIn("Radar de Oportunidades", html)
         self.assertIn("municipality", html)
         self.assertIn("muni-combo", html)
         self.assertIn("municipality-suggest", html)
-        self.assertIn("Pregões Encerrando Hoje/Amanhã", html)
-        self.assertIn("Margens Auditas Pelo Grok", html)
-        self.assertIn("Propostas Pendentes", html)
-        self.assertIn("Enviar ao Pipeline", html)
+        self.assertIn("Encerrando hoje / amanhã", html)
+        self.assertIn("Margens auditadas (Grok)", html)
+        self.assertIn("Propostas pendentes", html)
+        self.assertIn("envie ao Pipeline", html)
+        self.assertIn("favorites-empty", html)
+        self.assertIn("Ir ao Radar de Oportunidades", html)
         self.assertIn("capital-chips", html)
         self.assertIn("home-prefs", html)
+        self.assertIn("radar-cards", html)
+        self.assertIn("home-analytics", html)
         self.assertIn("home-exec-grid", html)
         self.assertNotIn("home-kpis", html)
+        self.assertNotIn("home-shortcuts", html)
         self.assertIn('type="text"', html)
         self.assertNotIn("municipality-datalist", html)
         self.assertIn("home-uf", html)
-        self.assertIn("Preferências (persistentes)", html)
+        self.assertIn("radar-prefs-compact", html)
+        self.assertIn("radar-search-row", html)
+        self.assertIn("radar-filters-more", html)
+        self.assertIn('id="max_value" type="hidden"', html)
+        self.assertIn('id="hero-search"', html)
         self.assertIn("Minhas Favoritas", html)
         self.assertIn("Pipeline de Pregões", html)
         self.assertIn("Configurações &amp; Agentes", html)
@@ -1069,11 +1147,11 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("Enviadas das Favoritas", html)
         self.assertIn('data-stage="oportunidades"', html)
         self.assertIn('data-stage="analise_edital"', html)
-        self.assertIn("Oportunidades do Seu Interesse", html)
-        self.assertIn("Pregões Encerrando Hoje/Amanhã", html)
-        self.assertIn("Margens Auditas Pelo Grok", html)
-        self.assertIn("Propostas Pendentes", html)
-        self.assertIn("Selecione a UF, depois digite o município", html)
+        self.assertIn("Sua carteira", html)
+        self.assertIn("Painel analítico", html)
+        self.assertIn("Feed do cache", html)
+        self.assertIn("opp-card", open("/workspace/src/core/static/dashboard.css").read())
+        self.assertIn('placeholder="Cidade', html)
         self.assertIn("muni-status", html)
         self.assertIn("home-pref-capital", html)
         self.assertIn("uf-suggest", html)
@@ -1083,17 +1161,26 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("col-logistics", html)
         self.assertNotIn("Identificada", html)
         self.assertIn("min_value", html)
+        self.assertIn("capital-range-row", html)
+        self.assertIn('data-interest="none"', html)
+        self.assertIn("offer-kind-chips", html)
+        self.assertIn('data-kind="produto"', html)
+        self.assertIn('data-kind="servico"', html)
+        self.assertIn('value="close_desc"', html)
+        self.assertIn('value="value_asc"', html)
         self.assertIn("favorites_only", html)
         self.assertNotIn("Somente TI", html)
         self.assertNotIn('id="it_only"', html)
         self.assertNotIn("debug-logs", html)
-        self.assertIn("Tecnologia &amp; TI", html)
-        self.assertIn("Obras &amp; Engenharia", html)
-        self.assertIn("Veículos &amp; Autopeças", html)
-        self.assertIn("Saúde &amp; Insumos", html)
-        self.assertIn("Serviços Gerais", html)
+        # Chips compactos no Radar (rótulos curtos); data-interest preserva as chaves.
+        self.assertIn(">TI</button>", html)
+        self.assertIn(">Obras</button>", html)
+        self.assertIn(">Veículos</button>", html)
+        self.assertIn(">Saúde</button>", html)
+        self.assertIn(">Serviços</button>", html)
+        # Chips de interesse sticky no Radar (data-interest), não data-q de busca.
         for label, query in CATEGORY_CHIP_QUERIES.items():
-            self.assertIn(f'data-q="{query}"', html)
+            self.assertIn(f'data-interest="{query}"', html)
             self.assertEqual(
                 CATEGORY_CHIP_QUERIES[label],
                 query,
@@ -1186,10 +1273,13 @@ class DashboardHttpTests(unittest.TestCase):
         )
         self.assertIn("bootstrapServerState()", static_js)
         self.assertIn('setView("home")', static_js)
+        self.assertIn("loadRadarFeed()", static_js)
+        self.assertIn("opportunityCardHtml", static_js)
+        self.assertIn("renderHomeAnalytics", static_js)
         self.assertIn("/api/favorites", static_js)
         self.assertIn("/api/pipeline", static_js)
         self.assertNotIn("Dashboard vazio", static_js)
-        self.assertNotIn("Radar de Oportunidades", static_js)
+        self.assertIn('radar: "Radar de Oportunidades', static_js)
         html_path = Path(__file__).resolve().parents[1] / "src/core/static/dashboard.html"
         html = html_path.read_text(encoding="utf-8")
         self.assertIn('placeholder="DD/MM/AAAA"', html)
@@ -1212,14 +1302,25 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("Auditar Edital", html)
         self.assertIn("Resumo do lote", html)
         self.assertIn("Despachar para o Slack", html)
-        self.assertIn("Adicionar às Favoritas", html)
+        self.assertIn("Favoritar", html)
         self.assertIn("Enviar ao Pipeline", html)
+        self.assertIn("detail-action-bar", html)
         self.assertIn("favorite-btn", html)
         self.assertIn("pipeline-add-btn", html)
         self.assertIn("arb-accordion", html)
-        self.assertIn("oficial", html.casefold())
+        self.assertIn("oficiais", html.casefold())
+        self.assertIn("menor preço encontrado", html.casefold())
+        self.assertNotIn("manual-anchor-input", html)
+        self.assertNotIn("KaBuM", html)
         self.assertIn("detail.js", html)
         self.assertIn("detail-secondary", html)
+        self.assertIn("arb-coverage", html)
+        self.assertIn("Custo Estimado de Aquisição", html)
+        self.assertIn("Voltar ao Radar", html)
+        self.assertIn("detail-modality", html)
+        self.assertIn("detail-open", html)
+        self.assertIn("detail-window-note", html)
+        self.assertIn("Objeto e informações complementares", html)
         detail_js = (
             Path(__file__).resolve().parents[1] / "src/core/static/detail.js"
         ).read_text(encoding="utf-8")
@@ -1228,6 +1329,15 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("addNoticeToPipeline", detail_js)
         self.assertIn("runFavoriteToggle", detail_js)
         self.assertIn("apex.dashboard.pipeline", detail_js)
+        self.assertIn("Sem cotação", detail_js)
+        self.assertIn("arb-empty-quote", detail_js)
+        self.assertIn("cleanMarketQuery", detail_js)
+        self.assertIn("sumOrganTotals", detail_js)
+        self.assertIn("suggested_bid_value", detail_js)
+        self.assertIn("target_margin_pct", detail_js)
+        self.assertNotIn("manual-anchor", detail_js)
+        self.assertNotIn("MANUAL_ANCHORS_KEY", detail_js)
+        self.assertNotIn("kabum.com.br", detail_js.casefold())
         ctype = dict(headers).get("Content-Type", "")
         self.assertIn("text/html", ctype)
 

@@ -816,11 +816,19 @@ class ArbitrationPanelTests(unittest.TestCase):
         self.assertEqual(panel.viability, "media")
         payload = panel_to_dict(panel)
         self.assertTrue(payload["market_sources"])
+        # 1 winner link per SKU — no Kabum/ML/Amazon spam.
+        self.assertLessEqual(len(payload["market_sources"]), len(panel.line_items))
         stores = {src["store_name"] for src in payload["market_sources"]}
-        self.assertTrue(stores & {"Kabum", "Mercado Livre", "Amazon Brasil"})
+        self.assertFalse(stores & {"Kabum", "Mercado Livre", "Amazon Brasil"})
         for src in payload["market_sources"]:
             self.assertTrue(str(src["url"]).startswith("https://"))
-            self.assertIn("referência", src["note"].casefold())
+            note = src["note"].casefold()
+            self.assertTrue(
+                "menor preço" in note
+                or "shopping" in note
+                or "ampliada" in note
+                or "serpapi" in note
+            )
 
     def test_build_arbitration_panel_margin_and_viability_bands(self) -> None:
         notice = _notice(
@@ -951,16 +959,22 @@ class ArbitrationPanelTests(unittest.TestCase):
         # Prova: margem agregada bem abaixo do erro lote÷SKU único.
         self.assertGreater(inflated, Decimal("90.00"))
         self.assertLess(panel.estimated_gross_margin_pct, Decimal("70.00"))
-        # Queries específicas, sem URL de categoria.
+        # Queries específicas, sem URL de categoria — 1 link ampliado por SKU.
         payload = panel_to_dict(panel)
+        self.assertGreaterEqual(len(payload["market_sources"]), 1)
+        self.assertLessEqual(len(payload["market_sources"]), len(panel.line_items))
         for src in payload["market_sources"]:
             self.assertFalse(is_category_url(src["url"]))
             self.assertNotIn("/hardware/ssd-2-5", src["url"])
+            url = src["url"].casefold()
             self.assertTrue(
-                "busca" in src["url"]
-                or "mercadolivre" in src["url"]
-                or "amazon.com.br/s?k=" in src["url"]
+                "tbm=shop" in url
+                or "google.com/search" in url
+                or "shopping" in url
             )
+            self.assertNotIn("kabum.com.br", url)
+            self.assertNotIn("mercadolivre", url)
+            self.assertNotIn("amazon.com.br/s?k=", url)
 
 
 class MarketPricingTests(unittest.TestCase):
@@ -981,15 +995,19 @@ class MarketPricingTests(unittest.TestCase):
         self.assertEqual(sata.capacity, "1TB")
         self.assertEqual(sata.interface, "SATA III")
         links = build_product_search_links(sata, unit_price=Decimal("520.00"))
-        self.assertEqual(len(links), 3)
+        self.assertEqual(len(links), 1)
+        self.assertEqual(links[0].store_name, "Google Shopping")
         for link in links:
             self.assertFalse(is_category_url(link.url))
             self.assertNotIn("/hardware/ssd-2-5", link.url)
+            self.assertIn("tbm=shop", link.url)
+            self.assertNotIn("kabum.com.br", link.url.casefold())
         quote = resolve_market_quote("SSD 500GB NVMe M.2")
         self.assertIsNotNone(quote)
         assert quote is not None
         self.assertFalse(quote.live_scrape)
         self.assertIsNotNone(quote.unit_price)
+        self.assertEqual(len(quote.sources), 1)
 
 
 class SlackDispatchTests(unittest.TestCase):
@@ -1032,14 +1050,20 @@ class SlackDispatchTests(unittest.TestCase):
 
     def test_dispatch_graceful_without_webhook(self) -> None:
         import os
+        from unittest.mock import patch
 
-        from config.settings import get_settings
+        from config.settings import Settings, get_settings
 
         notice = _notice("SLK-3", "Aquisição de notebooks", value="10000")
         previous = os.environ.pop("SLACK_WEBHOOK_URL", None)
         get_settings.cache_clear()
+        empty = Settings(xai_api_key=None, slack_webhook_url=None)
         try:
-            result = dispatch_opportunity_to_slack(notice)
+            with patch(
+                "src.modules.bidding.slack_notifier.get_settings",
+                return_value=empty,
+            ):
+                result = dispatch_opportunity_to_slack(notice)
             self.assertFalse(result.ok)
             self.assertFalse(result.notified)
             self.assertIn("SLACK_WEBHOOK_URL", result.error or "")
@@ -1339,15 +1363,19 @@ class PncpOfficialItemsTests(unittest.TestCase):
             self.assertEqual(line.estimated_unit_value, official.unit_estimate)
             self.assertEqual(line.estimated_line_value, official.line_total)
             self.assertIsNotNone(line.market_line_cost)
-            # Query específica do produto — não categoria genérica.
+            # Query específica do produto — 1 oferta ampliada, sem B2C hardcode.
             self.assertTrue(line.query_string)
+            self.assertLessEqual(len(line.sources), 1)
             for src in line.sources:
                 self.assertFalse(is_category_url(src.url))
+                url = src.url.casefold()
                 self.assertTrue(
-                    "busca" in src.url
-                    or "mercadolivre" in src.url
-                    or "amazon.com.br/s?k=" in src.url
+                    "tbm=shop" in url
+                    or "google.com/search" in url
+                    or "shopping" in url
                 )
+                self.assertNotIn("kabum.com.br", url)
+                self.assertNotIn("mercadolivre", url)
         # Cartão: busca por descrição exata (128GB + velocidade).
         card_line = result.line_items[4]
         self.assertIn("128", card_line.query_string)
