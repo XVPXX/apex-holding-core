@@ -301,10 +301,34 @@
                 <input id="max_value" type="hidden" value="" />
               </div>
 
+              <div class="home-pref-block home-pref-modality" aria-label="Modalidade PNCP">
+                <header class="panel-subheader">
+                  <h2>Modalidade</h2>
+                  <p class="muted">Filtro oficial do PNCP (`codigoModalidadeContratacao`). Pregão eletrônico costuma trazer aquisição de produtos.</p>
+                </header>
+                <div class="chips modality-chips" id="modality-chips" role="group" aria-label="Modalidade de contratação">
+                  <button type="button" class="chip modality-chip" data-modality="all" aria-pressed="true">
+                    Todas
+                  </button>
+                  <button type="button" class="chip modality-chip" data-modality="pregao_eletronico" aria-pressed="false">
+                    Pregão eletrônico
+                  </button>
+                  <button type="button" class="chip modality-chip" data-modality="dispensa" aria-pressed="false">
+                    Dispensa
+                  </button>
+                  <button type="button" class="chip modality-chip" data-modality="credenciamento" aria-pressed="false">
+                    Credenciamento
+                  </button>
+                  <button type="button" class="chip modality-chip" data-modality="concorrencia_eletronica" aria-pressed="false">
+                    Concorrência
+                  </button>
+                </div>
+              </div>
+
               <div class="home-pref-block home-pref-kind" aria-label="Tipo de oferta">
                 <header class="panel-subheader">
                   <h2>Produto ou serviço</h2>
-                  <p class="muted">Heurística no objeto/modalidade (PNCP não traz flag oficial).</p>
+                  <p class="muted">Heurística no objeto (Material/Serviço oficial só nos itens do edital). “Só produto” prioriza Pregão no live quando o cache está fino.</p>
                 </header>
                 <div class="chips offer-kind-chips" id="offer-kind-chips" role="group" aria-label="Tipo de oferta">
                   <button type="button" class="chip offer-kind-chip" data-kind="all" aria-pressed="true">

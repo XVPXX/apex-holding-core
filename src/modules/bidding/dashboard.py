@@ -53,8 +53,37 @@ LOGGER = logging.getLogger("src.modules.bidding.dashboard")
 StatusFilter = Literal["all", "active", "closed"]
 SortMode = Literal["close_asc", "close_desc", "value_desc", "value_asc"]
 OfferKind = Literal["all", "produto", "servico"]
+# Slugs alinhados a `codigoModalidadeContratacao` da API pública PNCP.
+ModalityFilter = Literal[
+    "all",
+    "pregao_eletronico",
+    "dispensa",
+    "credenciamento",
+    "concorrencia_eletronica",
+]
 DataSource = Literal["live", "cache", "sim", "sqlite"]
 DashboardMode = Literal["live", "cache", "sim", "auto"]
+
+# Códigos oficiais PNCP (`codigoModalidadeContratacao`).
+PNCP_MODALITY_CODES: dict[str, int | None] = {
+    "all": None,
+    "pregao_eletronico": 6,
+    "dispensa": 8,
+    "credenciamento": 12,
+    "concorrencia_eletronica": 4,
+}
+PNCP_MODALITY_NAME_HINTS: dict[str, tuple[str, ...]] = {
+    "pregao_eletronico": ("pregao - eletronico", "pregao eletronico"),
+    "dispensa": ("dispensa",),
+    "credenciamento": ("credenciamento",),
+    "concorrencia_eletronica": (
+        "concorrencia - eletronica",
+        "concorrencia eletronica",
+    ),
+}
+# Cache fino de produtos → live com Pregão Eletrônico (aquisição).
+_PRODUTO_LIVE_MODALITY_CODE = 6
+_PRODUTO_CACHE_THIN_FLOOR = 10
 
 # Tokens curtos dos atalhos do Radar — evita timeout PNCP em queries longas.
 # Mantidos em sync com `data-q` em `src/core/static/dashboard.html`.
@@ -89,6 +118,7 @@ class DashboardFilters(BaseModel):
     max_value: Decimal | None = None
     sort: SortMode = "close_asc"
     offer_kind: OfferKind = "all"
+    modality: ModalityFilter = "all"
 
 
 class DashboardRow(BaseModel):
@@ -147,6 +177,10 @@ class DashboardResult(BaseModel):
     available_municipalities: tuple[str, ...] = Field(default_factory=tuple)
     # Hybrid search: true when empty SQLite miss triggered an immediate PNCP call.
     live_fetch: bool = False
+    # Contagens honestas do pool pré-filtro de kind/modalidade (transparência UX).
+    kind_counts: dict[str, int] = Field(default_factory=dict)
+    modality_counts: dict[str, int] = Field(default_factory=dict)
+    live_modality_code: int | None = None
     # True when live results were upserted into SQLite during this request.
     hydrated_from_live: bool = False
 
@@ -300,13 +334,19 @@ _PRODUCT_HINTS = (
 
 
 def classify_offer_kind(notice: BiddingNotice) -> Literal["produto", "servico"]:
-    """Heurística produto × serviço a partir de modalidade + objeto.
+    """Heurística produto × serviço a partir do objeto (+ modalidade como sinal fraco).
 
-    Credenciamentos e prestações → serviço. Aquisição/fornecimento → produto.
-    Empate / ambíguo: prefere serviço se houver sinal forte de serviço, senão produto.
+    O PNCP não expõe Material/Serviço na listagem — só nos itens do edital
+    (`materialOuServico`). Aqui usamos dicas no objeto: aquisição/fornecimento
+    → produto; prestação/mão de obra → serviço.
+
+    Credenciamento **não** força serviço: muitos credenciamentos oficiais são
+    de fornecimento (Material). Empate com dicas de produto → produto.
+    Modalidades tipicamente de compra (pregão/dispensa) sem dica → produto.
     """
     from src.modules.bidding.filters import fold_text
 
+    modality = fold_text(notice.modality_name or "")
     blob = fold_text(
         " ".join(
             [
@@ -318,16 +358,20 @@ def classify_offer_kind(notice: BiddingNotice) -> Literal["produto", "servico"]:
     )
     service_hits = sum(1 for hint in _SERVICE_HINTS if hint in blob)
     product_hits = sum(1 for hint in _PRODUCT_HINTS if hint in blob)
-    modality = fold_text(notice.modality_name or "")
-    if "credenciamento" in modality or "credenciamento" in blob:
-        return "servico"
+    if product_hits > service_hits:
+        return "produto"
     if service_hits > product_hits:
         return "servico"
-    if product_hits > service_hits:
+    if product_hits and service_hits:
+        # Empate (ex.: "credenciamento" + "fornecimento") → produto.
+        return "produto"
+    if product_hits:
         return "produto"
     if service_hits:
         return "servico"
-    return "produto"
+    if "pregao" in modality or "dispensa" in modality:
+        return "produto"
+    return "servico"
 
 
 def matches_offer_kind(
@@ -341,6 +385,90 @@ def matches_offer_kind(
     if kind not in ("produto", "servico"):
         return True
     return classify_offer_kind(notice) == kind
+
+
+def normalize_modality_filter(value: str | None) -> ModalityFilter:
+    """Normaliza slug de modalidade (UI / query) → ModalityFilter."""
+    raw = (value or "all").strip().casefold().replace(" ", "_").replace("-", "_")
+    aliases = {
+        "": "all",
+        "all": "all",
+        "*": "all",
+        "todas": "all",
+        "tudo": "all",
+        "pregao": "pregao_eletronico",
+        "pregao_eletronico": "pregao_eletronico",
+        "pregao_eletrnico": "pregao_eletronico",
+        "pregão_eletrônico": "pregao_eletronico",
+        "6": "pregao_eletronico",
+        "dispensa": "dispensa",
+        "8": "dispensa",
+        "credenciamento": "credenciamento",
+        "12": "credenciamento",
+        "concorrencia": "concorrencia_eletronica",
+        "concorrencia_eletronica": "concorrencia_eletronica",
+        "concorrência_eletrônica": "concorrencia_eletronica",
+        "4": "concorrencia_eletronica",
+    }
+    cleaned = aliases.get(raw, raw)
+    if cleaned not in PNCP_MODALITY_CODES:
+        return "all"
+    return cleaned  # type: ignore[return-value]
+
+
+def modality_code_for(modality: ModalityFilter | str | None) -> int | None:
+    """Código PNCP `codigoModalidadeContratacao` ou None (= todas)."""
+    slug = normalize_modality_filter(None if modality is None else str(modality))
+    return PNCP_MODALITY_CODES.get(slug)
+
+
+def resolve_live_modality_code(filters: DashboardFilters) -> int | None:
+    """Código enviado ao PNCP no live: modalidade explícita ou bias de produto.
+
+    - Modalidade escolhida na UI → código oficial.
+    - `offer_kind=produto` sem modalidade → Pregão Eletrônico (6), onde a
+      maior parte das aquisições de Material aparece no portal.
+    """
+    explicit = modality_code_for(filters.modality)
+    if explicit is not None:
+        return explicit
+    if filters.offer_kind == "produto":
+        return _PRODUTO_LIVE_MODALITY_CODE
+    return None
+
+
+def matches_modality(
+    notice: BiddingNotice,
+    modality: ModalityFilter | str | None,
+) -> bool:
+    """Filtro local por nome de modalidade (após live ou no cache SQLite)."""
+    from src.modules.bidding.filters import fold_text
+
+    slug = normalize_modality_filter(None if modality is None else str(modality))
+    if slug == "all":
+        return True
+    hints = PNCP_MODALITY_NAME_HINTS.get(slug) or ()
+    folded = fold_text(notice.modality_name or "")
+    if not folded:
+        return False
+    return any(hint in folded for hint in hints)
+
+
+def count_offer_kinds(notices: list[BiddingNotice]) -> dict[str, int]:
+    """Contagem produto/serviço no pool (transparência do feed)."""
+    counts = {"produto": 0, "servico": 0}
+    for notice in notices:
+        counts[classify_offer_kind(notice)] += 1
+    return counts
+
+
+def count_modalities(notices: list[BiddingNotice]) -> dict[str, int]:
+    """Contagem por nome de modalidade no pool."""
+    counts: dict[str, int] = {}
+    for notice in notices:
+        label = (notice.modality_name or "").strip() or "(sem modalidade)"
+        counts[label] = counts.get(label, 0) + 1
+    return dict(sorted(counts.items(), key=lambda item: (-item[1], item[0])))
 
 
 def sort_notices(
@@ -599,6 +727,8 @@ def apply_dashboard_filters(
             continue
         if not matches_offer_kind(notice, filters.offer_kind):
             continue
+        if not matches_modality(notice, filters.modality):
+            continue
         selected.append(notice)
     return selected
 
@@ -745,7 +875,10 @@ def load_dashboard(
         )
 
     cache = db_cache if db_cache is not None else _default_db_cache()
-    if prefer_sqlite and cache is not None:
+    explicit_modality = modality_code_for(filters.modality) is not None
+    # Modalidade PNCP escolhida → sempre live (cache local é enviesado a
+    # Credenciamento e esconde Pregão/Dispensa reais do portal).
+    if prefer_sqlite and cache is not None and not explicit_modality:
         try:
             notices = cache.query(
                 search=filters.search or "",
@@ -756,8 +889,7 @@ def load_dashboard(
             LOGGER.warning("dashboard.sqlite_unavailable error=%s", exc)
             notices = []
         if notices:
-            # Hit local para o termo/UF (ou pool completo sem escopo). Sem rede.
-            return _result_from_notices(
+            local_result = _result_from_notices(
                 notices,
                 filters,
                 today=today,
@@ -770,8 +902,22 @@ def load_dashboard(
                 fallback_reason=None,
                 live_fetch=False,
                 hydrated_from_live=False,
+                live_modality_code=None,
             )
-        # 0 itens no SQLite para este termo/UF (ou DB vazio) → live imediato.
+            # Só produto: cache local é enviesado a Credenciamento. Browse
+            # nacional (sem termo) ou cache fino → Pregão Eletrônico no PNCP.
+            produto_needs_live = filters.offer_kind == "produto" and (
+                not (filters.search or "").strip()
+                or local_result.matched < _PRODUTO_CACHE_THIN_FLOOR
+            )
+            if not produto_needs_live:
+                return local_result
+            LOGGER.info(
+                "dashboard.produto_escalating_live_pregao matched=%s search=%r",
+                local_result.matched,
+                (filters.search or "")[:40],
+            )
+        # 0 itens no SQLite / produto fino → live imediato.
 
     client = pncp_client or PncpClient(use_cache=True)
     # live / auto / cache: falha PNCP → SQLite soft (nunca SIM).
@@ -1059,6 +1205,7 @@ def _fetch_scan(
         uf = ""  # nacional / multi — filtra em memória
     data_final = filters.data_final or proposta_http_data_final(today=today)
     page_size = max(int(filters.tamanho_pagina or MIN_PAGE_SIZE), MIN_PAGE_SIZE)
+    codigo_modalidade = resolve_live_modality_code(filters)
     if query:
         proposta_error: BaseException | None = None
         scan = BiddingScan(items=[], pages_read=0, source="live")
@@ -1073,6 +1220,7 @@ def _fetch_scan(
                 status=filters.status,
                 today=today,
                 max_pages=TERM_PROPOSTA_MAX_PAGES,
+                codigo_modalidade=codigo_modalidade,
             )
             if scan.items:
                 return scan
@@ -1117,6 +1265,7 @@ def _fetch_scan(
         tamanho_pagina=page_size,
         data_inicial=filters.data_inicial or None,
         max_pages=PROPOSTA_MAX_PAGES,
+        codigo_modalidade=codigo_modalidade,
     )
 
 
@@ -1131,6 +1280,7 @@ def _proposta_term_scan(
     status: StatusFilter,
     today: date | None,
     max_pages: int = TERM_PROPOSTA_MAX_PAGES,
+    codigo_modalidade: int | None = None,
 ) -> BiddingScan:
     """Primário: `/contratacoes/proposta` com `q=` + match local do termo."""
     scan = client.consultar_periodo(
@@ -1140,6 +1290,7 @@ def _proposta_term_scan(
         tamanho_pagina=tamanho_pagina,
         data_inicial=data_inicial,
         max_pages=max(1, int(max_pages)),
+        codigo_modalidade=codigo_modalidade,
     )
     matched = [notice for notice in scan.items if matches_search(notice, query)]
     if status == "active":
@@ -1220,6 +1371,7 @@ def _result_from_scan(
     grok_client: GrokClient | None = None,
     live_fetch: bool = False,
     hydrated_from_live: bool = False,
+    live_modality_code: int | None = None,
 ) -> DashboardResult:
     return _result_from_notices(
         scan.items,
@@ -1234,6 +1386,7 @@ def _result_from_scan(
         grok_client=grok_client,
         live_fetch=live_fetch,
         hydrated_from_live=hydrated_from_live,
+        live_modality_code=live_modality_code,
     )
 
 
@@ -1251,8 +1404,19 @@ def _result_from_notices(
     grok_client: GrokClient | None = None,
     live_fetch: bool = False,
     hydrated_from_live: bool = False,
+    live_modality_code: int | None = None,
 ) -> DashboardResult:
     remember_notices(notices)
+    # Contagens do pool bruto (antes de kind/modalidade) para o subtítulo do feed.
+    pool_for_counts = [
+        notice
+        for notice in apply_dashboard_filters(
+            notices,
+            filters.model_copy(update={"offer_kind": "all", "modality": "all"}),
+            today=today,
+            local_search=local_search,
+        )
+    ]
     # UFs / municípios disponíveis a partir do pool pré-filtro geo
     # (após TI/status/search; sem UF nem município).
     pre_geo = [
@@ -1275,6 +1439,11 @@ def _result_from_notices(
         serialize_notice(item, today=today, grok_client=grok_client)
         for item in matched
     ]
+    applied_code = (
+        live_modality_code
+        if live_modality_code is not None
+        else (resolve_live_modality_code(filters) if live_fetch else None)
+    )
     # Métricas sobre o volume completo da varredura profunda (todas as páginas
     # lidas), já filtrado — não só a primeira página da API.
     return DashboardResult(
@@ -1292,6 +1461,9 @@ def _result_from_notices(
         available_municipalities=available_municipalities(pre_geo),
         live_fetch=live_fetch,
         hydrated_from_live=hydrated_from_live,
+        kind_counts=count_offer_kinds(pool_for_counts),
+        modality_counts=count_modalities(pool_for_counts),
+        live_modality_code=applied_code,
     )
 
 
@@ -1364,6 +1536,7 @@ def parse_dashboard_filters(
     max_value: str | Decimal | None = None,
     sort: str = "close_asc",
     offer_kind: str = "all",
+    modality: str = "all",
 ) -> DashboardFilters:
     """Normaliza query params HTTP em DashboardFilters."""
     cleaned_status = (status or "active").strip().casefold()
@@ -1379,6 +1552,14 @@ def parse_dashboard_filters(
         cleaned_kind = "all"
     if cleaned_kind not in ("all", "produto", "servico"):
         raise PncpError("offer_kind deve ser all, produto ou servico.")
+    cleaned_modality = normalize_modality_filter(modality)
+    if (modality or "").strip() and cleaned_modality == "all":
+        raw_mod = (modality or "").strip().casefold()
+        if raw_mod not in ("", "all", "*", "todas", "tudo"):
+            raise PncpError(
+                "modality deve ser all, pregao_eletronico, dispensa, "
+                "credenciamento ou concorrencia_eletronica."
+            )
     if isinstance(it_only, str):
         cleaned_it = it_only.strip().casefold()
         if cleaned_it in ("", "0", "false", "no", "off"):
@@ -1418,6 +1599,7 @@ def parse_dashboard_filters(
         max_value=parsed_max,
         sort=cleaned_sort,  # type: ignore[arg-type]
         offer_kind=cleaned_kind,  # type: ignore[arg-type]
+        modality=cleaned_modality,
     )
 
 

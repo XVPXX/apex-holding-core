@@ -2864,7 +2864,9 @@ body.view-detail {
 }
 
 .offer-kind-chips .offer-kind-chip.is-active,
-.offer-kind-chips .offer-kind-chip[aria-pressed="true"] {
+.offer-kind-chips .offer-kind-chip[aria-pressed="true"],
+.modality-chips .modality-chip.is-active,
+.modality-chips .modality-chip[aria-pressed="true"] {
   border-color: rgba(196, 168, 110, 0.65);
   background: rgba(196, 168, 110, 0.16);
   color: var(--accent-bright);

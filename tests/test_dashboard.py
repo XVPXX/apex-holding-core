@@ -18,18 +18,23 @@ from src.modules.bidding.dashboard import (
     CATEGORY_CHIP_QUERIES,
     DashboardFilters,
     apply_dashboard_filters,
+    classify_offer_kind,
     clear_notice_index,
     default_date_window,
     load_dashboard,
     load_notice_detail,
+    matches_modality,
+    matches_offer_kind,
     matches_search,
     matches_uf,
     matches_value_range,
+    modality_code_for,
     notice_status,
     parse_dashboard_date,
     parse_dashboard_filters,
     remember_notices,
     resolve_dashboard_mode,
+    resolve_live_modality_code,
     serialize_notice,
     sort_notices,
 )
@@ -64,6 +69,7 @@ def _notice(
     open_at: str = "2026-10-01T08:00:00",
     agency: str = "Órgão Teste",
     uf: str = "SP",
+    modality_name: str = "Pregão - Eletrônico",
 ) -> BiddingNotice:
     return BiddingNotice(
         control_number=control,
@@ -73,7 +79,7 @@ def _notice(
         proposal_close_at=_at(close_at),
         agency_name=agency,
         uf=uf,
-        modality_name="Pregão",
+        modality_name=modality_name,
         status_name="Divulgada no PNCP",
     )
 
@@ -366,6 +372,63 @@ class DashboardFilterTests(unittest.TestCase):
         )
         selected = apply_dashboard_filters(notices, filters)
         self.assertEqual([n.control_number for n in selected], ["in"])
+
+    def test_classify_offer_kind_credenciamento_fornecimento_is_produto(self) -> None:
+        """Credenciamento NÃO força serviço — fornecimento/Material conta como produto."""
+        cred_fornec = _notice(
+            "cred-kit",
+            "CREDENCIAMENTO DE EMPRESAS PARA FORNECIMENTO DE KITS ESCOLARES",
+            modality_name="Credenciamento",
+        )
+        cred_serv = _notice(
+            "cred-serv",
+            "Prestação de serviços especializados de instalação e manutenção",
+            modality_name="Credenciamento",
+        )
+        pregao_aq = _notice(
+            "pregao-aq",
+            "Aquisição de equipamentos de informática",
+            modality_name="Pregão - Eletrônico",
+        )
+        self.assertEqual(classify_offer_kind(cred_fornec), "produto")
+        self.assertEqual(classify_offer_kind(cred_serv), "servico")
+        self.assertEqual(classify_offer_kind(pregao_aq), "produto")
+        self.assertTrue(matches_offer_kind(cred_fornec, "produto"))
+        self.assertFalse(matches_offer_kind(cred_serv, "produto"))
+
+    def test_modality_filter_and_live_bias(self) -> None:
+        pregao = _notice("p1", "Aquisição de notebooks", modality_name="Pregão - Eletrônico")
+        cred = _notice("c1", "Credenciamento de clínicas", modality_name="Credenciamento")
+        self.assertTrue(matches_modality(pregao, "pregao_eletronico"))
+        self.assertFalse(matches_modality(cred, "pregao_eletronico"))
+        self.assertEqual(modality_code_for("pregao_eletronico"), 6)
+        self.assertEqual(modality_code_for("12"), 12)
+        filters = parse_dashboard_filters(
+            data_inicial="",
+            data_final="",
+            offer_kind="produto",
+            modality="all",
+        )
+        self.assertEqual(filters.offer_kind, "produto")
+        self.assertEqual(resolve_live_modality_code(filters), 6)
+        filters_mod = parse_dashboard_filters(
+            data_inicial="",
+            data_final="",
+            modality="credenciamento",
+        )
+        self.assertEqual(filters_mod.modality, "credenciamento")
+        self.assertEqual(resolve_live_modality_code(filters_mod), 12)
+        selected = apply_dashboard_filters(
+            [pregao, cred],
+            DashboardFilters(
+                data_inicial="",
+                data_final="",
+                status="active",
+                modality="pregao_eletronico",
+            ),
+            today=datetime(2026, 10, 22).date(),
+        )
+        self.assertEqual([n.control_number for n in selected], ["p1"])
 
     def test_parse_filters_value_and_sort(self) -> None:
         filters = parse_dashboard_filters(

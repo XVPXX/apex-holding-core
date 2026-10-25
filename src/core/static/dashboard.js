@@ -10,6 +10,7 @@
   const CAPITAL_KEY = "apex.dashboard.capitalFilter";
   const HOME_UF_KEY = "apex.dashboard.homeUf";
   const OFFER_KIND_KEY = "apex.dashboard.offerKind";
+  const MODALITY_KEY = "apex.dashboard.modality";
   const MG_STATIC_PATH = "/static/data/mg-municipalities.json";
   const UF_CHUNK_PATH = "/static/data/uf_municipalities";
   const MUNI_SUGGEST_LIMIT = 18;
@@ -83,6 +84,13 @@
     all: "Ambos",
     produto: "Só produto",
     servico: "Só serviço",
+  };
+  const MODALITY_LABELS = {
+    all: "Todas",
+    pregao_eletronico: "Pregão eletrônico",
+    dispensa: "Dispensa",
+    credenciamento: "Credenciamento",
+    concorrencia_eletronica: "Concorrência",
   };
 
   const DEFAULT_ALERT_RULES = {
@@ -163,6 +171,7 @@
     capitalCustomWrap: document.getElementById("capital-custom-wrap"),
     capitalCustomMax: document.getElementById("capital-custom-max"),
     offerKindChips: document.getElementById("offer-kind-chips"),
+    modalityChips: document.getElementById("modality-chips"),
     homeUf: document.getElementById("home-uf"),
     muniStatus: document.getElementById("muni-status"),
     radarStatus: document.getElementById("radar-status"),
@@ -516,6 +525,59 @@
     onStickyPrefsChanged();
   }
 
+  function readModality() {
+    try {
+      const raw = (localStorage.getItem(MODALITY_KEY) || "all").trim().toLowerCase();
+      return raw in MODALITY_LABELS ? raw : "all";
+    } catch {
+      return "all";
+    }
+  }
+
+  function writeModality(modality) {
+    const next = String(modality || "all").trim().toLowerCase();
+    const clean = next in MODALITY_LABELS ? next : "all";
+    localStorage.setItem(MODALITY_KEY, clean);
+    return clean;
+  }
+
+  function syncModalityChips() {
+    if (!els.modalityChips) return;
+    const active = readModality();
+    els.modalityChips.querySelectorAll(".modality-chip").forEach((chip) => {
+      const key = chip.getAttribute("data-modality") || "";
+      const on = key === active;
+      chip.classList.toggle("is-active", on);
+      chip.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+  }
+
+  function setModality(modality) {
+    writeModality(modality);
+    syncModalityChips();
+    onStickyPrefsChanged();
+  }
+
+  function formatPoolCounts(kindCounts, modalityCounts) {
+    const bits = [];
+    if (kindCounts && typeof kindCounts === "object") {
+      const p = Number(kindCounts.produto) || 0;
+      const s = Number(kindCounts.servico) || 0;
+      if (p || s) bits.push(`pool ${p} produto · ${s} serviço`);
+    }
+    if (modalityCounts && typeof modalityCounts === "object") {
+      const entries = Object.entries(modalityCounts)
+        .sort((a, b) => Number(b[1]) - Number(a[1]))
+        .slice(0, 3);
+      if (entries.length) {
+        bits.push(
+          entries.map(([name, n]) => `${name} ${n}`).join(" · ")
+        );
+      }
+    }
+    return bits.join(" · ");
+  }
+
   function syncCapitalToMaxInput() {
     const capital = readCapitalFilter();
     if (!els.maxValue) return;
@@ -530,7 +592,15 @@
     // Sticky prefs always drive the cache feed. A prior PNCP search
     // (hasLoaded) must not swallow interesse/capital/UF changes via loadBids,
     // which never sends `interests`.
+    // Exceção: modalidade PNCP / só-produto precisam do live (cache local é
+    // enviesado a Credenciamento e esconde Pregão/aquisições).
     if (activeView === "radar") {
+      const modality = readModality();
+      const offerKind = readOfferKind();
+      if ((modality && modality !== "all") || offerKind === "produto") {
+        loadBids();
+        return;
+      }
       hasLoaded = false;
       loadRadarFeed();
     } else {
@@ -1445,11 +1515,13 @@
     syncInterestChips();
     syncCapitalChips();
     syncOfferKindChips();
+    syncModalityChips();
     syncHomeUfSelect();
     syncCapitalToMaxInput();
     const interests = readInterests();
     const capital = readCapitalFilter();
     const offerKind = readOfferKind();
+    const modality = readModality();
     const homeUf = readHomeUf();
     const minVal = els.minValue ? (els.minValue.value || "").trim() : "";
     if (homeUf) {
@@ -1471,6 +1543,7 @@
     if (capital.max != null) params.set("max_value", String(capital.max));
     if (minVal) params.set("min_value", minVal);
     if (offerKind && offerKind !== "all") params.set("offer_kind", offerKind);
+    if (modality && modality !== "all") params.set("modality", modality);
     if (homeUf) params.set("uf", homeUf);
     const qs = params.toString() ? `?${params.toString()}` : "";
     if (els.radarCards) {
@@ -1493,17 +1566,26 @@
       } else {
         bits.push("sem interesse");
       }
+      if (modality && modality !== "all") {
+        bits.push(MODALITY_LABELS[modality] || modality);
+      }
       if (offerKind && offerKind !== "all") {
         bits.push(OFFER_KIND_LABELS[offerKind] || offerKind);
       }
       if (minVal) bits.push(`mín. ${money(minVal)}`);
       if (capital.max != null) bits.push(capitalFilterLabel(capital));
       if (homeUf) bits.push(`UF ${homeUf}`);
+      const poolHint = formatPoolCounts(payload.kind_counts, payload.modality_counts);
       renderRadarCards(rows, {
         title: "Feed do cache",
-        subtitle: bits.length
-          ? `Filtrado: ${bits.join(" · ")} · ${rows.length} destaque(s)`
-          : `${rows.length} destaque(s) do cache — ajuste filtros sticky`,
+        subtitle: [
+          bits.length
+            ? `Filtrado: ${bits.join(" · ")} · ${rows.length} destaque(s)`
+            : `${rows.length} destaque(s) do cache — ajuste filtros sticky`,
+          poolHint,
+        ]
+          .filter(Boolean)
+          .join(" · "),
       });
       renderMetrics({
         items: rows,
@@ -1964,6 +2046,7 @@
       syncInterestChips();
       syncCapitalChips();
       syncOfferKindChips();
+      syncModalityChips();
       syncHomeUfSelect();
       syncCapitalToMaxInput();
       if (hasLoaded) {
@@ -2108,6 +2191,8 @@
     if (maxVal) params.set("max_value", maxVal);
     const offerKind = readOfferKind();
     if (offerKind && offerKind !== "all") params.set("offer_kind", offerKind);
+    const modality = readModality();
+    if (modality && modality !== "all") params.set("modality", modality);
 
     try {
       const response = await fetch(`/api/bids?${params.toString()}`, { signal });
@@ -2143,7 +2228,17 @@
           : payload.source
             ? ` · ${payload.source}`
             : "";
-      setSummary(`${payload.matched || lastItems.length} resultado(s)${live}${truncated}`);
+      const modalityHint =
+        payload.live_modality_code != null
+          ? ` · modalidade PNCP ${payload.live_modality_code}`
+          : modality && modality !== "all"
+            ? ` · ${MODALITY_LABELS[modality] || modality}`
+            : "";
+      const poolHint = formatPoolCounts(payload.kind_counts, payload.modality_counts);
+      const poolSuffix = poolHint ? ` · ${poolHint}` : "";
+      setSummary(
+        `${payload.matched || lastItems.length} resultado(s)${live}${modalityHint}${truncated}${poolSuffix}`
+      );
       if (payload.fallback_reason) {
         const soft =
           /timeout|indispon|sqlite|cache local/i.test(
@@ -2343,6 +2438,13 @@
       const chip = event.target.closest(".offer-kind-chip");
       if (!chip || !els.offerKindChips.contains(chip)) return;
       setOfferKind(chip.getAttribute("data-kind") || "all");
+    });
+  }
+  if (els.modalityChips) {
+    els.modalityChips.addEventListener("click", (event) => {
+      const chip = event.target.closest(".modality-chip");
+      if (!chip || !els.modalityChips.contains(chip)) return;
+      setModality(chip.getAttribute("data-modality") || "all");
     });
   }
   if (els.capitalChips) {

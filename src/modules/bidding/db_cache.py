@@ -711,6 +711,7 @@ class BiddingDbCache:
         min_value: Decimal | float | int | str | None = None,
         uf: str | None = None,
         offer_kind: str | None = None,
+        modality: str | None = None,
     ) -> dict:
         """KPIs agregados do cache SQLite para o Dashboard home.
 
@@ -718,7 +719,13 @@ class BiddingDbCache:
         destaques filtrados pelos interesses (chips), teto de capital e UF
         sticky do home quando informados.
         """
-        from src.modules.bidding.dashboard import matches_offer_kind
+        from src.modules.bidding.dashboard import (
+            count_modalities,
+            count_offer_kinds,
+            matches_modality,
+            matches_offer_kind,
+            normalize_modality_filter,
+        )
         from src.modules.bidding.filters import fold_text, is_active
 
         now = today or datetime.now(BRASILIA)
@@ -727,6 +734,7 @@ class BiddingDbCache:
         cap_max = _optional_overview_max(max_value)
         cap_min = _optional_overview_max(min_value)
         kind = (offer_kind or "all").strip().casefold() or "all"
+        modality_slug = normalize_modality_filter(modality)
         uf_code = (uf or "").strip().upper()
         if uf_code in {"BR", "BRASIL", "ALL", "*"}:
             uf_code = ""
@@ -760,12 +768,16 @@ class BiddingDbCache:
                 for n in active
                 if (n.uf or "").strip().upper() == uf_code
             ]
+        # Contagens honestas do pool ativo (antes de kind/modalidade/capital).
+        kind_counts = count_offer_kinds(active)
+        modality_counts = count_modalities(active)
         relevant = [
             n
             for n in active
             if _notice_within_capital(n, cap_max)
             and _notice_above_min(n, cap_min)
             and matches_offer_kind(n, kind)
+            and matches_modality(n, modality_slug)
         ]
         total = sum(
             (n.estimated_value for n in notices if n.estimated_value is not None),
@@ -855,6 +867,9 @@ class BiddingDbCache:
             "min_value": f"{cap_min:.2f}" if cap_min is not None else None,
             "max_value": f"{cap_max:.2f}" if cap_max is not None else None,
             "offer_kind": kind if kind in ("produto", "servico") else "all",
+            "modality": modality_slug,
+            "kind_counts": kind_counts,
+            "modality_counts": modality_counts,
             "uf": uf_code or None,
             "cache_ttl_days": cache_ttl_days(),
         }
