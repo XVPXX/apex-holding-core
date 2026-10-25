@@ -3,6 +3,7 @@
   const FAVORITES_KEY = "apex.dashboard.favorites";
   const FAVORITES_META_KEY = "apex.dashboard.favorites.meta";
   const MARGINS_KEY = "apex.dashboard.margins";
+  const DETAIL_CACHE_KEY = "apex.dashboard.detail_cache";
   const SIGILOSO_LABEL = "Sigiloso (Lei 14.133)";
   /** @type {Record<string, object>} */
   let pipelineCache = {};
@@ -310,20 +311,47 @@
     if (!notice) return;
     const control = notice.control_number;
     const starred = favCache.has(control);
-    const inPipe = !!readPipeline()[control];
     if (els.favoriteBtn) {
       els.favoriteBtn.textContent = starred ? "Favorita ★" : "Favoritar";
       els.favoriteBtn.classList.toggle("is-on", starred);
     }
+    // Fluxo padrão: Radar → Favoritar → Pipeline (sem botões extras no detalhe).
     if (els.pipelineAddBtn) {
-      // Pipeline only after favorited (or already in pipeline).
-      const show = starred || inPipe;
-      els.pipelineAddBtn.hidden = !show;
-      els.pipelineAddBtn.disabled = inPipe;
-      els.pipelineAddBtn.textContent = inPipe
-        ? "Já no Pipeline"
-        : "Enviar ao Pipeline";
-      els.pipelineAddBtn.classList.toggle("is-on", inPipe);
+      els.pipelineAddBtn.hidden = true;
+    }
+    if (els.dispatchBtn) {
+      els.dispatchBtn.hidden = true;
+    }
+  }
+
+  function readDetailCache(control) {
+    if (!control) return null;
+    try {
+      const raw = JSON.parse(sessionStorage.getItem(DETAIL_CACHE_KEY) || "{}");
+      const hit = raw && raw[control];
+      return hit && typeof hit === "object" ? hit : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function writeDetailCache(control, payload) {
+    if (!control || !payload) return;
+    try {
+      const raw = JSON.parse(sessionStorage.getItem(DETAIL_CACHE_KEY) || "{}");
+      const map = raw && typeof raw === "object" ? raw : {};
+      map[control] = {
+        ...payload,
+        _cached_at: new Date().toISOString(),
+      };
+      // Keep a small LRU of detail shells for instant paint.
+      const keys = Object.keys(map);
+      if (keys.length > 24) {
+        keys.slice(0, keys.length - 24).forEach((k) => delete map[k]);
+      }
+      sessionStorage.setItem(DETAIL_CACHE_KEY, JSON.stringify(map));
+    } catch {
+      /* ignore quota */
     }
   }
 
@@ -521,6 +549,56 @@
     if (els.arbSecretBox) {
       els.arbSecretBox.hidden = !secret;
     }
+
+    const skipCogs = Boolean(data.skip_goods_cogs);
+    const natureLabel = data.viability_label || "Concessão de Espaço / Sem Custo de Insumos";
+    let concessionBox = document.getElementById("arb-concession-box");
+    if (skipCogs) {
+      if (!concessionBox && els.arbSecretBox && els.arbSecretBox.parentNode) {
+        concessionBox = document.createElement("div");
+        concessionBox.id = "arb-concession-box";
+        concessionBox.className = "arb-concession-box";
+        els.arbSecretBox.parentNode.insertBefore(
+          concessionBox,
+          els.arbSecretBox.nextSibling
+        );
+      }
+      if (concessionBox) {
+        concessionBox.hidden = false;
+        concessionBox.innerHTML = `<p class="arb-concession-title">${escapeHtml(
+          natureLabel
+        )}</p>
+          <p class="muted">Natureza do objeto não exige compra de insumos físicos.
+          Cotações de e-commerce e COGS de mercadoria foram omitidos — foque na
+          auditoria Grok (Margem &amp; Riscos) para viabilidade.</p>`;
+      }
+      if (els.arbBreakdown) els.arbBreakdown.hidden = true;
+      if (els.arbSourcesWrap) els.arbSourcesWrap.hidden = true;
+      if (els.arbCost) {
+        els.arbCost.textContent = "N/A";
+        els.arbCost.classList.add("is-empty");
+      }
+      if (els.arbCostHint) {
+        els.arbCostHint.hidden = false;
+        els.arbCostHint.textContent = "Sem custo de insumos";
+      }
+      if (els.arbMargin) els.arbMargin.textContent = "—";
+      if (els.arbViability) {
+        els.arbViability.textContent = natureLabel;
+        els.arbViability.className = "viability-pill media";
+      }
+      if (els.arbCoverage) {
+        els.arbCoverage.hidden = false;
+        els.arbCoverage.textContent =
+          "Concessão / locação / intangível — sem cotação de SKUs físicos.";
+      }
+      if (els.arbNote) {
+        els.arbNote.textContent = data.note || natureLabel;
+      }
+      return;
+    }
+    if (concessionBox) concessionBox.hidden = true;
+    if (els.arbSourcesWrap) els.arbSourcesWrap.hidden = false;
 
     if (els.arbCost) {
       els.arbCost.classList.toggle("is-empty", !hasCost);
@@ -870,10 +948,18 @@
     els.dispatchStatus.className = `dispatch-status${kind ? ` ${kind}` : ""}`;
   }
 
-  async function runAudit() {
+  async function runAudit({
+    forceRefresh = false,
+    silent = false,
+    cacheOnly = false,
+  } = {}) {
     if (!notice) return;
     els.auditPanel.hidden = false;
-    els.auditBody.innerHTML = '<p class="empty">Consultando Grok…</p>';
+    if (!silent) {
+      els.auditBody.innerHTML = forceRefresh
+        ? '<p class="empty">Consultando Grok (nova auditoria)…</p>'
+        : '<p class="empty">Carregando auditoria (cache ou Grok)…</p>';
+    }
     try {
       const response = await fetch("/api/audit", {
         method: "POST",
@@ -890,10 +976,22 @@
           budget_secret: Boolean(notice.budget_secret) || isBudgetSecret(notice),
           source_url: notice.source_url,
           matched_terms: notice.matched_terms || [],
+          force_refresh: Boolean(forceRefresh),
+          cache_only: Boolean(cacheOnly),
         }),
       });
       const payload = await response.json();
+      if (payload.cache_miss) {
+        if (silent) {
+          els.auditPanel.hidden = true;
+          return;
+        }
+      }
       if (response.status === 503 || payload.ok === false) {
+        if (silent && payload.from_cache !== true) {
+          els.auditPanel.hidden = true;
+          return;
+        }
         renderAudit({
           ok: false,
           error: payload.error || "Auditoria indisponível (503).",
@@ -907,7 +1005,18 @@
         throw new Error(payload.error || `HTTP ${response.status}`);
       }
       renderAudit({ ok: true, ...payload });
+      if (payload.from_cache) {
+        const meta = document.createElement("p");
+        meta.className = "audit-meta muted";
+        meta.textContent =
+          "Resultado do cache local (SQLite) — sem novo consumo de créditos Grok.";
+        els.auditBody.appendChild(meta);
+      }
     } catch (err) {
+      if (silent) {
+        els.auditPanel.hidden = true;
+        return;
+      }
       renderAudit({ ok: false, error: err.message || String(err) });
     }
   }
@@ -964,32 +1073,69 @@
       els.summary.textContent = "Edital não encontrado";
       return;
     }
-    if (els.summary && els.summary.textContent === "Carregando edital…") {
+    // 1) Paint instantâneo a partir do sessionStorage (shell do Radar / visita anterior).
+    const warm = readDetailCache(control);
+    if (warm) {
+      try {
+        renderDetail(warm);
+        if (els.arbNote) {
+          els.arbNote.textContent =
+            "Exibindo cache local — atualizando painel em segundo plano…";
+        }
+      } catch {
+        /* soft */
+      }
+    } else if (els.summary && /carregando/i.test(els.summary.textContent || "")) {
       els.summary.textContent = `Carregando ${control}…`;
     }
-    if (els.arbNote) {
-      els.arbNote.textContent =
-        "Buscando itens PNCP e cotação de mercado — isso pode levar alguns segundos.";
+    if (els.arbNote && !warm) {
+      els.arbNote.textContent = "Carregando do cache local…";
     }
+
     try {
+      // 2) Resposta rápida (SQLite/índice, sem consultar_itens PNCP).
       const response = await fetch(`/api/bids/${encodeURIComponent(control)}`);
       const payload = await response.json();
       if (!response.ok) {
         throw new Error(payload.error || `HTTP ${response.status}`);
       }
       renderDetail(payload);
+      writeDetailCache(control, payload);
       if (els.error) {
         els.error.hidden = true;
         els.error.textContent = "";
       }
+      // 3) Enrich em background (itens oficiais PNCP) sem travar a UI.
+      enrichDetailInBackground(control);
+      // 4) Se já existir auditoria Grok cacheada, mostra sem gastar créditos.
+      runAudit({ silent: true, cacheOnly: true }).catch(() => {});
     } catch (err) {
-      els.summary.textContent = "Edital não encontrado";
-      els.error.hidden = false;
-      els.error.textContent = err.message || String(err);
-      if (els.arbNote) {
-        els.arbNote.textContent =
-          "Falha ao carregar o painel de arbitragem. Tente recarregar a página.";
+      if (!notice) {
+        els.summary.textContent = "Edital não encontrado";
+        els.error.hidden = false;
+        els.error.textContent = err.message || String(err);
       }
+      if (els.arbNote) {
+        els.arbNote.textContent = notice
+          ? "Mantendo dados em cache — falha ao atualizar o painel."
+          : "Falha ao carregar o painel de arbitragem. Tente recarregar a página.";
+      }
+    }
+  }
+
+  async function enrichDetailInBackground(control) {
+    try {
+      const response = await fetch(
+        `/api/bids/${encodeURIComponent(control)}?enrich=1`
+      );
+      const payload = await response.json();
+      if (!response.ok) return;
+      // Só aplica se ainda estamos no mesmo edital.
+      if (!notice || notice.control_number !== control) return;
+      renderDetail(payload);
+      writeDetailCache(control, payload);
+    } catch {
+      /* soft degrade — shell rápido já está na tela */
     }
   }
 
@@ -1034,13 +1180,16 @@
     );
   }
 
-  els.auditBtn.addEventListener("click", runAudit);
-  els.dispatchBtn.addEventListener("click", runDispatch);
+  els.auditBtn.addEventListener("click", () => runAudit({ forceRefresh: false }));
   if (els.favoriteBtn) {
     els.favoriteBtn.addEventListener("click", runFavoriteToggle);
   }
-  if (els.pipelineAddBtn) {
-    els.pipelineAddBtn.addEventListener("click", runPipelineAdd);
+  // Shift+click no Auditar força nova chamada Grok (ignora cache).
+  if (els.auditBtn) {
+    els.auditBtn.addEventListener("contextmenu", (event) => {
+      event.preventDefault();
+      runAudit({ forceRefresh: true });
+    });
   }
   // Load the edital immediately — don't block on favorites/pipeline hydrate.
   loadDetail();

@@ -158,6 +158,51 @@ class BudgetSecretTests(unittest.TestCase):
         self.assertNotIn("mercadolivre", links[0].url.casefold())
         self.assertNotIn("amazon.com", links[0].url.casefold())
 
+    def test_concession_skips_goods_cogs(self) -> None:
+        from src.modules.bidding.arbitrage_engine import classify_object_nature
+        from src.modules.bidding.market_matcher import build_arbitration_panel
+
+        self.assertEqual(
+            classify_object_nature(
+                "Concessão onerosa de espaço para cafeteria no terminal"
+            ),
+            "concession",
+        )
+        panel = build_arbitration_panel(
+            BiddingNotice(
+                control_number="CONC-1",
+                object_text="Concessão onerosa de uso de espaço para lanchonete",
+                estimated_value=Decimal("120000.00"),
+            )
+        )
+        self.assertTrue(panel.skip_goods_cogs)
+        self.assertEqual(panel.object_nature, "concession")
+        self.assertIsNone(panel.estimated_acquisition_cost)
+        self.assertEqual(panel.line_items, ())
+        self.assertIn("Sem Custo de Insumos", panel.viability_label)
+
+    def test_grok_audit_cache_roundtrip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "audit.sqlite3"
+            cache = BiddingDbCache(db_path=db_path)
+            ok = cache.save_grok_audit(
+                "CTRL-AUDIT-1",
+                {
+                    "ok": True,
+                    "control_number": "CTRL-AUDIT-1",
+                    "estimated_margin_pct": "18.50",
+                    "margin_note": "cache test",
+                },
+                model_name="grok-test",
+                completion_id="cmp-1",
+            )
+            self.assertTrue(ok)
+            loaded = cache.get_grok_audit("CTRL-AUDIT-1")
+            assert loaded is not None
+            self.assertTrue(loaded.get("cached"))
+            self.assertEqual(loaded.get("estimated_margin_pct"), "18.50")
+            self.assertEqual(loaded.get("margin_note"), "cache test")
+
 
 if __name__ == "__main__":
     unittest.main()

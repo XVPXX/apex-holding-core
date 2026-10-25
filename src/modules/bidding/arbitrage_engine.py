@@ -30,6 +30,45 @@ from src.modules.bidding.market_pricing import (
 from src.modules.bidding.pncp_client import BiddingNotice, PncpLotItem
 
 ViabilityCode = Literal["alta", "media", "risco"]
+ObjectNature = Literal["goods", "concession", "rental", "license", "intangible_service"]
+
+# Concessão / locação / permissão / intangíveis — sem COGS de mercadoria.
+# Hints já em forma folded (sem acento) para casar com fold_text().
+_CONCESSION_HINTS = (
+    "concessao onerosa",
+    "concessao de uso",
+    "concessao de espaco",
+    "concessao de espaco publico",
+    "permissao de uso",
+    "cessao de uso",
+    "exploracao comercial",
+    "espaco para cafeteria",
+    "cantina",
+    "lanchonete",
+    "box comercial",
+    "ponto comercial",
+)
+_RENTAL_HINTS = (
+    "locacao de imovel",
+    "locacao de espaco",
+    "locacao de sala",
+    "aluguel de imovel",
+    "aluguel de espaco",
+    "arrendamento",
+)
+_LICENSE_HINTS = (
+    "licenca de uso de software",
+    "licenciamento de software",
+    "assinatura de software",
+    "saas",
+    "software as a service",
+)
+_INTANGIBLE_HINTS = (
+    "credenciamento",
+    "chamamento publico",
+    "permissionario",
+    "outorga",
+)
 
 VIABILITY_HIGH_PCT = Decimal("20")
 VIABILITY_MEDIUM_PCT = Decimal("10")
@@ -122,6 +161,70 @@ class ArbitrageResult(BaseModel):
     budget_secret: bool = False
     target_margin_pct: Decimal | None = None
     suggested_bid_value: Decimal | None = None
+    object_nature: ObjectNature = "goods"
+    skip_goods_cogs: bool = False
+
+
+def classify_object_nature(
+    object_text: str,
+    *,
+    modality_name: str = "",
+    complementary_info: str = "",
+) -> ObjectNature:
+    """Classifica a natureza do objeto antes de cotar mercadorias.
+
+    Concessão / locação / permissão / intangíveis → sem busca B2C nem COGS.
+    """
+    blob = fold_text(
+        " ".join(
+            part
+            for part in (object_text or "", complementary_info or "", modality_name or "")
+            if part
+        )
+    )
+    if not blob:
+        return "goods"
+    if any(hint in blob for hint in _CONCESSION_HINTS):
+        return "concession"
+    if any(hint in blob for hint in _RENTAL_HINTS):
+        return "rental"
+    if any(hint in blob for hint in _LICENSE_HINTS):
+        return "license"
+    if any(hint in blob for hint in _INTANGIBLE_HINTS) and not any(
+        token in blob
+        for token in (
+            "aquisicao",
+            "fornecimento",
+            "compra de",
+            "equipamento",
+            "material",
+        )
+    ):
+        return "intangible_service"
+    # Locação genérica de espaço (sem "de serviço")
+    if ("locacao" in blob or "aluguel" in blob) and any(
+        tok in blob for tok in ("espaco", "imovel", "sala", "area")
+    ):
+        return "rental"
+    if "concessao" in blob or "permissao de uso" in blob:
+        return "concession"
+    return "goods"
+
+
+def nature_skips_goods_cogs(nature: ObjectNature) -> bool:
+    return nature != "goods"
+
+
+def nature_viability_label(nature: ObjectNature) -> str:
+    if nature == "concession":
+        return "Concessão de Espaço / Sem Custo de Insumos"
+    if nature == "rental":
+        return "Locação / Sem Custo de Insumos"
+    if nature == "license":
+        return "Licença / Sem COGS de mercadoria"
+    if nature == "intangible_service":
+        return "Serviço intangível / Sem COGS de mercadoria"
+    return VIABILITY_LABELS["risco"]
 
 
 def compute_item_margin_pct(
@@ -390,6 +493,36 @@ def evaluate_lot_arbitrage(
     Sem itens oficiais, a agregada é a média ponderada das margens das
     linhas cotadas (pelo valor estimado de cada linha).
     """
+    nature = classify_object_nature(
+        notice.object_text,
+        modality_name=getattr(notice, "modality_name", "") or "",
+        complementary_info=getattr(notice, "complementary_info", "") or "",
+    )
+    if nature_skips_goods_cogs(nature):
+        label = nature_viability_label(nature)
+        edital = notice.estimated_value
+        if edital is not None and edital <= 0:
+            edital = None
+        return ArbitrageResult(
+            line_items=(),
+            estimated_gross_margin_pct=None,
+            estimated_acquisition_cost=None,
+            max_bid_value=edital,
+            priced_estimated_total=None,
+            viability="media",
+            viability_label=label,
+            note=(
+                f"{label}. Natureza do objeto = {nature}: não há compra de "
+                "insumos físicos — cotações KaBuM/Amazon/ML e COGS de "
+                "mercadoria foram omitidos. Use a auditoria Grok para "
+                "viabilidade econômica da concessão/locação/serviço."
+            ),
+            market_sources=(),
+            budget_secret=bool(getattr(notice, "budget_secret", False)),
+            object_nature=nature,
+            skip_goods_cogs=True,
+        )
+
     lines = isolate_lot_items(
         notice.object_text,
         lot_estimated_value=notice.estimated_value,
@@ -537,6 +670,8 @@ def evaluate_lot_arbitrage(
         budget_secret=notice_secret,
         target_margin_pct=target_margin if notice_secret else None,
         suggested_bid_value=suggested_bid,
+        object_nature=nature,
+        skip_goods_cogs=False,
     )
 
 

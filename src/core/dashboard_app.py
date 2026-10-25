@@ -600,6 +600,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         mode = self.dashboard_mode
         if mode_param:
             mode = resolve_dashboard_mode(mode_param)
+        enrich_raw = (_first(query, "enrich", "") or "").strip().casefold()
+        fetch_official = enrich_raw in {"1", "true", "yes", "on", "enrich"}
         try:
             detail = load_notice_detail(
                 control,
@@ -608,6 +610,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 data_inicial=_first(query, "data_inicial", "") or None,
                 data_final=_first(query, "data_final", "") or None,
                 grok_client=self._optional_grok(),
+                fetch_official_items=fetch_official,
             )
         except (PncpRateLimitError, PncpConnectionError) as exc:
             self._send_json(
@@ -623,13 +626,51 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 status = _pncp_failure_status(exc)
             self._send_json({"error": message, "ok": False}, status=status)
             return
-        self._send_json(detail.model_dump(mode="json"))
+        body = detail.model_dump(mode="json")
+        body["enriched"] = fetch_official
+        self._send_json(body)
 
     def _handle_audit(self) -> None:
-        """Analisar Margem: arbitrage local + Grok JSON estruturado (503 sem chave)."""
+        """Analisar Margem: cache SQLite por controle → senão Grok (503 sem chave)."""
         payload = self._read_json_body()
         notice = notice_from_audit_payload(payload)
         market = _optional_decimal(payload.get("market_estimate"))
+        force_raw = payload.get("force_refresh")
+        force_refresh = force_raw is True or str(force_raw or "").strip().casefold() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }
+        cache_only_raw = payload.get("cache_only")
+        cache_only = cache_only_raw is True or str(
+            cache_only_raw or ""
+        ).strip().casefold() in {"1", "true", "yes", "on"}
+
+        # Cache hit: devolve auditoria persistida sem gastar créditos Grok.
+        if not force_refresh:
+            try:
+                cached = BiddingDbCache().get_grok_audit(notice.control_number)
+            except Exception as exc:  # pragma: no cover
+                LOGGER.debug("audit.cache_read_failed error=%s", exc)
+                cached = None
+            if cached and cached.get("ok") is not False:
+                cached["from_cache"] = True
+                self._send_json(cached, status=200)
+                return
+            if cache_only:
+                self._send_json(
+                    {
+                        "ok": False,
+                        "cache_miss": True,
+                        "from_cache": False,
+                        "control_number": notice.control_number,
+                        "error": "Nenhuma auditoria Grok em cache para este edital.",
+                    },
+                    status=200,
+                )
+                return
+
         try:
             client = self._build_grok()
         except SettingsError as exc:
@@ -652,15 +693,33 @@ class DashboardHandler(BaseHTTPRequestHandler):
         arb_summary = ""
         try:
             official_items = None
+            skip_cogs = False
             try:
-                from src.modules.bidding.pncp_client import parse_control_number
+                from src.modules.bidding.arbitrage_engine import (
+                    classify_object_nature,
+                    nature_skips_goods_cogs,
+                )
 
-                parsed = parse_control_number(notice.control_number)
-                if parsed is not None:
-                    client_pncp = self.pncp_client or PncpClient(use_cache=True)
-                    official_items = client_pncp.consultar_itens(notice.control_number)
-            except Exception as exc:  # pragma: no cover - soft
-                LOGGER.debug("audit.official_items_skip error=%s", exc)
+                nature = classify_object_nature(
+                    notice.object_text,
+                    modality_name=notice.modality_name or "",
+                    complementary_info=notice.complementary_info or "",
+                )
+                skip_cogs = nature_skips_goods_cogs(nature)
+            except Exception:  # pragma: no cover
+                skip_cogs = False
+            if not skip_cogs:
+                try:
+                    from src.modules.bidding.pncp_client import parse_control_number
+
+                    parsed = parse_control_number(notice.control_number)
+                    if parsed is not None:
+                        client_pncp = self.pncp_client or PncpClient(use_cache=True)
+                        official_items = client_pncp.consultar_itens(
+                            notice.control_number
+                        )
+                except Exception as exc:  # pragma: no cover - soft
+                    LOGGER.debug("audit.official_items_skip error=%s", exc)
             local_panel = build_arbitration_panel(
                 notice,
                 market_estimate=market,
@@ -680,6 +739,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             arb_summary = (
                 f"viabilidade={local_panel.viability_label}; "
                 f"margem_lote={local_margin}; custo={local_cost}; "
+                f"natureza={getattr(local_panel, 'object_nature', 'goods')}; "
                 + "; ".join(line_bits)
             )
         except Exception as exc:
@@ -713,10 +773,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
         body = audit.model_dump(mode="json")
         if audit.ok:
             panel = arbitration_from_audit(notice, audit)
-            if local_panel is not None and local_panel.line_items:
-                # Prefer local line breakdown when available
+            if local_panel is not None and (
+                local_panel.line_items or getattr(local_panel, "skip_goods_cogs", False)
+            ):
+                # Prefer local line breakdown / concession skip when available
                 merged = panel_to_dict(local_panel)
-                # Overlay Grok-enriched fields on the response root; keep panel local.
                 body["arbitration"] = merged
             else:
                 body["arbitration"] = panel_to_dict(panel)
@@ -726,6 +787,17 @@ class DashboardHandler(BaseHTTPRequestHandler):
             )
             body["arbitration"] = panel_to_dict(panel)
         body["unified"] = True
+        body["from_cache"] = False
+        if audit.ok:
+            try:
+                BiddingDbCache().save_grok_audit(
+                    notice.control_number,
+                    body,
+                    model_name=str(body.get("model") or ""),
+                    completion_id=str(body.get("completion_id") or ""),
+                )
+            except Exception as exc:  # pragma: no cover
+                LOGGER.warning("audit.cache_write_failed error=%s", exc)
         status = 200 if audit.ok else 502
         self._send_json(body, status=status)
 

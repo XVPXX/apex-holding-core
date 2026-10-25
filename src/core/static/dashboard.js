@@ -177,8 +177,10 @@
     radarStatus: document.getElementById("radar-status"),
     radarError: document.getElementById("radar-error"),
     radarCards: document.getElementById("radar-cards"),
+    radarFeed: document.getElementById("radar-feed"),
     radarFeedSub: document.getElementById("radar-feed-sub"),
     radarFeedTitle: document.getElementById("radar-feed-title"),
+    radarFeedKicker: document.getElementById("radar-feed-kicker"),
     radarRefreshFeed: document.getElementById("radar-refresh-feed"),
     ufTrigger: document.getElementById("uf-trigger"),
     ufSuggest: document.getElementById("uf-suggest"),
@@ -1512,6 +1514,23 @@
     </article>`;
   }
 
+  function setRadarFeedMode(mode, meta) {
+    const isSearch = mode === "search";
+    if (els.radarFeed) {
+      els.radarFeed.dataset.feedMode = isSearch ? "search" : "cache";
+    }
+    if (els.radarFeedKicker) {
+      els.radarFeedKicker.textContent = isSearch
+        ? "Busca PNCP"
+        : "Cache local";
+    }
+    if (els.radarFeedTitle) {
+      els.radarFeedTitle.textContent =
+        (meta && meta.title) ||
+        (isSearch ? "Resultados da busca PNCP" : "Feed do cache");
+    }
+  }
+
   function renderRadarCards(items, meta) {
     if (!els.radarCards) return;
     const favs = readFavorites();
@@ -1523,10 +1542,10 @@
           ? `${rows.length} oportunidade(s)`
           : "Ajuste filtros sticky ou busque no PNCP");
     }
-    if (els.radarFeedTitle) {
-      els.radarFeedTitle.textContent =
-        (meta && meta.title) || (hasLoaded ? "Resultados da busca" : "Feed do cache");
-    }
+    setRadarFeedMode(
+      (meta && meta.mode) || (hasLoaded ? "search" : "cache"),
+      meta
+    );
     if (!rows.length) {
       els.radarCards.innerHTML = `<p class="empty">${
         hasLoaded
@@ -1542,7 +1561,30 @@
 
   function renderRows(items) {
     const favs = readFavorites();
-    renderRadarCards(items);
+    renderRadarCards(items, {
+      mode: hasLoaded ? "search" : "cache",
+      title: hasLoaded ? "Resultados da busca PNCP" : "Feed do cache",
+      subtitle: hasLoaded
+        ? `${(items || []).length} resultado(s) da busca — separado do feed do cache`
+        : undefined,
+    });
+    // Stash shells for instant detail paint.
+    (items || []).forEach((item) => {
+      if (!item || !item.control_number) return;
+      try {
+        const key = "apex.dashboard.detail_cache";
+        const raw = JSON.parse(sessionStorage.getItem(key) || "{}");
+        const map = raw && typeof raw === "object" ? raw : {};
+        map[item.control_number] = {
+          ...item,
+          arbitration: item.arbitration || {},
+          _cached_at: new Date().toISOString(),
+        };
+        sessionStorage.setItem(key, JSON.stringify(map));
+      } catch {
+        /* ignore */
+      }
+    });
     if (!els.body) return;
     if (!items.length) {
       els.body.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">${
@@ -1619,6 +1661,7 @@
       if (homeUf) bits.push(`UF ${homeUf}`);
       const poolHint = formatPoolCounts(payload.kind_counts, payload.modality_counts);
       renderRadarCards(rows, {
+        mode: "cache",
         title: "Feed do cache",
         subtitle: [
           bits.length
@@ -2192,10 +2235,14 @@
       els.radarStatus.hidden = false;
       els.radarStatus.className = "radar-status is-loading";
       els.radarStatus.innerHTML = `<span class="live-fetch-spinner" aria-hidden="true"></span>
-        <span>${LIVE_PNCP_MSG}</span>`;
+        <span>${LIVE_PNCP_MSG} — o feed do cache permanece abaixo até a busca concluir.</span>`;
     }
-    if (els.radarCards) {
-      els.radarCards.innerHTML = `<p class="empty"><span class="live-fetch-spinner" aria-hidden="true"></span> ${LIVE_PNCP_MSG}</p>`;
+    // Não limpa o feed do cache: evita sobrepor/apagar o espaço principal.
+    if (els.radarFeed) {
+      els.radarFeed.dataset.feedMode = "cache";
+    }
+    if (els.radarFeedKicker) {
+      els.radarFeedKicker.textContent = "Cache local (aguardando PNCP)";
     }
     if (!els.body) return;
     els.body.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">

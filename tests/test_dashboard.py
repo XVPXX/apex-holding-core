@@ -1100,7 +1100,9 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("metric-matched", html)
         self.assertIn("radar-metrics-top", html)
         self.assertIn("Buscar no PNCP", html)
-        self.assertIn("Atualizar feed", html)
+        self.assertIn("Atualizar feed do cache", html)
+        self.assertIn("radar-search-actions", html)
+        self.assertIn('data-feed-mode="cache"', html)
         self.assertIn("radar-refresh-feed", html)
         self.assertIn("search-chips", html)
         self.assertNotIn("Dashboard vazio", html)
@@ -1301,12 +1303,13 @@ class DashboardHttpTests(unittest.TestCase):
         html = body.decode("utf-8")
         self.assertIn("Auditar Edital", html)
         self.assertIn("Resumo do lote", html)
-        self.assertIn("Despachar para o Slack", html)
+        self.assertNotIn("Despachar para o Slack", html)
         self.assertIn("Favoritar", html)
-        self.assertIn("Enviar ao Pipeline", html)
+        self.assertNotIn("Enviar ao Pipeline", html)
+        self.assertNotIn("Mais ações", html)
         self.assertIn("detail-action-bar", html)
+        self.assertIn("detail-pncp-cta", html)
         self.assertIn("favorite-btn", html)
-        self.assertIn("pipeline-add-btn", html)
         self.assertIn("arb-accordion", html)
         self.assertIn("oficiais", html.casefold())
         self.assertIn("menor preço encontrado", html.casefold())
@@ -1335,6 +1338,10 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("sumOrganTotals", detail_js)
         self.assertIn("suggested_bid_value", detail_js)
         self.assertIn("target_margin_pct", detail_js)
+        self.assertIn("skip_goods_cogs", detail_js)
+        self.assertIn("DETAIL_CACHE_KEY", detail_js)
+        self.assertIn("enrichDetailInBackground", detail_js)
+        self.assertIn("cache_only", detail_js)
         self.assertNotIn("manual-anchor", detail_js)
         self.assertNotIn("MANUAL_ANCHORS_KEY", detail_js)
         self.assertNotIn("kabum.com.br", detail_js.casefold())
@@ -1756,13 +1763,39 @@ class DashboardHttpTests(unittest.TestCase):
         status, payload, _ = self._request(
             "/api/audit",
             method="POST",
-            body={"control_number": "PNCP-9", "object_text": "notebook"},
+            body={
+                "control_number": "PNCP-9-NOKEY",
+                "object_text": "notebook",
+                "force_refresh": True,
+            },
             grok_factory=boom,
         )
         self.assertEqual(status, 503)
         assert isinstance(payload, dict)
         self.assertFalse(payload["ok"])
         self.assertIn("XAI_API_KEY", payload["error"])
+
+    def test_audit_cache_only_miss_does_not_call_grok(self) -> None:
+        called = {"n": 0}
+
+        def boom():
+            called["n"] += 1
+            raise SettingsError("XAI_API_KEY não está definida no ambiente.")
+
+        status, payload, _ = self._request(
+            "/api/audit",
+            method="POST",
+            body={
+                "control_number": "PNCP-CACHE-MISS-ONLY",
+                "object_text": "notebook",
+                "cache_only": True,
+            },
+            grok_factory=boom,
+        )
+        self.assertEqual(status, 200)
+        assert isinstance(payload, dict)
+        self.assertTrue(payload.get("cache_miss"))
+        self.assertEqual(called["n"], 0)
 
     def test_dispatch_endpoint_mocked_webhook(self) -> None:
         calls: list[dict] = []
