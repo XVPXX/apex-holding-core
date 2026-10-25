@@ -117,35 +117,42 @@
         </div>
       </section>
 
-      <section class="detail-actions" aria-label="Ações do edital">
-        <button type="button" class="row-cta primary gold-interactive" id="favorite-btn">
-          Adicionar às Favoritas
-        </button>
-        <button
-          type="button"
-          class="row-cta secondary"
-          id="pipeline-add-btn"
-          hidden
-          title="Disponível após favoritar"
-        >
-          Enviar ao Pipeline
-        </button>
-        <a
-          id="pncp-link"
-          class="row-cta secondary"
-          href="#"
-          target="_blank"
-          rel="noopener noreferrer"
-          hidden
-        >
-          Abrir no PNCP
-        </a>
-        <button type="button" class="row-cta secondary" id="audit-btn">
-          Auditar Edital &amp; Margem
-        </button>
-        <button type="button" class="row-cta ghost" id="dispatch-btn">
-          Despachar para o Slack
-        </button>
+      <section class="detail-action-bar glass" aria-label="Ações do edital">
+        <div class="detail-actions-primary">
+          <button type="button" class="row-cta primary gold-interactive" id="audit-btn">
+            Auditar Edital &amp; Margem
+          </button>
+          <button type="button" class="row-cta primary gold-interactive" id="favorite-btn">
+            Favoritar
+          </button>
+          <a
+            id="pncp-link"
+            class="row-cta secondary"
+            href="#"
+            target="_blank"
+            rel="noopener noreferrer"
+            hidden
+          >
+            Abrir no PNCP
+          </a>
+        </div>
+        <details class="detail-actions-more">
+          <summary>Mais ações</summary>
+          <div class="detail-actions-menu" role="menu">
+            <button
+              type="button"
+              class="row-cta secondary"
+              id="pipeline-add-btn"
+              hidden
+              title="Disponível após favoritar"
+            >
+              Enviar ao Pipeline
+            </button>
+            <button type="button" class="row-cta ghost" id="dispatch-btn">
+              Despachar para o Slack
+            </button>
+          </div>
+        </details>
       </section>
       <p id="pipeline-status" class="dispatch-status" hidden aria-live="polite"></p>
       <p id="dispatch-status" class="dispatch-status" hidden aria-live="polite"></p>

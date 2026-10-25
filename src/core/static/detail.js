@@ -292,9 +292,7 @@
     const starred = favCache.has(control);
     const inPipe = !!readPipeline()[control];
     if (els.favoriteBtn) {
-      els.favoriteBtn.textContent = starred
-        ? "Nas Favoritas"
-        : "Adicionar às Favoritas";
+      els.favoriteBtn.textContent = starred ? "Favorita ★" : "Favoritar";
       els.favoriteBtn.classList.toggle("is-on", starred);
     }
     if (els.pipelineAddBtn) {
@@ -303,7 +301,7 @@
       els.pipelineAddBtn.hidden = !show;
       els.pipelineAddBtn.disabled = inPipe;
       els.pipelineAddBtn.textContent = inPipe
-        ? "No Pipeline (Oportunidades)"
+        ? "Já no Pipeline"
         : "Enviar ao Pipeline";
       els.pipelineAddBtn.classList.toggle("is-on", inPipe);
     }
@@ -331,7 +329,36 @@
     return has ? sum : null;
   }
 
-  function renderItemAccordion(lines) {
+  function cleanMarketQuery(raw) {
+    let text = String(raw || "").replace(/\s+/g, " ").trim();
+    if (!text) return "";
+    text = text
+      .replace(/\[licitanet\]/gi, " ")
+      .replace(/\b(credenciamento|registro de pre[cç]os?|preg[aã]o eletr[oô]nico)\b/gi, " ")
+      .replace(/\b(contrata[cç][aã]o de empresa(s)? especializada(s)?( na| no| em)?)\b/gi, " ")
+      .replace(/\b(aquisi[cç][aã]o de|fornecimento de|compra de)\b/gi, " ")
+      .replace(/[|;]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    // Prefer head before long CATMAT noise / parentheses dump.
+    const head = text.split(/\s[-–:]\s/)[0].trim() || text;
+    return head.length > 72 ? `${head.slice(0, 69)}…` : head;
+  }
+
+  function rebuildMarketSearchUrl(store, query) {
+    const q = cleanMarketQuery(query);
+    if (!q) return "";
+    const enc = encodeURIComponent(q);
+    const name = String(store || "").toLowerCase();
+    if (name.includes("kabum")) return `https://www.kabum.com.br/busca/${enc}`;
+    if (name.includes("amazon")) return `https://www.amazon.com.br/s?k=${enc}`;
+    if (name.includes("mercado")) {
+      return `https://lista.mercadolivre.com.br/${enc.replace(/%20/g, "-")}`;
+    }
+    return "";
+  }
+
+  function renderItemAccordion(lines, { showMarketKpis = true } = {}) {
     if (!els.arbLines) return;
     if (!lines.length) {
       els.arbLines.innerHTML =
@@ -354,18 +381,22 @@
             : item.estimated_line_value
         );
         const hasMarket = item.unit_cost != null || item.line_total != null;
-        const marketUnit = hasMarket ? money(item.unit_cost) : "Sem cotação";
-        const marketTotal = hasMarket ? money(item.line_total) : "Sem cotação";
         const mPct =
-          item.margin_pct != null ? pct(item.margin_pct) : "Sem cotação";
+          item.margin_pct != null ? pct(item.margin_pct) : null;
         const open = idx === 0 ? " open" : "";
         const pricedClass = hasMarket ? "" : " is-unpriced";
+        const marketBlock =
+          showMarketKpis && hasMarket
+            ? `<div><dt>Unit. mercado</dt><dd>${escapeHtml(money(item.unit_cost))}</dd></div>
+              <div><dt>Total mercado</dt><dd>${escapeHtml(money(item.line_total))}</dd></div>
+              <div><dt>Margem</dt><dd>${escapeHtml(mPct || "—")}</dd></div>`
+            : "";
         return `<details class="arb-item${pricedClass}" role="listitem"${open}>
           <summary>
             <span class="arb-item-title" title="${escapeHtml(name)}">${escapeHtml(short)}</span>
-            <span class="arb-item-meta">${escapeHtml(String(qty))} un. · ${escapeHtml(
-              hasMarket ? `margem ${mPct}` : "sem cotação de mercado"
-            )}</span>
+            <span class="arb-item-meta">${escapeHtml(String(qty))} un.${
+              hasMarket && mPct ? ` · margem ${escapeHtml(mPct)}` : ""
+            }</span>
           </summary>
           <div class="arb-item-body">
             <p class="arb-item-full">${escapeHtml(name)}</p>
@@ -373,9 +404,7 @@
               <div><dt>Qtd</dt><dd>${escapeHtml(String(qty))}</dd></div>
               <div><dt>Unit. órgão</dt><dd>${escapeHtml(organUnit)}</dd></div>
               <div><dt>Total órgão</dt><dd>${escapeHtml(organTotal)}</dd></div>
-              <div><dt>Unit. mercado</dt><dd class="${hasMarket ? "" : "is-empty"}">${escapeHtml(marketUnit)}</dd></div>
-              <div><dt>Total mercado</dt><dd class="${hasMarket ? "" : "is-empty"}">${escapeHtml(marketTotal)}</dd></div>
-              <div><dt>Margem</dt><dd class="${hasMarket ? "" : "is-empty"}">${escapeHtml(mPct)}</dd></div>
+              ${marketBlock}
             </dl>
           </div>
         </details>`;
@@ -464,33 +493,51 @@
 
     const noteBits = [];
     if (data.note) noteBits.push(data.note);
-    if (!hasCost && lines.length) {
-      noteBits.push(
-        "Custo Total Itens fica em “Sem cotação” até haver match no catálogo Apex ou auditoria Grok."
-      );
-    }
     els.arbNote.textContent = noteBits.join(" ");
 
     const hasBreakdown = lines.length > 0 || sources.length > 0;
     if (els.arbBreakdown) {
       els.arbBreakdown.hidden = !hasBreakdown;
     }
-    renderItemAccordion(lines);
+
+    const allUnpriced = lines.length > 0 && pricedCount === 0 && !hasCost;
+    let emptyCta = "";
+    if (allUnpriced) {
+      emptyCta = `<div class="arb-empty-quote" role="status">
+        <p class="arb-empty-title">Sem cotação de mercado</p>
+        <p class="muted">Nenhum item tem preço de catálogo vinculado. Rode a auditoria de custo ou use as buscas abaixo.</p>
+        <button type="button" class="row-cta primary gold-interactive" id="arb-audit-cta">
+          Executar Auditoria de Custo
+        </button>
+      </div>`;
+    }
+
+    renderItemAccordion(lines, { showMarketKpis: !allUnpriced });
+    if (els.arbLines && emptyCta) {
+      els.arbLines.insertAdjacentHTML("afterbegin", emptyCta);
+      const cta = document.getElementById("arb-audit-cta");
+      if (cta && els.auditBtn) {
+        cta.addEventListener("click", () => els.auditBtn.click());
+      }
+    }
+
     if (els.arbSources) {
       els.arbSources.innerHTML = sources.length
         ? sources
             .map((src) => {
               const store = src.store_name || "Fonte";
-              const price = money(src.unit_price_estimate);
-              const href = src.url || "#";
-              const q = src.query_string || src.product_key || "";
+              const rawQ = src.query_string || src.product_key || "";
+              const q = cleanMarketQuery(rawQ);
+              const rebuilt = rebuildMarketSearchUrl(store, q);
+              const href = rebuilt || src.url || "#";
               const priced =
                 src.unit_price_estimate != null &&
                 Number(src.unit_price_estimate) > 0;
+              const price = money(src.unit_price_estimate);
               return `<li>
-            <a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(store)}</a>
-            <span class="src-meta">${escapeHtml(q)}${
-              priced ? ` · est. ${escapeHtml(price)}` : " · abrir busca"
+            <a class="market-search-link" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(store)}</a>
+            <span class="src-meta">${escapeHtml(q || "busca")}${
+              priced ? ` · est. ${escapeHtml(price)}` : ""
             }</span>
           </li>`;
             })
@@ -498,8 +545,7 @@
         : '<li class="muted">Nenhum link de busca gerado para este objeto.</li>';
     }
     if (els.arbSourcesWrap) {
-      // Open sources when market cost is missing so the user sees next steps.
-      els.arbSourcesWrap.open = !hasCost && sources.length > 0;
+      els.arbSourcesWrap.open = !hasCost && (sources.length > 0 || allUnpriced);
     }
   }
 

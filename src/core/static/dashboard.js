@@ -264,6 +264,22 @@
     return when || "—";
   }
 
+  function isCriticalClose(item) {
+    const secs = Number(item && item.seconds_remaining);
+    if (Number.isFinite(secs) && secs >= 0) return secs < 86400;
+    const label = String((item && item.countdown_label) || "").toLowerCase();
+    return /\b(\d+)\s*h\b/.test(label) || /menos de|hoje|minut/.test(label);
+  }
+
+  function countdownBadgeHtml(item) {
+    const label = String((item && item.countdown_label) || "").trim();
+    if (!label || label === "—") return "";
+    const critical = isCriticalClose(item);
+    return `<span class="countdown-badge${critical ? " is-critical" : ""}">${escapeHtml(
+      label
+    )}</span>`;
+  }
+
   function formatSync(iso) {
     if (!iso) return "Última sincronização: —";
     try {
@@ -765,8 +781,7 @@
       els.muniStatus.hidden = true;
       els.muniStatus.textContent = "";
       if (els.municipality) {
-        els.municipality.placeholder =
-          "Selecione a UF, depois digite o município…";
+        els.municipality.placeholder = "Cidade…";
       }
       return;
     }
@@ -1435,36 +1450,28 @@
     const path =
       item.detail_path || `/bidding/${encodeURIComponent(control)}`;
     const place =
-      [item.municipality, item.uf].filter(Boolean).join(" · ") || "Local não informado";
+      [item.municipality, item.uf].filter(Boolean).join(" – ") || "—";
     const agency = item.agency_name || "Órgão não informado";
     const preview = truncateText(
       item.object_preview || item.executive_summary || item.object_text || "",
-      220
+      110
     );
-    const statusClass = item.status === "closed" ? "closed" : "active";
-    const statusLabel = item.status === "closed" ? "Encerrada" : "Ativa";
-    const close = formatClose(item.proposal_close_at, item.countdown_label);
+    const badge = countdownBadgeHtml(item);
     return `<article class="opp-card glass" data-control="${escapeHtml(control)}">
-      <a class="opp-place" href="${escapeHtml(path)}">${escapeHtml(place)}</a>
-      <p class="opp-agency" title="${escapeHtml(agency)}">${escapeHtml(agency)}</p>
+      <div class="opp-card-top">
+        <p class="opp-agency" title="${escapeHtml(agency)}">${escapeHtml(agency)}</p>
+        ${badge}
+      </div>
+      <p class="opp-place">${escapeHtml(place)}</p>
       <a class="opp-summary" href="${escapeHtml(path)}" title="${escapeHtml(
         item.object_preview || item.executive_summary || item.object_text || ""
       )}">${
         preview
           ? escapeHtml(preview)
-          : '<span class="muted">Sem resumo do objeto — abra o edital.</span>'
+          : '<span class="muted">Sem resumo — abrir edital</span>'
       }</a>
       <div class="opp-meta">
         <span class="opp-value">${escapeHtml(money(item.estimated_value))}</span>
-        <span class="opp-close">${escapeHtml(close || "—")}</span>
-        <span class="badge ${statusClass}">${statusLabel}</span>
-        ${
-          control
-            ? `<span class="opp-control muted" title="Controle">${escapeHtml(
-                truncateText(control, 28)
-              )}</span>`
-            : ""
-        }
       </div>
       <div class="opp-actions row-actions">${rowActionsHtml(item, favs, "radar")}</div>
     </article>`;
@@ -1621,17 +1628,57 @@
     if (!els.favoritesBody) return;
     const rows = favoriteItemsFromStorage();
     const favs = readFavorites();
+    const emptyEl = document.getElementById("favorites-empty");
+    const tableWrap = document.getElementById("favorites-table-wrap");
     if (!rows.length) {
-      els.favoritesBody.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">
-        Nenhuma favorita ainda. No Radar, use <strong>Favoritar</strong> nos editais.
-      </td></tr>`;
-      setSummary("0 favorito(s) · servidor");
+      els.favoritesBody.innerHTML = "";
+      if (emptyEl) emptyEl.hidden = false;
+      if (tableWrap) tableWrap.hidden = true;
+      setSummary("0 favorito(s)");
       return;
     }
+    if (emptyEl) emptyEl.hidden = true;
+    if (tableWrap) tableWrap.hidden = false;
     els.favoritesBody.innerHTML = rows
-      .map((item) => rowHtml(item, favs, "favorites"))
+      .map((item) => favoritesRowHtml(item, favs))
       .join("");
-    setSummary(`${rows.length} favorito(s) · servidor`);
+    setSummary(`${rows.length} favorito(s)`);
+  }
+
+  function favoritesRowHtml(item, favs) {
+    const control = item.control_number || "";
+    const path =
+      item.detail_path || `/bidding/${encodeURIComponent(control)}`;
+    const summary = truncateText(
+      item.executive_summary || item.object_preview || item.object_text || "",
+      96
+    );
+    const starred = favs.has(control);
+    const place = item.municipality || "—";
+    const badge = countdownBadgeHtml(item);
+    return `<tr data-control="${escapeHtml(control)}">
+      <td class="fav-col">
+        <button type="button" class="fav-btn${starred ? " is-on" : ""}" data-fav="${escapeHtml(control)}" aria-pressed="${starred ? "true" : "false"}">${starred ? "★" : "☆"}</button>
+      </td>
+      <td class="summary col-summary">
+        <a class="control-link" href="${escapeHtml(path)}">${escapeHtml(summary || "—")}</a>
+      </td>
+      <td class="agency-cell col-agency" title="${escapeHtml(item.agency_name || "")}">${escapeHtml(item.agency_name || "—")}</td>
+      <td class="col-uf">${escapeHtml(item.uf || "—")}</td>
+      <td class="col-muni">${escapeHtml(place)}</td>
+      <td class="col-value">${escapeHtml(money(item.estimated_value))}</td>
+      <td class="col-close">${badge || escapeHtml(formatClose(item.proposal_close_at, item.countdown_label))}</td>
+      <td class="col-action"><div class="row-actions">${rowActionsHtml(item, favs, "favorites")}</div></td>
+    </tr>`;
+  }
+
+  function pipelineStageOptions(current) {
+    return PIPELINE_STAGES.map((stage) => {
+      const selected = stage === current ? " selected" : "";
+      return `<option value="${escapeHtml(stage)}"${selected}>${escapeHtml(
+        PIPELINE_LABELS[stage] || stage
+      )}</option>`;
+    }).join("");
   }
 
   function renderPipeline() {
@@ -1652,57 +1699,41 @@
 
     function cardsHtml(list, stage) {
       if (!list.length) {
-        return '<p class="kanban-empty">Nenhum pregão nesta etapa.</p>';
+        return '<p class="kanban-empty">Vazio</p>';
       }
       return list
         .map((entry) => {
           const control = entry.control_number || "";
           const path =
             entry.detail_path || `/bidding/${encodeURIComponent(control)}`;
-          const stageIdx = PIPELINE_STAGES.indexOf(stage);
-          const forward = PIPELINE_STAGES.slice(stageIdx + 1, stageIdx + 3);
-          const back =
-            stageIdx > 0 ? [PIPELINE_STAGES[stageIdx - 1]] : [];
-          const moveTargets = [...forward, ...back].filter(
-            (s, i, arr) => arr.indexOf(s) === i
-          );
-          const moves = moveTargets
-            .map(
-              (s) =>
-                `<button type="button" class="ghost gold-interactive" data-pipe-move="${escapeHtml(control)}" data-stage="${s}">→ ${escapeHtml(PIPELINE_LABELS[s] || s)}</button>`
-            )
-            .join("");
-          const markProposta =
-            stage !== "proposta_enviada" && stage !== "vencidas_ganhas"
-              ? `<button type="button" class="ghost gold-interactive" data-pipe-proposta="${escapeHtml(control)}">Proposta Enviada</button>`
-              : "";
-          const badge =
-            entry.low_logistics_cost && entry.logistics_badge
-              ? `<span class="badge logistics">${escapeHtml(entry.logistics_badge)}</span>`
-              : "";
-          const place = [entry.municipality, entry.uf].filter(Boolean).join(" / ") || "—";
-          const resumo =
+          const place =
+            [entry.municipality, entry.uf].filter(Boolean).join(" – ") || "—";
+          const resumo = truncateText(
             entry.executive_summary ||
-            entry.object_preview ||
-            control ||
-            "—";
-          const agency = entry.agency_name || "Órgão não informado";
-          const closeLabel = formatClose(
-            entry.proposal_close_at,
-            entry.countdown_label
+              entry.object_preview ||
+              entry.agency_name ||
+              control ||
+              "—",
+            72
           );
+          const agency = entry.agency_name || "Órgão";
+          const badge = countdownBadgeHtml(entry);
           return `<article class="kanban-card" draggable="true" data-control="${escapeHtml(control)}">
-            <p class="kc-title">${escapeHtml(resumo)}</p>
+            <a class="kc-title" href="${escapeHtml(path)}">${escapeHtml(resumo)}</a>
             <p class="kc-agency">${escapeHtml(agency)}</p>
-            <p class="kc-meta">${escapeHtml(place)} · ${escapeHtml(money(entry.estimated_value))}</p>
-            <p class="kc-close">Encerramento: ${escapeHtml(closeLabel)}</p>
-            <p class="kc-meta muted">${escapeHtml(control)}</p>
-            ${badge}
+            <p class="kc-meta">${escapeHtml(place)} · <strong>${escapeHtml(
+              money(entry.estimated_value)
+            )}</strong></p>
+            ${badge ? `<div class="kc-badge-row">${badge}</div>` : ""}
             <div class="kc-actions">
-              <a class="ghost-link" href="${escapeHtml(path)}">Abrir</a>
-              ${markProposta}
-              ${moves}
-              <button type="button" class="ghost" data-pipe-remove="${escapeHtml(control)}">Remover</button>
+              <a class="row-cta secondary" href="${escapeHtml(path)}">Abrir</a>
+              <label class="kc-stage-label">
+                <span class="sr-only">Estágio</span>
+                <select class="kc-stage-select" data-pipe-stage="${escapeHtml(control)}" aria-label="Mover estágio">
+                  ${pipelineStageOptions(stage)}
+                </select>
+              </label>
+              <button type="button" class="ghost kc-remove" data-pipe-remove="${escapeHtml(control)}" title="Remover">✕</button>
             </div>
           </article>`;
         })
@@ -1713,7 +1744,7 @@
       const node = document.getElementById(KANBAN_DOM_IDS[stage]);
       if (node) node.innerHTML = cardsHtml(byStage[stage] || [], stage);
     });
-    setSummary(`${Object.keys(map).length} no pipeline · servidor`);
+    setSummary(`${Object.keys(map).length} no pipeline`);
   }
 
   function countGrokAudits() {
@@ -2689,7 +2720,20 @@
       }
     });
 
+    kanbanBoard.addEventListener("change", (event) => {
+      const select = event.target.closest("[data-pipe-stage]");
+      if (!select || !kanbanBoard.contains(select)) return;
+      setPipelineStage(
+        select.getAttribute("data-pipe-stage") || "",
+        select.value || "oportunidades"
+      );
+    });
+
     kanbanBoard.addEventListener("dragstart", (event) => {
+      if (event.target.closest("select, button, a, label")) {
+        event.preventDefault();
+        return;
+      }
       const card = event.target.closest(".kanban-card");
       if (!card || !kanbanBoard.contains(card)) return;
       dragControl = card.getAttribute("data-control") || "";

@@ -94,13 +94,13 @@
               <p class="section-kicker">Painel analítico</p>
               <h1>Dashboard</h1>
               <p class="lede home-lede">
-                Visão da sua carteira — favoritas, funil e encerramentos.
-                Descoberta de editais fica no <strong>Radar de Oportunidades</strong>.
+                Encerramentos, margens e volume do funil — descoberta no Radar.
               </p>
             </div>
-            <button type="button" class="ghost" id="home-refresh">
-              Atualizar KPIs
-            </button>
+            <div class="home-header-actions">
+              <button type="button" class="row-cta secondary" data-goto="radar">Abrir Radar</button>
+              <button type="button" class="ghost" id="home-refresh">Atualizar</button>
+            </div>
           </header>
 
           <section class="home-exec-grid" id="home-exec" aria-label="Indicadores executivos">
@@ -178,181 +178,62 @@
             </div>
           </section>
 
-          <section class="home-shortcuts" aria-label="Atalhos">
-            <button type="button" class="shortcut glass gold-interactive" data-goto="radar">
-              <span class="shortcut-title">Radar de Oportunidades</span>
-              <span class="shortcut-meta">Capital · UF · interesses · PNCP</span>
-            </button>
-            <button type="button" class="shortcut glass gold-interactive" data-goto="favorites">
-              <span class="shortcut-title">Minhas Favoritas</span>
-              <span class="shortcut-meta">Editais salvos no servidor</span>
-            </button>
-            <button type="button" class="shortcut glass gold-interactive" data-goto="pipeline">
-              <span class="shortcut-title">Pipeline de Pregões</span>
-              <span class="shortcut-meta">Funil comercial · 5 estágios</span>
-            </button>
-            <button type="button" class="shortcut glass gold-interactive" data-goto="settings">
-              <span class="shortcut-title">Configurações</span>
-              <span class="shortcut-meta">Slack · regras de alerta</span>
-            </button>
-          </section>
-
-          <!-- Kept for JS hooks; empty shell — opportunities live on Radar -->
+          <!-- Kept for JS hooks; opportunities live on Radar -->
           <div id="home-highlights" hidden></div>
           <p id="home-highlights-sub" hidden></p>
         </section>
 
         <!-- Radar de Oportunidades -->
         <section class="view-panel" id="view-radar" data-view="radar" hidden>
-          <header class="radar-header">
+          <header class="radar-header radar-header-compact">
             <div class="radar-copy">
               <p class="section-kicker">Descoberta</p>
               <h1>Radar de Oportunidades</h1>
-              <p class="lede">
-                Um painel de filtros — interesses, capital e UF sticky alimentam o feed;
-                busca, município e prazos disparam a consulta no cache/PNCP.
-              </p>
             </div>
           </header>
 
-          <form class="radar-prefs home-prefs glass" id="hero-search" autocomplete="off" aria-label="Filtros do Radar">
-            <header class="panel-subheader home-prefs-head">
-              <h2>Filtros sticky</h2>
-              <p class="muted">
-                Preferências persistentes + busca. Capital define o teto; UF sticky é a geo do feed.
-              </p>
-            </header>
-
-            <div class="home-prefs-grid">
-              <div class="home-pref-block" aria-label="Interesses por categoria">
-                <header class="panel-subheader">
-                  <h2>Interesses</h2>
-                  <p class="muted">Macros do feed — ou nenhum filtro de categoria.</p>
-                </header>
+          <form class="radar-prefs home-prefs glass radar-prefs-compact" id="hero-search" autocomplete="off" aria-label="Filtros do Radar">
+            <div class="radar-sticky-primary">
+              <div class="home-pref-block" aria-label="Interesses">
+                <span class="field-label">Interesses</span>
                 <div class="chips interest-chips" id="interest-chips">
-                  <button type="button" class="chip interest-chip" data-interest="none" aria-pressed="false">
-                    Nenhum
-                  </button>
-                  <button type="button" class="chip interest-chip" data-interest="tecnologia" aria-pressed="false">
-                    Tecnologia &amp; TI
-                  </button>
-                  <button type="button" class="chip interest-chip" data-interest="obra" aria-pressed="false">
-                    Obras &amp; Engenharia
-                  </button>
-                  <button type="button" class="chip interest-chip" data-interest="veiculo" aria-pressed="false">
-                    Veículos &amp; Autopeças
-                  </button>
-                  <button type="button" class="chip interest-chip" data-interest="saude" aria-pressed="false">
-                    Saúde &amp; Insumos
-                  </button>
-                  <button type="button" class="chip interest-chip" data-interest="servicos" aria-pressed="false">
-                    Serviços Gerais
-                  </button>
+                  <button type="button" class="chip interest-chip" data-interest="none" aria-pressed="false">Nenhum</button>
+                  <button type="button" class="chip interest-chip" data-interest="tecnologia" aria-pressed="false">TI</button>
+                  <button type="button" class="chip interest-chip" data-interest="obra" aria-pressed="false">Obras</button>
+                  <button type="button" class="chip interest-chip" data-interest="veiculo" aria-pressed="false">Veículos</button>
+                  <button type="button" class="chip interest-chip" data-interest="saude" aria-pressed="false">Saúde</button>
+                  <button type="button" class="chip interest-chip" data-interest="servicos" aria-pressed="false">Serviços</button>
                 </div>
               </div>
 
-              <div class="home-pref-block home-pref-capital" aria-label="Filtro de capital">
-                <header class="panel-subheader">
-                  <h2>Capital / valor</h2>
-                  <p class="muted">Teto sticky + piso opcional (mín.).</p>
-                </header>
+              <div class="home-pref-block home-pref-capital" aria-label="Capital">
+                <span class="field-label">Capital</span>
                 <div class="chips capital-chips" id="capital-chips" role="group" aria-label="Teto de capital">
-                  <button type="button" class="chip capital-chip" data-capital="all" aria-pressed="true">
-                    Sem teto
-                  </button>
-                  <button type="button" class="chip capital-chip" data-capital="100000" aria-pressed="false">
-                    ≤&nbsp;R$&nbsp;100&nbsp;mil
-                  </button>
-                  <button type="button" class="chip capital-chip" data-capital="500000" aria-pressed="false">
-                    ≤&nbsp;R$&nbsp;500&nbsp;mil
-                  </button>
-                  <button type="button" class="chip capital-chip" data-capital="1000000" aria-pressed="false">
-                    ≤&nbsp;R$&nbsp;1&nbsp;mi
-                  </button>
-                  <button type="button" class="chip capital-chip" data-capital="custom" aria-pressed="false">
-                    Personalizado
-                  </button>
+                  <button type="button" class="chip capital-chip" data-capital="all" aria-pressed="true">Sem teto</button>
+                  <button type="button" class="chip capital-chip" data-capital="100000" aria-pressed="false">≤&nbsp;100k</button>
+                  <button type="button" class="chip capital-chip" data-capital="500000" aria-pressed="false">≤&nbsp;500k</button>
+                  <button type="button" class="chip capital-chip" data-capital="1000000" aria-pressed="false">≤&nbsp;1&nbsp;mi</button>
+                  <button type="button" class="chip capital-chip" data-capital="custom" aria-pressed="false">Outro</button>
                 </div>
                 <div class="capital-range-row">
                   <label class="capital-min-field" for="min_value">
-                    <span class="capital-custom-label">Mín. (R$)</span>
-                    <input
-                      id="min_value"
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      placeholder="Opcional"
-                      inputmode="decimal"
-                    />
+                    <span class="sr-only">Mínimo</span>
+                    <input id="min_value" type="number" min="0" step="0.01" placeholder="Mín. R$" inputmode="decimal" />
                   </label>
                   <label class="capital-custom" id="capital-custom-wrap" hidden for="capital-custom-max">
-                    <span class="capital-custom-label">Máx. personalizado (R$)</span>
-                    <input
-                      id="capital-custom-max"
-                      type="number"
-                      min="1"
-                      step="1000"
-                      placeholder="Ex.: 50000"
-                      inputmode="decimal"
-                    />
+                    <span class="sr-only">Máximo personalizado</span>
+                    <input id="capital-custom-max" type="number" min="1" step="1000" placeholder="Máx. R$" inputmode="decimal" />
                   </label>
                 </div>
-                <!-- max_value syncado pelo capital sticky (sem UI duplicada) -->
                 <input id="max_value" type="hidden" value="" />
               </div>
 
-              <div class="home-pref-block home-pref-modality" aria-label="Modalidade PNCP">
-                <header class="panel-subheader">
-                  <h2>Modalidade</h2>
-                  <p class="muted">Filtro oficial do PNCP (`codigoModalidadeContratacao`). Pregão eletrônico costuma trazer aquisição de produtos.</p>
-                </header>
-                <div class="chips modality-chips" id="modality-chips" role="group" aria-label="Modalidade de contratação">
-                  <button type="button" class="chip modality-chip" data-modality="all" aria-pressed="true">
-                    Todas
-                  </button>
-                  <button type="button" class="chip modality-chip" data-modality="pregao_eletronico" aria-pressed="false">
-                    Pregão eletrônico
-                  </button>
-                  <button type="button" class="chip modality-chip" data-modality="dispensa" aria-pressed="false">
-                    Dispensa
-                  </button>
-                  <button type="button" class="chip modality-chip" data-modality="credenciamento" aria-pressed="false">
-                    Credenciamento
-                  </button>
-                  <button type="button" class="chip modality-chip" data-modality="concorrencia_eletronica" aria-pressed="false">
-                    Concorrência
-                  </button>
-                </div>
-              </div>
-
-              <div class="home-pref-block home-pref-kind" aria-label="Tipo de oferta">
-                <header class="panel-subheader">
-                  <h2>Produto ou serviço</h2>
-                  <p class="muted">Heurística no objeto (Material/Serviço oficial só nos itens do edital). “Só produto” prioriza Pregão no live quando o cache está fino.</p>
-                </header>
-                <div class="chips offer-kind-chips" id="offer-kind-chips" role="group" aria-label="Tipo de oferta">
-                  <button type="button" class="chip offer-kind-chip" data-kind="all" aria-pressed="true">
-                    Ambos
-                  </button>
-                  <button type="button" class="chip offer-kind-chip" data-kind="produto" aria-pressed="false">
-                    Só produto
-                  </button>
-                  <button type="button" class="chip offer-kind-chip" data-kind="servico" aria-pressed="false">
-                    Só serviço
-                  </button>
-                </div>
-              </div>
-
-              <div class="home-pref-block home-pref-geo" aria-label="Geografia sticky">
-                <header class="panel-subheader">
-                  <h2>UF · município</h2>
-                  <p class="muted">UF sticky do feed; município afina a busca.</p>
-                </header>
+              <div class="home-pref-block home-pref-geo" aria-label="Geografia">
                 <div class="radar-geo-row">
                   <label class="home-uf-label" for="home-uf">
                     <span class="field-label">UF</span>
                     <select id="home-uf" aria-label="UF sticky do Radar">
-                      <option value="">Brasil (todas)</option>
+                      <option value="">Brasil</option>
                       <option value="AC">AC</option>
                       <option value="AL">AL</option>
                       <option value="AP">AP</option>
@@ -387,7 +268,7 @@
                     <input
                       id="municipality"
                       type="text"
-                      placeholder="Selecione a UF, depois digite o município…"
+                      placeholder="Cidade…"
                       autocomplete="off"
                       spellcheck="false"
                       role="combobox"
@@ -397,60 +278,31 @@
                       aria-haspopup="listbox"
                     />
                     <p class="muni-status muted" id="muni-status" aria-live="polite" hidden></p>
-                    <ul
-                      class="muni-suggest popover-menu"
-                      id="municipality-suggest"
-                      role="listbox"
-                      hidden
-                    ></ul>
+                    <ul class="muni-suggest popover-menu" id="municipality-suggest" role="listbox" hidden></ul>
                   </div>
                 </div>
-                <!-- Multi-UF legado (sync a partir da UF sticky; sem UI duplicada) -->
                 <div class="uf-combo" id="uf-combo" hidden aria-hidden="true">
-                  <button type="button" class="uf-trigger" id="uf-trigger" hidden tabindex="-1" aria-hidden="true">Brasil (todas)</button>
-                  <select id="uf" aria-label="UFs (sync sticky)" multiple hidden tabindex="-1">
-                    <option value="AC">AC</option>
-                    <option value="AL">AL</option>
-                    <option value="AP">AP</option>
-                    <option value="AM">AM</option>
-                    <option value="BA">BA</option>
-                    <option value="CE">CE</option>
-                    <option value="DF">DF</option>
-                    <option value="ES">ES</option>
-                    <option value="GO">GO</option>
-                    <option value="MA">MA</option>
-                    <option value="MT">MT</option>
-                    <option value="MS">MS</option>
-                    <option value="MG">MG</option>
-                    <option value="PA">PA</option>
-                    <option value="PB">PB</option>
-                    <option value="PR">PR</option>
-                    <option value="PE">PE</option>
-                    <option value="PI">PI</option>
-                    <option value="RJ">RJ</option>
-                    <option value="RN">RN</option>
-                    <option value="RS">RS</option>
-                    <option value="RO">RO</option>
-                    <option value="RR">RR</option>
-                    <option value="SC">SC</option>
-                    <option value="SP">SP</option>
-                    <option value="SE">SE</option>
-                    <option value="TO">TO</option>
+                  <button type="button" class="uf-trigger" id="uf-trigger" hidden tabindex="-1" aria-hidden="true">Brasil</button>
+                  <select id="uf" aria-label="UFs" multiple hidden tabindex="-1">
+                    <option value="AC">AC</option><option value="AL">AL</option><option value="AP">AP</option>
+                    <option value="AM">AM</option><option value="BA">BA</option><option value="CE">CE</option>
+                    <option value="DF">DF</option><option value="ES">ES</option><option value="GO">GO</option>
+                    <option value="MA">MA</option><option value="MT">MT</option><option value="MS">MS</option>
+                    <option value="MG">MG</option><option value="PA">PA</option><option value="PB">PB</option>
+                    <option value="PR">PR</option><option value="PE">PE</option><option value="PI">PI</option>
+                    <option value="RJ">RJ</option><option value="RN">RN</option><option value="RS">RS</option>
+                    <option value="RO">RO</option><option value="RR">RR</option><option value="SC">SC</option>
+                    <option value="SP">SP</option><option value="SE">SE</option><option value="TO">TO</option>
                   </select>
                   <ul class="uf-suggest popover-menu" id="uf-suggest" role="listbox" aria-multiselectable="true" hidden></ul>
                 </div>
               </div>
             </div>
 
-            <div class="radar-search-row" aria-label="Busca e refinamentos">
+            <div class="radar-search-row" aria-label="Busca">
               <label class="radar-search-field radar-search-q">
                 <span class="field-label">Busca</span>
-                <input
-                  id="search"
-                  type="search"
-                  placeholder="tecnologia, obras, saúde, veículos…"
-                  autocomplete="off"
-                />
+                <input id="search" type="search" placeholder="termo, órgão, objeto…" autocomplete="off" />
               </label>
               <label class="radar-search-field">
                 <span class="field-label">Status</span>
@@ -462,44 +314,53 @@
               </label>
               <label class="radar-search-field">
                 <span class="field-label">Ordenar</span>
-                <select id="sort" title="Afeta a busca PNCP/cache; o feed sticky usa urgência × valor">
-                  <option value="close_asc" selected>Encerramento · urgentes</option>
-                  <option value="close_desc">Encerramento · mais longe</option>
-                  <option value="value_desc">Valor · maior</option>
-                  <option value="value_asc">Valor · menor</option>
+                <select id="sort">
+                  <option value="close_asc" selected>Urgentes</option>
+                  <option value="close_desc">Mais longe</option>
+                  <option value="value_desc">Maior valor</option>
+                  <option value="value_asc">Menor valor</option>
                 </select>
-              </label>
-              <label class="radar-search-field">
-                <span class="field-label">Data inicial</span>
-                <input
-                  id="data_inicial"
-                  type="text"
-                  inputmode="numeric"
-                  placeholder="DD/MM/AAAA"
-                  maxlength="10"
-                  autocomplete="off"
-                  aria-label="Data inicial (DD/MM/AAAA)"
-                />
-              </label>
-              <label class="radar-search-field">
-                <span class="field-label">Data final</span>
-                <input
-                  id="data_final"
-                  type="text"
-                  inputmode="numeric"
-                  placeholder="DD/MM/AAAA"
-                  maxlength="10"
-                  autocomplete="off"
-                  aria-label="Data final (DD/MM/AAAA)"
-                />
               </label>
               <div class="radar-search-actions">
                 <button type="submit" id="reload" class="gold-interactive">Buscar</button>
-                <button type="button" class="ghost" id="radar-refresh-feed" title="Recarregar feed do cache">
-                  Atualizar feed
-                </button>
+                <button type="button" class="ghost" id="radar-refresh-feed" title="Recarregar feed">Feed</button>
               </div>
             </div>
+
+            <details class="radar-filters-more">
+              <summary>Mais filtros · modalidade, tipo, datas</summary>
+              <div class="radar-filters-more-body">
+                <div class="home-pref-block home-pref-modality" aria-label="Modalidade PNCP">
+                  <span class="field-label">Modalidade</span>
+                  <div class="chips modality-chips" id="modality-chips" role="group" aria-label="Modalidade">
+                    <button type="button" class="chip modality-chip" data-modality="all" aria-pressed="true">Todas</button>
+                    <button type="button" class="chip modality-chip" data-modality="pregao_eletronico" aria-pressed="false">Pregão el.</button>
+                    <button type="button" class="chip modality-chip" data-modality="dispensa" aria-pressed="false">Dispensa</button>
+                    <button type="button" class="chip modality-chip" data-modality="credenciamento" aria-pressed="false">Credenc.</button>
+                    <button type="button" class="chip modality-chip" data-modality="concorrencia_eletronica" aria-pressed="false">Concorr.</button>
+                  </div>
+                </div>
+                <div class="home-pref-block home-pref-kind" aria-label="Tipo de oferta">
+                  <span class="field-label">Produto / serviço</span>
+                  <div class="chips offer-kind-chips" id="offer-kind-chips" role="group" aria-label="Tipo">
+                    <button type="button" class="chip offer-kind-chip" data-kind="all" aria-pressed="true">Ambos</button>
+                    <button type="button" class="chip offer-kind-chip" data-kind="produto" aria-pressed="false">Produto</button>
+                    <button type="button" class="chip offer-kind-chip" data-kind="servico" aria-pressed="false">Serviço</button>
+                  </div>
+                </div>
+                <div class="radar-dates-row">
+                  <label class="radar-search-field">
+                    <span class="field-label">Data inicial</span>
+                    <input id="data_inicial" type="text" inputmode="numeric" placeholder="DD/MM/AAAA" maxlength="10" autocomplete="off" />
+                  </label>
+                  <label class="radar-search-field">
+                    <span class="field-label">Data final</span>
+                    <input id="data_final" type="text" inputmode="numeric" placeholder="DD/MM/AAAA" maxlength="10" autocomplete="off" />
+                  </label>
+                </div>
+              </div>
+            </details>
+
             <input id="favorites_only" type="checkbox" hidden />
             <div id="filters-panel" hidden aria-hidden="true"></div>
             <div id="chips-panel" class="quick-chips" hidden aria-hidden="true">
@@ -568,36 +429,35 @@
 
         <!-- Favorites -->
         <section class="view-panel" id="view-favorites" data-view="favorites" hidden>
-          <header class="panel-header">
-            <h1>Minhas Favoritas</h1>
-            <p class="lede">
-              Editais salvos. Use <strong>Enviar ao Pipeline</strong> para abrir
-              a coluna Oportunidades do funil comercial.
-            </p>
-            <button type="button" class="ghost" id="clear-favorites">Limpar favoritos</button>
+          <header class="panel-header favorites-header">
+            <div>
+              <h1>Minhas Favoritas</h1>
+              <p class="lede">Editais salvos · envie ao Pipeline quando for cotar.</p>
+            </div>
+            <button type="button" class="ghost" id="clear-favorites">Limpar</button>
           </header>
-          <section class="table-wrap glass" aria-label="Favoritos">
+          <div id="favorites-empty" class="empty-state glass" hidden>
+            <p class="empty-state-title">Nenhuma favorita ainda</p>
+            <p class="muted">No Radar, use <strong>Favoritar</strong> nos editais que valem a pena.</p>
+            <button type="button" class="row-cta primary gold-interactive" data-goto="radar">
+              Ir ao Radar de Oportunidades
+            </button>
+          </div>
+          <section class="table-wrap glass" id="favorites-table-wrap" aria-label="Favoritos">
             <table id="favorites-table">
               <thead>
                 <tr>
                   <th class="fav-col">★</th>
-                  <th class="col-control">Controle</th>
                   <th class="col-summary">Resumo</th>
                   <th class="col-agency">Órgão</th>
                   <th class="col-uf">UF</th>
                   <th class="col-muni">Município</th>
-                  <th class="col-logistics">Logística</th>
                   <th class="col-value">Valor</th>
-                  <th class="col-close">Encerramento</th>
-                  <th class="col-status">Status</th>
+                  <th class="col-close">Prazo</th>
                   <th class="col-action"></th>
                 </tr>
               </thead>
-              <tbody id="favorites-body">
-                <tr>
-                  <td colspan="11" class="empty">Nenhum favorito salvo.</td>
-                </tr>
-              </tbody>
+              <tbody id="favorites-body"></tbody>
             </table>
           </section>
         </section>
@@ -606,9 +466,7 @@
         <section class="view-panel" id="view-pipeline" data-view="pipeline" hidden>
           <header class="panel-header">
             <h1>Pipeline de Pregões</h1>
-            <p class="lede">
-              Funil comercial local — arraste os cards ou use os controles.
-            </p>
+            <p class="lede">Arraste os cards entre colunas ou mude o estágio no seletor.</p>
           </header>
           <div class="kanban" id="kanban-board" aria-label="Funil de pregões">
             <div class="kanban-col glass" data-stage="oportunidades">

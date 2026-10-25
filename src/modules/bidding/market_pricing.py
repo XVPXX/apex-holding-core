@@ -221,7 +221,7 @@ def build_search_links_for_query(
     unit_price: Decimal | None = None,
 ) -> tuple[StoreSearchLink, ...]:
     """URLs de busca por descrição exata do produto (não categoria)."""
-    q = _WS.sub(" ", (query or "").strip())
+    q = clean_market_search_query(query) or _WS.sub(" ", (query or "").strip())
     if not q:
         return ()
     price = (
@@ -452,6 +452,37 @@ def _enrich_query_from_description(base_query: str, item_text: str) -> str:
     return _WS.sub(" ", " ".join(parts)).strip()
 
 
+_MARKET_QUERY_NOISE = re.compile(
+    r"\[licitanet\]|"
+    r"\bcredenciamento\b|"
+    r"\bregistro de pre[cç]os?\b|"
+    r"\bpreg[aã]o eletr[oô]nico\b|"
+    r"\bcontrata[cç][aã]o de empresa(?:s)? especializada(?:s)?(?:\s+(?:na|no|em))?\b|"
+    r"\b(?:aquisi[cç][aã]o|fornecimento|compra) de\b",
+    re.IGNORECASE,
+)
+
+
+def clean_market_search_query(item_text: str, *, max_len: int = 72) -> str:
+    """Remove ruído de edital e corta a query de busca KaBuM!/ML/Amazon."""
+    text = _WS.sub(" ", (item_text or "").strip())
+    if not text:
+        return ""
+    text = _MARKET_QUERY_NOISE.sub(" ", text)
+    text = _WS.sub(" ", text).strip(" -–|;:")
+    text = re.sub(
+        r"^(?:de\s+)?empresas?\s+(?:especializadas?\s+)?(?:para\s+)?",
+        "",
+        text,
+        flags=re.IGNORECASE,
+    ).strip()
+    text = re.sub(r"^(?:de|da|do|dos|das|para|com)\s+", "", text, flags=re.IGNORECASE)
+    head = re.split(r"\s*[-–;:|]\s*", text, maxsplit=1)[0].strip() or text
+    if len(head) > max_len:
+        return head[: max_len - 1].rstrip() + "…"
+    return head
+
+
 def _free_text_product_query(item_text: str) -> str:
     """Fallback quando a família regex não casa — usa rótulo curto do CATMAT."""
     text = _WS.sub(" ", (item_text or "").strip())
@@ -480,8 +511,7 @@ def _free_text_product_query(item_text: str) -> str:
         return "Câmera fotográfica digital mirrorless"
     if "BOLSA" in upper:
         return "Bolsa equipamento fotográfico ombro"
-    head = re.split(r"\s*[-–;:]\s*", text, maxsplit=1)[0].strip()
-    return head[:80] if head else text[:80]
+    return clean_market_search_query(text)
 
 
 def _catalog_from_free_text(item_text: str) -> Decimal | None:
