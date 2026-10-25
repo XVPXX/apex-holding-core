@@ -152,6 +152,7 @@
     capitalChips: document.getElementById("capital-chips"),
     capitalCustomWrap: document.getElementById("capital-custom-wrap"),
     capitalCustomMax: document.getElementById("capital-custom-max"),
+    muniStatus: document.getElementById("muni-status"),
     radarStatus: document.getElementById("radar-status"),
     radarError: document.getElementById("radar-error"),
     ufTrigger: document.getElementById("uf-trigger"),
@@ -602,10 +603,37 @@
 
   function fillMunicipalityDatalist(names) {
     if (!els.municipalityDatalist) return;
-    const capped = (names || []).slice(0, 200);
+    // Keep a generous datalist so native autocomplete covers major cities
+    // (MG alone has 853; capping at 200 hid mid-alphabet names in some browsers).
+    const capped = (names || []).slice(0, 900);
     els.municipalityDatalist.innerHTML = capped
       .map((name) => `<option value="${escapeHtml(name)}"></option>`)
       .join("");
+  }
+
+  function setMunicipalityStatus(uf, count) {
+    if (!els.muniStatus) return;
+    const code = (uf || "").trim().toUpperCase();
+    if (!code || !count) {
+      els.muniStatus.hidden = true;
+      els.muniStatus.textContent = "";
+      if (els.municipality) {
+        els.municipality.placeholder =
+          "Selecione a UF, depois digite o município…";
+      }
+      return;
+    }
+    els.muniStatus.hidden = false;
+    els.muniStatus.textContent =
+      count >= 853 && code === "MG"
+        ? `${count} municípios de MG carregados — digite para filtrar (ex.: Belo Horizonte)`
+        : `${count} municípios de ${code} carregados — digite para filtrar`;
+    if (els.municipality) {
+      els.municipality.placeholder =
+        code === "MG"
+          ? `Município em MG (ex.: Belo Horizonte)…`
+          : `Município em ${code}…`;
+    }
   }
 
   async function ensureMunicipalityOptions(list) {
@@ -616,17 +644,20 @@
       const mg = await loadMgMunicipalities();
       lastMunicipalities = mg;
       fillMunicipalityDatalist(mg);
+      setMunicipalityStatus("MG", mg.length);
       return;
     }
     if (uf) {
       const names = await loadMunicipalitiesForUf(uf);
       lastMunicipalities = names;
       fillMunicipalityDatalist(names);
+      setMunicipalityStatus(uf, names.length);
       return;
     }
     const cities = Array.isArray(list) ? list : lastMunicipalities;
     lastMunicipalities = cities;
     fillMunicipalityDatalist(cities);
+    setMunicipalityStatus("", 0);
   }
 
   /** @deprecated alias — keep call sites working */
@@ -675,15 +706,28 @@
   async function refreshMunicipalitySuggest() {
     if (!els.municipality) return;
     const ufs = selectedUfs();
-    const uf = ufs.length === 1 ? ufs[0] : ufs.includes("MG") ? "MG" : ufs[0] || "";
+    const uf =
+      ufs.length === 1 ? ufs[0] : ufs.includes("MG") ? "MG" : ufs[0] || "";
     const query = els.municipality.value || "";
     let pool = lastMunicipalities;
     if (uf) {
       pool = await loadMunicipalitiesForUf(uf);
       lastMunicipalities = pool;
+      fillMunicipalityDatalist(pool);
+      setMunicipalityStatus(uf, pool.length);
     }
     const matches = filterCityNames(pool, query, 12);
-    if (!query.trim() && uf !== "MG" && !matches.length) {
+    // With a UF selected, always surface matches (or empty-state) so the
+    // autocomplete visibly refreshes after UF change — not only after typing.
+    if (!uf && !query.trim() && !matches.length) {
+      hideMunicipalitySuggest();
+      return;
+    }
+    if (!pool.length && uf) {
+      showMunicipalitySuggest([]);
+      return;
+    }
+    if (!query.trim() && !matches.length) {
       hideMunicipalitySuggest();
       return;
     }
@@ -1863,15 +1907,36 @@
     renderUfSuggest();
     if (els.municipality) els.municipality.value = "";
     hideMunicipalitySuggest();
+    setMunicipalityStatus("", 0);
     const ufs = selectedUfs();
-    const focusUf = ufs.length === 1 ? ufs[0] : ufs.includes("MG") ? "MG" : "";
+    // Prefer the sole selected UF; if multi includes MG, still load MG list
+    // so autocomplete is not stuck on a previous UF's cities.
+    const focusUf =
+      ufs.length === 1 ? ufs[0] : ufs.includes("MG") ? "MG" : ufs[0] || "";
     if (focusUf) {
+      // Bust in-memory cache for the focus UF so switching back to MG
+      // always re-pulls the full list (853) instead of a stale partial.
+      if (focusUf === "MG") {
+        mgMunicipalities = null;
+      } else if (ufCitiesCache[focusUf]) {
+        delete ufCitiesCache[focusUf];
+      }
       const names = await loadMunicipalitiesForUf(focusUf);
+      lastMunicipalities = names;
+      fillMunicipalityDatalist(names);
+      setMunicipalityStatus(focusUf, names.length);
       await ensureMunicipalityOptions(names);
+      // If the município field already has focus, open the refreshed list.
+      // Otherwise the status line + placeholder prove the UF→cities reload.
+      if (els.municipality && document.activeElement === els.municipality) {
+        showMunicipalitySuggest(filterCityNames(names, "", 12));
+      }
     } else {
+      lastMunicipalities = [];
+      fillMunicipalityDatalist([]);
+      setMunicipalityStatus("", 0);
       await ensureMunicipalityOptions([]);
     }
-    await refreshMunicipalitySuggest();
     if (hasLoaded) loadBids();
   }
 
