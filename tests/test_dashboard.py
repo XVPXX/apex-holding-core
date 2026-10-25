@@ -1051,7 +1051,9 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("home-exec-grid", html)
         self.assertNotIn("home-kpis", html)
         self.assertIn('type="text"', html)
-        self.assertIn("municipality-datalist", html)
+        self.assertNotIn("municipality-datalist", html)
+        self.assertIn("home-uf", html)
+        self.assertIn("Preferências (persistentes)", html)
         self.assertIn("Minhas Favoritas", html)
         self.assertIn("Pipeline de Pregões", html)
         self.assertIn("Configurações &amp; Agentes", html)
@@ -1348,6 +1350,14 @@ class DashboardHttpTests(unittest.TestCase):
         assert isinstance(full, dict)
         self.assertGreaterEqual(int(full.get("count") or 0), 90)
         self.assertIn("Rio de Janeiro", full.get("names") or [])
+
+    def test_cache_overview_accepts_uf(self) -> None:
+        status, payload, _ = self._request(
+            "/api/cache/overview?interests=tecnologia&uf=MG"
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(payload.get("ok"))
+        self.assertEqual(payload.get("uf"), "MG")
 
     def test_cache_overview_accepts_max_value(self) -> None:
         status, payload, _ = self._request(

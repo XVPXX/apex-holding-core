@@ -178,6 +178,10 @@ class FavoritesPipelineDbTests(unittest.TestCase):
         )
         self.assertEqual(capped.get("max_value"), "10000.00")
         self.assertEqual(capped["highlights"], [])
+        by_uf = self.cache.overview(today=now, interests=["tecnologia"], uf="MG")
+        self.assertEqual(by_uf.get("uf"), "MG")
+        for row in by_uf.get("highlights") or []:
+            self.assertEqual(row.get("uf"), "MG")
 
     def test_purge_protects_favorites_and_pipeline(self) -> None:
         old = datetime.now(BRASILIA) - timedelta(days=60)

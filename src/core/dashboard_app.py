@@ -258,11 +258,17 @@ class DashboardHandler(BaseHTTPRequestHandler):
             or _first(params, "capital_max", "")
             or ""
         ).strip() or None
+        uf = (
+            _first(params, "uf", "")
+            or _first(params, "home_uf", "")
+            or ""
+        ).strip().upper() or None
         try:
             cache = BiddingDbCache()
             payload = cache.overview(
                 interests=interests or None,
                 max_value=max_value,
+                uf=uf,
             )
             payload["ok"] = True
             payload["source"] = "sqlite"
@@ -289,6 +295,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     "propostas_pendentes_count": 0,
                     "interests": interests,
                     "max_value": max_value,
+                    "uf": uf,
                     "fallback_reason": str(exc),
                 }
             )
