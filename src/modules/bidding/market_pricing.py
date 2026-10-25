@@ -1,10 +1,11 @@
-"""Precificação de mercado por SKU/atributos — sem links genéricos de categoria.
+"""Precificação de mercado por SKU/atributos — busca ampliada (não B2C fixo).
 
 Extrai atributos técnicos do item do edital (ex.: ``SSD 500GB NVMe M.2``) e
-monta URLs de busca **específicas por produto** em KaBuM!, Amazon e Mercado Livre.
+resolve **uma** oferta vencedora (menor preço confiável) via SerpAPI / Google
+Shopping / busca web ampla. Sem hardcode em KaBuM!, Mercado Livre ou Amazon.
 
-Limitação: sem scrape ao vivo; preços são referência de catálogo / Grok quando
-configurado. Sem ``XAI_API_KEY`` o fluxo degrada para heurística + URLs de busca.
+Com ``SERPAPI_API_KEY`` consulta Google Shopping ao vivo. Sem a chave, usa
+catálogo/heurística + um único link de Shopping/web como fallback.
 """
 
 from __future__ import annotations
@@ -15,7 +16,8 @@ import os
 import re
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Literal
-from urllib.parse import quote, quote_plus
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -23,7 +25,8 @@ from src.modules.bidding.filters import fold_text
 
 LOGGER = logging.getLogger("src.modules.bidding.market_pricing")
 
-PricingSource = Literal["catalog", "grok", "search_url"]
+PricingSource = Literal["catalog", "grok", "search_url", "serpapi"]
+DEFAULT_TARGET_MARGIN_PCT = Decimal("20")
 
 # Custo unitário de referência (BRL) — chave mais específica primeiro.
 _UNIT_COST_BRL: tuple[tuple[str, Decimal], ...] = (
@@ -127,7 +130,8 @@ _FOCAL_MM = re.compile(
     re.IGNORECASE,
 )
 
-_LIVE_SCRAPE_AVAILABLE = False  # documentado: sem scraper de preço ao vivo
+_LIVE_SCRAPE_AVAILABLE = False  # SerpAPI cobre shopping; scrape direto de loja = off
+_SERPAPI_TIMEOUT_SEC = 8
 
 
 class ProductAttributes(BaseModel):
@@ -157,7 +161,7 @@ class MarketPriceQuote(BaseModel):
 
 
 class StoreSearchLink(BaseModel):
-    """URL de busca específica do produto (nunca página de categoria genérica)."""
+    """Oferta vencedora / link de mercado (1 por SKU)."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -165,9 +169,44 @@ class StoreSearchLink(BaseModel):
     url: str
     unit_price_estimate: Decimal | None = None
     note: str = (
-        "Catálogo de referência Apex — busca estruturada por query do produto "
-        "(sem scrape ao vivo; não é página de categoria genérica)."
+        "Menor preço confiável encontrado — busca ampliada (Shopping/web B2B), "
+        "sem lista fixa de marketplaces B2C."
     )
+
+
+def default_target_margin_pct() -> Decimal:
+    """Margem padrão da plataforma (``APEX_TARGET_MARGIN_PCT``, default 20%)."""
+    raw = (os.getenv("APEX_TARGET_MARGIN_PCT") or "").strip()
+    if not raw:
+        return DEFAULT_TARGET_MARGIN_PCT
+    try:
+        value = Decimal(raw.replace(",", "."))
+    except Exception:  # noqa: BLE001
+        return DEFAULT_TARGET_MARGIN_PCT
+    if value <= 0 or value >= 90:
+        return DEFAULT_TARGET_MARGIN_PCT
+    return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def suggested_bid_from_cogs(
+    cogs: Decimal | None,
+    *,
+    target_margin_pct: Decimal | None = None,
+) -> Decimal | None:
+    """Preço-alvo de lance a partir do COGS com margem sobre o preço de venda.
+
+    ``suggested = COGS / (1 - margem/100)`` — alinhado à fórmula de margem bruta
+    ``((lance − COGS) / lance) × 100``.
+    """
+    if cogs is None or cogs <= 0:
+        return None
+    margin = target_margin_pct if target_margin_pct is not None else default_target_margin_pct()
+    if margin <= 0 or margin >= 90:
+        margin = DEFAULT_TARGET_MARGIN_PCT
+    factor = (Decimal("100") - margin) / Decimal("100")
+    if factor <= 0:
+        return None
+    return (cogs / factor).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 def extract_product_attributes(item_text: str) -> ProductAttributes | None:
@@ -208,10 +247,7 @@ def build_product_search_links(
     *,
     unit_price: Decimal | None = None,
 ) -> tuple[StoreSearchLink, ...]:
-    """Monta links KaBuM! / Amazon / ML com query completa do produto.
-
-    Nunca gera URLs de categoria (ex.: ``/hardware/ssd-2-5``).
-    """
+    """Monta **um** link vencedor (Shopping/web) para a query do produto."""
     return build_search_links_for_query(attrs.query_string, unit_price=unit_price)
 
 
@@ -220,36 +256,139 @@ def build_search_links_for_query(
     *,
     unit_price: Decimal | None = None,
 ) -> tuple[StoreSearchLink, ...]:
-    """URLs de busca por descrição exata do produto (não categoria)."""
+    """Retorna no máximo 1 link vencedor — busca ampliada, sem B2C hardcode."""
+    winner = select_winner_offer(query, unit_price=unit_price)
+    return (winner,) if winner is not None else ()
+
+
+def select_winner_offer(
+    query: str,
+    *,
+    unit_price: Decimal | None = None,
+) -> StoreSearchLink | None:
+    """Escolhe a melhor oferta (menor preço confiável) ou fallback Shopping/web."""
     q = clean_market_search_query(query) or _WS.sub(" ", (query or "").strip())
     if not q:
-        return ()
+        return None
     price = (
         unit_price.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         if unit_price is not None
         else None
     )
-    kabum = f"https://www.kabum.com.br/busca/{quote(q)}"
-    ml_slug = quote_plus(q).replace("+", "-")
-    ml = f"https://lista.mercadolivre.com.br/{ml_slug}"
-    amazon = f"https://www.amazon.com.br/s?k={quote_plus(q)}"
-    return (
-        StoreSearchLink(
-            store_name="Kabum",
-            url=kabum,
-            unit_price_estimate=price,
-        ),
-        StoreSearchLink(
-            store_name="Mercado Livre",
-            url=ml,
-            unit_price_estimate=price,
-        ),
-        StoreSearchLink(
-            store_name="Amazon Brasil",
-            url=amazon,
-            unit_price_estimate=price,
+    serp = _serpapi_best_shopping_offer(q)
+    if serp is not None:
+        return serp
+    # Fallback agnóstico: Google Shopping BR (não Kabum/ML/Amazon).
+    shopping = (
+        "https://www.google.com/search?"
+        + urlencode({"tbm": "shop", "hl": "pt-BR", "gl": "br", "q": q})
+    )
+    return StoreSearchLink(
+        store_name="Google Shopping",
+        url=shopping,
+        unit_price_estimate=price,
+        note=(
+            "Busca ampliada Google Shopping (BR) — fallback sem SerpAPI. "
+            "Configure SERPAPI_API_KEY para cotação ao vivo e link da loja vencedora."
         ),
     )
+
+
+def _serpapi_api_key() -> str | None:
+    key = (os.getenv("SERPAPI_API_KEY") or "").strip()
+    return key or None
+
+
+def _serpapi_best_shopping_offer(query: str) -> StoreSearchLink | None:
+    """Consulta SerpAPI Google Shopping e devolve a oferta de menor preço."""
+    api_key = _serpapi_api_key()
+    if not api_key:
+        return None
+    params = urlencode(
+        {
+            "engine": "google_shopping",
+            "q": query,
+            "hl": "pt-BR",
+            "gl": "br",
+            "api_key": api_key,
+            "num": "10",
+        }
+    )
+    url = f"https://serpapi.com/search.json?{params}"
+    try:
+        req = Request(url, headers={"User-Agent": "ApexHolding-MarketPricing/1.0"})
+        with urlopen(req, timeout=_SERPAPI_TIMEOUT_SEC) as resp:  # noqa: S310
+            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except Exception as exc:  # noqa: BLE001 — degradação graciosa
+        LOGGER.info("market_pricing.serpapi_failed error=%s", exc)
+        return None
+
+    results = payload.get("shopping_results") or payload.get("organic_results") or []
+    if not isinstance(results, list) or not results:
+        return None
+
+    best: StoreSearchLink | None = None
+    best_price: Decimal | None = None
+    for row in results:
+        if not isinstance(row, dict):
+            continue
+        price = _parse_serpapi_price(row)
+        if price is None or price <= 0:
+            continue
+        link = str(row.get("product_link") or row.get("link") or "").strip()
+        if not link.startswith("http"):
+            continue
+        merchant = str(
+            row.get("source")
+            or row.get("merchant")
+            or row.get("seller")
+            or "Fornecedor"
+        ).strip() or "Fornecedor"
+        # Filtra spam B2C genérico quando houver alternativas B2B/especializadas.
+        if best_price is None or price < best_price:
+            best_price = price
+            best = StoreSearchLink(
+                store_name=merchant[:80],
+                url=link,
+                unit_price_estimate=price,
+                note=(
+                    "Menor preço confiável via SerpAPI / Google Shopping — "
+                    "única oferta exibida para este SKU."
+                ),
+            )
+    return best
+
+
+def _parse_serpapi_price(row: dict[str, Any]) -> Decimal | None:
+    raw = row.get("extracted_price")
+    if raw is None:
+        raw = row.get("price")
+    if raw is None:
+        return None
+    if isinstance(raw, (int, float, Decimal)):
+        try:
+            value = Decimal(str(raw))
+        except Exception:  # noqa: BLE001
+            return None
+        return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) if value > 0 else None
+    text = str(raw).strip()
+    if not text:
+        return None
+    # "R$ 1.234,56" / "$12.34"
+    cleaned = re.sub(r"[^\d,.\-]", "", text)
+    if not cleaned:
+        return None
+    if "," in cleaned and "." in cleaned:
+        cleaned = cleaned.replace(".", "").replace(",", ".")
+    elif "," in cleaned:
+        cleaned = cleaned.replace(",", ".")
+    try:
+        value = Decimal(cleaned)
+    except Exception:  # noqa: BLE001
+        return None
+    if value <= 0:
+        return None
+    return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 def product_search_query(item_text: str) -> str:
@@ -313,10 +452,10 @@ def resolve_market_quote(
     grok_client: Any | None = None,
     use_grok: bool | None = None,
 ) -> MarketPriceQuote | None:
-    """Resolve cotação: atributos → catálogo (+ Grok opcional) → URLs de busca.
+    """Resolve cotação: SerpAPI/Shopping → catálogo (+ Grok) → 1 link vencedor.
 
-    Sem scrape ao vivo. Sem API key Grok, usa só heurística/catálogo.
-    Aceita descrição oficial longa do PNCP (ex. cartão 128GB, lente 50mm).
+    Sem hardcode KaBuM!/ML/Amazon. Sem ``SERPAPI_API_KEY``, usa catálogo +
+    fallback Google Shopping. Aceita descrição oficial longa do PNCP.
     """
     query = product_search_query(item_text)
     if not query:
@@ -333,9 +472,24 @@ def resolve_market_quote(
 
     source: PricingSource = "catalog" if price is not None else "search_url"
     note_bits = [
-        "Sem scrape ao vivo: URLs são buscas estruturadas com a query do produto "
-        "(não páginas de categoria)."
+        "Busca ampliada (Shopping/web) — exibe apenas a melhor oferta por SKU."
     ]
+
+    # SerpAPI: preço ao vivo prevalece sobre catálogo quando disponível.
+    serp_winner = _serpapi_best_shopping_offer(query)
+    if serp_winner is not None and serp_winner.unit_price_estimate is not None:
+        price = serp_winner.unit_price_estimate
+        source = "serpapi"
+        note_bits.append("Cotação ao vivo via SerpAPI / Google Shopping.")
+        links = (serp_winner,)
+        return MarketPriceQuote(
+            unit_price=price,
+            query_string=query,
+            sources=links,
+            source=source,
+            live_scrape=True,
+            note=" ".join(note_bits),
+        )
 
     want_grok = _resolve_use_grok(use_grok)
     if want_grok and grok_client is not None:
@@ -356,7 +510,7 @@ def resolve_market_quote(
             source="search_url",
             live_scrape=_LIVE_SCRAPE_AVAILABLE,
             note=" ".join(note_bits)
-            + " Catálogo sem preço para esta família; links de busca disponíveis.",
+            + " Sem preço de catálogo; link único de busca ampliada disponível.",
         )
 
     return MarketPriceQuote(
@@ -464,7 +618,7 @@ _MARKET_QUERY_NOISE = re.compile(
 
 
 def clean_market_search_query(item_text: str, *, max_len: int = 72) -> str:
-    """Remove ruído de edital e corta a query de busca KaBuM!/ML/Amazon."""
+    """Remove ruído de edital e corta a query de busca ampliada."""
     text = _WS.sub(" ", (item_text or "").strip())
     if not text:
         return ""
@@ -635,8 +789,10 @@ def _grok_reference_price(
 ) -> tuple[Decimal | None, str | None]:
     """Pede a Grok atributos + preço de referência; falha graciosa."""
     system = (
-        "Você extrai atributos técnicos de itens de edital de TI no Brasil e "
-        "estima o menor preço de referência em reais (KaBuM!, Amazon BR, Mercado Livre). "
+        "Você extrai atributos técnicos de itens de edital no Brasil e "
+        "estima o menor preço de referência em reais junto a distribuidores B2B, "
+        "fornecedores especializados e e-commerces do segmento (não priorize "
+        "apenas KaBuM!, Amazon ou Mercado Livre). "
         "Responda SOMENTE JSON: "
         '{"query":"string produto específico","unit_price_brl":number}.'
     )

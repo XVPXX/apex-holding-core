@@ -876,14 +876,9 @@ def notice_from_audit_payload(payload: dict[str, Any]) -> BiddingNotice:
         "sim",
         "yes",
     }
-    # Âncora manual do operador para edital sigiloso (substitui o teto oculto).
-    manual_anchor = _optional_decimal(
-        payload.get("manual_anchor_value") or payload.get("manual_max_bid")
-    )
-    if manual_anchor is not None and manual_anchor > 0:
-        value = manual_anchor
-        budget_secret = False
-    elif budget_secret or (value is not None and value == 0):
+    # Âncora manual removida: editais sigilosos usam COGS automático + margem padrão.
+    # Ignora payload legado `manual_anchor_value` / `manual_max_bid`.
+    if budget_secret or (value is not None and value == 0):
         value = None
         budget_secret = True
     terms_raw = payload.get("matched_terms") or []

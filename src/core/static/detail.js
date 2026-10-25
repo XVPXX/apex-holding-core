@@ -3,7 +3,6 @@
   const FAVORITES_KEY = "apex.dashboard.favorites";
   const FAVORITES_META_KEY = "apex.dashboard.favorites.meta";
   const MARGINS_KEY = "apex.dashboard.margins";
-  const MANUAL_ANCHORS_KEY = "apex.dashboard.manual_anchors";
   const SIGILOSO_LABEL = "Sigiloso (Lei 14.133)";
   /** @type {Record<string, object>} */
   let pipelineCache = {};
@@ -52,9 +51,8 @@
     arbSources: document.getElementById("arb-sources"),
     arbSourcesWrap: document.getElementById("arb-sources-wrap"),
     arbSecretBox: document.getElementById("arb-secret-box"),
-    manualAnchorInput: document.getElementById("manual-anchor-input"),
-    manualAnchorSave: document.getElementById("manual-anchor-save"),
-    manualAnchorStatus: document.getElementById("manual-anchor-status"),
+    arbMaxBidLabel: document.getElementById("arb-max-bid-label"),
+    arbMarginLabel: document.getElementById("arb-margin-label"),
     objectTeaser: document.getElementById("detail-object-teaser"),
     backLink: document.getElementById("back-link"),
     dispatchStatus: document.getElementById("dispatch-status"),
@@ -92,56 +90,8 @@
     return Number.isFinite(num) && num === 0;
   }
 
-  function readManualAnchors() {
-    try {
-      const raw = JSON.parse(localStorage.getItem(MANUAL_ANCHORS_KEY) || "{}");
-      return raw && typeof raw === "object" ? raw : {};
-    } catch {
-      return {};
-    }
-  }
-
-  function writeManualAnchor(control, value) {
-    if (!control) return;
-    const map = readManualAnchors();
-    if (value == null || value === "" || Number(value) <= 0) {
-      delete map[control];
-    } else {
-      map[control] = Number(value);
-    }
-    try {
-      localStorage.setItem(MANUAL_ANCHORS_KEY, JSON.stringify(map));
-    } catch {
-      /* ignore */
-    }
-  }
-
-  function getManualAnchor(control) {
-    const n = Number(readManualAnchors()[control]);
-    return Number.isFinite(n) && n > 0 ? n : null;
-  }
-
-  function parseMoneyInput(raw) {
-    const text = String(raw || "")
-      .trim()
-      .replace(/\s/g, "")
-      .replace(/R\$\s?/i, "");
-    if (!text) return null;
-    const normalized = text.includes(",")
-      ? text.replace(/\./g, "").replace(",", ".")
-      : text;
-    const n = Number(normalized);
-    return Number.isFinite(n) && n > 0 ? n : null;
-  }
-
   function estimatedValueDisplay(item) {
-    if (isBudgetSecret(item)) {
-      const anchor = getManualAnchor(item.control_number);
-      if (anchor != null) {
-        return `${money(anchor)} · âncora manual`;
-      }
-      return SIGILOSO_LABEL;
-    }
+    if (isBudgetSecret(item)) return SIGILOSO_LABEL;
     return money(item.estimated_value);
   }
 
@@ -420,10 +370,12 @@
     if (!q) return "";
     const enc = encodeURIComponent(q);
     const name = String(store || "").toLowerCase();
-    if (name.includes("kabum")) return `https://www.kabum.com.br/busca/${enc}`;
-    if (name.includes("amazon")) return `https://www.amazon.com.br/s?k=${enc}`;
-    if (name.includes("mercado")) {
-      return `https://lista.mercadolivre.com.br/${enc.replace(/%20/g, "-")}`;
+    // Prefer wide / shopping search — never force Kabum / ML / Amazon.
+    if (name.includes("google") || name.includes("shopping") || name.includes("serpapi")) {
+      return `https://www.google.com/search?tbm=shop&hl=pt-BR&gl=br&q=${enc}`;
+    }
+    if (name.includes("web") || name.includes("busca")) {
+      return `https://www.google.com/search?hl=pt-BR&gl=br&q=${enc}+fornecedor+atacado+B2B`;
     }
     return "";
   }
@@ -460,12 +412,25 @@
           item.margin_pct != null ? pct(item.margin_pct) : null;
         const open = idx === 0 ? " open" : "";
         const pricedClass = hasMarket ? "" : " is-unpriced";
+        const winner = item.winner_source || item.best_offer || null;
+        const winnerUrl = winner && winner.url ? String(winner.url) : "";
+        const winnerStore =
+          (winner && (winner.store_name || winner.merchant)) || "loja";
+        const winnerLink =
+          winnerUrl
+            ? `<div class="arb-winner-link"><dt>Menor preço</dt><dd>
+                <a class="market-search-link" href="${escapeHtml(winnerUrl)}" target="_blank" rel="noopener noreferrer">
+                  ${escapeHtml(money(item.unit_cost))} · Ver oferta na ${escapeHtml(winnerStore)}
+                </a>
+              </dd></div>`
+            : "";
         const marketBlock =
           showMarketKpis && hasMarket
             ? `<div><dt>Unit. mercado</dt><dd>${escapeHtml(money(item.unit_cost))}</dd></div>
               <div><dt>Total mercado</dt><dd>${escapeHtml(money(item.line_total))}</dd></div>
-              <div><dt>Margem</dt><dd>${escapeHtml(mPct || "—")}</dd></div>`
-            : "";
+              <div><dt>Margem</dt><dd>${escapeHtml(mPct || "—")}</dd></div>
+              ${winnerLink}`
+            : winnerLink;
         return `<details class="arb-item${pricedClass}" role="listitem"${open}>
           <summary>
             <span class="arb-item-title" title="${escapeHtml(name)}">${escapeHtml(short)}</span>
@@ -509,35 +474,52 @@
     const secret =
       Boolean(data.budget_secret) ||
       (notice && isBudgetSecret(notice));
-    const manual = notice ? getManualAnchor(notice.control_number) : null;
-    const displayMax =
-      manual != null
-        ? manual
-        : secret
-          ? null
-          : data.max_bid_value;
+    const suggested =
+      data.suggested_bid_value != null && data.suggested_bid_value !== ""
+        ? data.suggested_bid_value
+        : null;
+    const targetMargin =
+      data.target_margin_pct != null && data.target_margin_pct !== ""
+        ? data.target_margin_pct
+        : data.estimated_gross_margin_pct;
+    const displayMax = secret
+      ? suggested
+      : data.max_bid_value != null
+        ? data.max_bid_value
+        : suggested;
+
+    if (els.arbMaxBidLabel) {
+      els.arbMaxBidLabel.textContent = secret
+        ? "Sua Proposta Sugerida"
+        : "Valor Total Edital";
+    }
+    if (els.arbMarginLabel) {
+      els.arbMarginLabel.textContent = secret
+        ? "Margem Aplicada"
+        : "Margem do Lote";
+    }
+
     if (els.arbMaxBid) {
-      if (secret && manual == null) {
+      if (secret && suggested == null && !hasCost) {
         els.arbMaxBid.innerHTML = `<span class="sigiloso-badge">${SIGILOSO_LABEL}</span>`;
+      } else if (secret && suggested == null) {
+        els.arbMaxBid.textContent = "Aguardando cotações";
       } else {
         els.arbMaxBid.textContent = money(displayMax);
       }
     }
     if (els.arbAnchor) {
-      if (secret && manual == null) {
+      if (secret && suggested != null) {
+        els.arbAnchor.textContent = `Proposta sugerida automática: ${money(suggested)} (margem alvo ${pct(targetMargin)})`;
+      } else if (secret) {
         els.arbAnchor.textContent =
-          "Âncora: teto oculto — informe valor manual abaixo";
-      } else if (manual != null) {
-        els.arbAnchor.textContent = `Âncora manual aplicada: ${money(manual)}`;
+          "Orçamento sigiloso — proposta calculada via COGS × margem padrão";
       } else if (displayMax != null) {
         els.arbAnchor.textContent = `Âncora: valor estimado do edital ${money(displayMax)}`;
       }
     }
     if (els.arbSecretBox) {
       els.arbSecretBox.hidden = !secret;
-      if (secret && els.manualAnchorInput && manual != null) {
-        els.manualAnchorInput.value = String(manual).replace(".", ",");
-      }
     }
 
     if (els.arbCost) {
@@ -551,32 +533,39 @@
       }
     }
     if (els.arbCostHint) {
-      if (!hasCost && organSum != null && organSum > 0) {
+      if (secret && hasCost && targetMargin != null) {
+        els.arbCostHint.hidden = false;
+        els.arbCostHint.textContent = `COGS automático · margem alvo ${pct(targetMargin)}`;
+      } else if (!hasCost && organSum != null && organSum > 0 && !secret) {
         els.arbCostHint.hidden = false;
         els.arbCostHint.textContent = `Soma órgão: ${money(organSum)}`;
       } else if (!hasCost && lines.length) {
         els.arbCostHint.hidden = false;
-        els.arbCostHint.textContent = "Catálogo sem match — use as buscas abaixo ou Auditar";
+        els.arbCostHint.textContent = "Sem cotação válida — rode Auditar Edital & Margem";
       } else {
         els.arbCostHint.hidden = true;
         els.arbCostHint.textContent = "";
       }
     }
 
-    const noMarketMargin = !hasCost && data.estimated_gross_margin_pct == null;
-    els.arbMargin.textContent = noMarketMargin
-      ? "—"
-      : pct(data.estimated_gross_margin_pct);
-    if (notice && notice.control_number && data.estimated_gross_margin_pct != null) {
-      storeMargin(notice.control_number, data.estimated_gross_margin_pct);
+    const marginValue = secret
+      ? targetMargin
+      : data.estimated_gross_margin_pct;
+    const noMarketMargin = !hasCost && marginValue == null;
+    els.arbMargin.textContent = noMarketMargin ? "—" : pct(marginValue);
+    if (notice && notice.control_number && marginValue != null) {
+      storeMargin(notice.control_number, marginValue);
     }
 
     let code = data.viability || "risco";
     let label = data.viability_label || "Risco";
-    if (noMarketMargin && lines.length) {
+    if (secret && suggested != null) {
+      code = "alta";
+      label = "Proposta sugerida";
+    } else if (noMarketMargin && lines.length) {
       code = "sem-cotacao";
       label = "Sem cotação";
-    } else if (!lines.length && data.estimated_gross_margin_pct == null) {
+    } else if (!lines.length && marginValue == null) {
       code = "sem-cotacao";
       label = "Sem itens";
     }
@@ -596,8 +585,8 @@
     if (els.arbItemsSub) {
       els.arbItemsSub.textContent = lines.length
         ? pricedCount
-          ? `Comparativo órgão × mercado · ${pricedCount}/${lines.length} cotados`
-          : "Itens do órgão listados — ainda sem preço de mercado no catálogo"
+          ? `Menor preço confiável por SKU · ${pricedCount}/${lines.length} cotados`
+          : "Itens do órgão listados — ainda sem preço de mercado"
         : "Aguardando itens oficiais ou parse do objeto";
     }
 
@@ -615,14 +604,14 @@
     if (allUnpriced) {
       emptyCta = `<div class="arb-empty-quote" role="status">
         <p class="arb-empty-title">Sem cotação de mercado</p>
-        <p class="muted">Nenhum item tem preço de catálogo vinculado. Rode a auditoria de custo ou use as buscas abaixo.</p>
+        <p class="muted">Nenhum item tem preço válido. Rode a auditoria de custo para varrer fornecedores.</p>
         <button type="button" class="row-cta primary gold-interactive" id="arb-audit-cta">
           Executar Auditoria de Custo
         </button>
       </div>`;
     }
 
-    renderItemAccordion(lines, { showMarketKpis: !allUnpriced });
+    renderItemAccordion(lines, { showMarketKpis: !allUnpriced && !secret });
     if (els.arbLines && emptyCta) {
       els.arbLines.insertAdjacentHTML("afterbegin", emptyCta);
       const cta = document.getElementById("arb-audit-cta");
@@ -632,30 +621,31 @@
     }
 
     if (els.arbSources) {
+      // One winner link per product — already deduped server-side.
       els.arbSources.innerHTML = sources.length
         ? sources
             .map((src) => {
-              const store = src.store_name || "Fonte";
+              const store = src.store_name || "Loja";
               const rawQ = src.query_string || src.product_key || "";
               const q = cleanMarketQuery(rawQ);
-              const rebuilt = rebuildMarketSearchUrl(store, q);
-              const href = rebuilt || src.url || "#";
+              const href = src.url || rebuildMarketSearchUrl(store, q) || "#";
               const priced =
                 src.unit_price_estimate != null &&
                 Number(src.unit_price_estimate) > 0;
               const price = money(src.unit_price_estimate);
               return `<li>
-            <a class="market-search-link" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(store)}</a>
-            <span class="src-meta">${escapeHtml(q || "busca")}${
-              priced ? ` · est. ${escapeHtml(price)}` : ""
+            <span class="src-meta">Menor preço encontrado${
+              priced ? `: ${escapeHtml(price)}` : ""
             }</span>
+            <a class="market-search-link" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">Ver oferta na ${escapeHtml(store)}</a>
+            <span class="src-meta muted">${escapeHtml(q || "SKU")}</span>
           </li>`;
             })
             .join("")
-        : '<li class="muted">Nenhum link de busca gerado para este objeto.</li>';
+        : '<li class="muted">Nenhuma oferta vencedora gerada para este objeto.</li>';
     }
     if (els.arbSourcesWrap) {
-      els.arbSourcesWrap.open = !hasCost && (sources.length > 0 || allUnpriced);
+      els.arbSourcesWrap.open = sources.length > 0 || allUnpriced;
     }
   }
 
@@ -704,17 +694,13 @@
     if (els.modality) {
       els.modality.textContent = item.modality_name || "—";
     }
-    if (isBudgetSecret(item) && getManualAnchor(item.control_number) == null) {
+    if (isBudgetSecret(item)) {
       els.value.innerHTML = `<span class="sigiloso-badge">${SIGILOSO_LABEL}</span>`;
     } else {
       els.value.textContent = estimatedValueDisplay(item);
     }
     if (els.arbSecretBox) {
       els.arbSecretBox.hidden = !isBudgetSecret(item);
-      const saved = getManualAnchor(item.control_number);
-      if (els.manualAnchorInput && saved != null) {
-        els.manualAnchorInput.value = String(saved).replace(".", ",");
-      }
     }
 
     if (els.windowNote) {
@@ -884,54 +870,11 @@
     els.dispatchStatus.className = `dispatch-status${kind ? ` ${kind}` : ""}`;
   }
 
-  function applyManualAnchor() {
-    if (!notice) return;
-    const parsed = parseMoneyInput(
-      els.manualAnchorInput ? els.manualAnchorInput.value : ""
-    );
-    if (parsed == null) {
-      if (els.manualAnchorStatus) {
-        els.manualAnchorStatus.hidden = false;
-        els.manualAnchorStatus.textContent =
-          "Informe um valor válido maior que zero (ex.: 150000,00).";
-      }
-      return;
-    }
-    writeManualAnchor(notice.control_number, parsed);
-    if (els.manualAnchorStatus) {
-      els.manualAnchorStatus.hidden = false;
-      els.manualAnchorStatus.textContent = `Âncora ${money(
-        parsed
-      )} salva neste navegador. Recalculando painel…`;
-    }
-    if (els.value) {
-      els.value.textContent = estimatedValueDisplay(notice);
-    }
-    if (arbitration) {
-      renderArbitration({
-        ...arbitration,
-        budget_secret: true,
-        max_bid_value: parsed,
-      });
-    } else {
-      renderArbitration({
-        budget_secret: true,
-        max_bid_value: parsed,
-        line_items: [],
-        market_sources: [],
-        viability: "risco",
-        viability_label: "Âncora manual",
-        note: "Âncora manual aplicada — rode Auditar Edital & Margem para recalcular.",
-      });
-    }
-  }
-
   async function runAudit() {
     if (!notice) return;
     els.auditPanel.hidden = false;
     els.auditBody.innerHTML = '<p class="empty">Consultando Grok…</p>';
     try {
-      const manual = getManualAnchor(notice.control_number);
       const response = await fetch("/api/audit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -945,7 +888,6 @@
           status_name: notice.status_name,
           estimated_value: notice.estimated_value,
           budget_secret: Boolean(notice.budget_secret) || isBudgetSecret(notice),
-          manual_anchor_value: manual,
           source_url: notice.source_url,
           matched_terms: notice.matched_terms || [],
         }),
@@ -1099,17 +1041,6 @@
   }
   if (els.pipelineAddBtn) {
     els.pipelineAddBtn.addEventListener("click", runPipelineAdd);
-  }
-  if (els.manualAnchorSave) {
-    els.manualAnchorSave.addEventListener("click", applyManualAnchor);
-  }
-  if (els.manualAnchorInput) {
-    els.manualAnchorInput.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") {
-        event.preventDefault();
-        applyManualAnchor();
-      }
-    });
   }
   // Load the edital immediately — don't block on favorites/pipeline hydrate.
   loadDetail();

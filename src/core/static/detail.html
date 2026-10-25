@@ -81,40 +81,25 @@
             <span class="sigiloso-badge">Sigiloso (Lei 14.133)</span>
             Teto do lote oculto no PNCP
           </p>
-          <p class="muted">
-            Valor unitário/total estimados vieram como sigilosos. Informe uma âncora
-            manual com base em pesquisa de mercado ou histórico do PNCP para calcular margem.
+          <p class="muted" id="arb-secret-copy">
+            O agente calcula automaticamente o custo de aquisição (COGS) pelas
+            menores cotações válidas e aplica a margem padrão da plataforma para
+            sugerir o preço-alvo de lance — sem âncora manual.
           </p>
-          <label class="arb-anchor-field">
-            <span>Âncora manual (R$)</span>
-            <div class="arb-anchor-row">
-              <input
-                id="manual-anchor-input"
-                type="text"
-                inputmode="decimal"
-                placeholder="Ex.: 150000,00"
-                autocomplete="off"
-              />
-              <button type="button" class="row-cta primary gold-interactive" id="manual-anchor-save">
-                Aplicar âncora
-              </button>
-            </div>
-          </label>
-          <p class="muted" id="manual-anchor-status" hidden></p>
         </div>
         <p class="arb-coverage muted" id="arb-coverage" hidden></p>
         <div class="arbitration-metrics" id="arbitration-metrics">
           <div class="arb-metric">
-            <span class="label">Valor Total Edital</span>
+            <span class="label" id="arb-max-bid-label">Valor Total Edital</span>
             <strong id="arb-max-bid">—</strong>
           </div>
           <div class="arb-metric">
-            <span class="label">Custo Total Itens</span>
+            <span class="label">Custo Estimado de Aquisição</span>
             <strong id="arb-cost">—</strong>
             <span class="arb-metric-hint muted" id="arb-cost-hint" hidden></span>
           </div>
           <div class="arb-metric">
-            <span class="label">Margem do Lote</span>
+            <span class="label" id="arb-margin-label">Margem do Lote</span>
             <strong id="arb-margin">—</strong>
           </div>
           <div class="arb-metric arb-viability-wrap">
@@ -132,12 +117,12 @@
           <div class="arb-accordion" id="arb-lines" role="list"></div>
 
           <details class="arb-sources-block" id="arb-sources-wrap">
-            <summary>Fontes de mercado (busca)</summary>
+            <summary>Menor preço encontrado (1 link por item)</summary>
             <ul class="arb-sources" id="arb-sources"></ul>
             <p class="arb-disclaimer">
-              Links de busca derivados da descrição oficial — KaBuM!, Amazon,
-              Mercado Livre. Sem scrape ao vivo; preços de catálogo quando disponíveis
-              (serviços costumam ficar sem cotação).
+              Busca ampliada (Google Shopping / web B2B via SerpAPI quando
+              configurado). Exibe apenas a melhor oferta confiável por SKU —
+              sem listas duplicadas de marketplaces B2C.
             </p>
           </details>
         </div>

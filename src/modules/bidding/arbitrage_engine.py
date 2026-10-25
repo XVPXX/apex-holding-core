@@ -20,9 +20,11 @@ from src.modules.bidding.filters import fold_text
 from src.modules.bidding.market_pricing import (
     ProductAttributes,
     StoreSearchLink,
+    default_target_margin_pct,
     extract_product_attributes,
     product_search_query,
     resolve_market_quote,
+    suggested_bid_from_cogs,
     unit_cost_for_family,
 )
 from src.modules.bidding.pncp_client import BiddingNotice, PncpLotItem
@@ -118,6 +120,8 @@ class ArbitrageResult(BaseModel):
     note: str = ""
     market_sources: tuple[StoreSearchLink, ...] = Field(default_factory=tuple)
     budget_secret: bool = False
+    target_margin_pct: Decimal | None = None
+    suggested_bid_value: Decimal | None = None
 
 
 def compute_item_margin_pct(
@@ -160,8 +164,8 @@ def isolate_official_items(
 ) -> list[ArbitrageLineItem]:
     """Arbitragem a partir dos itens oficiais PNCP (qty, unitário, total).
 
-    Cada linha usa a **descrição oficial** para cotação KaBuM!/ML/Amazon
-    (query de produto específica — nunca URL de categoria).
+    Cada linha usa a **descrição oficial** para cotação ampliada
+    (1 oferta vencedora por SKU — nunca URL de categoria genérica).
     """
     lines: list[ArbitrageLineItem] = []
     for item in official_items:
@@ -212,7 +216,8 @@ def isolate_official_items(
             margin = None
             note = (
                 "Valor unitário/total do órgão sigiloso (Lei 14.133) — "
-                "informe uma âncora manual no Resumo do Lote."
+                "COGS automático via menor cotação válida; proposta sugerida "
+                "com margem padrão da plataforma."
             )
         lines.append(
             ArbitrageLineItem(
@@ -466,7 +471,32 @@ def evaluate_lot_arbitrage(
     sources = _dedupe_sources(lines)
 
     note_bits: list[str] = []
-    if margin is not None and used_lot_formula:
+    target_margin = default_target_margin_pct()
+    suggested_bid: Decimal | None = None
+    if notice_secret:
+        # Edital sigiloso: COGS automático + margem padrão → proposta sugerida.
+        suggested_bid = suggested_bid_from_cogs(
+            acquisition, target_margin_pct=target_margin
+        )
+        if suggested_bid is not None and acquisition is not None:
+            margin = target_margin
+            code, label = classify_viability(margin)
+            label = "Proposta sugerida"
+            note_bits.append(
+                "Orçamento sigiloso (Lei 14.133) — teto oculto no PNCP. "
+                f"Custo estimado de aquisição R$ {_fmt(acquisition)}; "
+                f"margem aplicada {target_margin}%; "
+                f"proposta sugerida R$ {_fmt(suggested_bid)} "
+                "(automático, sem âncora manual)."
+            )
+        else:
+            margin = None
+            code, label = "risco", "Sigiloso (Lei 14.133)"
+            note_bits.append(
+                "Orçamento sigiloso (Lei 14.133) — teto oculto no PNCP. "
+                "Aguardando cotações válidas para calcular COGS e proposta sugerida."
+            )
+    elif margin is not None and used_lot_formula:
         note_bits.append(
             f"Margem % lote = ((Valor Total Edital R$ {_fmt(edital_total)} − "
             f"Custo Total R$ {_fmt(acquisition)}) / Valor Total Edital) × 100 = {margin}%."
@@ -493,14 +523,6 @@ def evaluate_lot_arbitrage(
         note_bits.append(
             "Não foi possível isolar itens do objeto para arbitragem item-a-item."
         )
-    if notice_secret:
-        note_bits.insert(
-            0,
-            "Orçamento sigiloso (Lei 14.133) — teto do lote oculto no PNCP. "
-            "Use a âncora manual no Resumo do Lote para calcular margem.",
-        )
-        margin = None
-        code, label = "risco", "Sigiloso (Lei 14.133)"
 
     return ArbitrageResult(
         line_items=tuple(lines),
@@ -513,6 +535,8 @@ def evaluate_lot_arbitrage(
         note=" ".join(note_bits).strip(),
         market_sources=sources,
         budget_secret=notice_secret,
+        target_margin_pct=target_margin if notice_secret else None,
+        suggested_bid_value=suggested_bid,
     )
 
 
@@ -611,15 +635,28 @@ def _parse_near_value(window: str) -> Decimal | None:
 
 
 def _dedupe_sources(lines: list[ArbitrageLineItem]) -> tuple[StoreSearchLink, ...]:
+    """Uma oferta vencedora por linha/SKU (menor preço quando houver várias)."""
     out: list[StoreSearchLink] = []
-    seen: set[str] = set()
+    seen_lines: set[str] = set()
     for line in lines:
+        line_key = fold_text(line.query_string or line.product_key or "") or str(
+            line.item_number
+        )
+        if line_key in seen_lines:
+            continue
+        winner: StoreSearchLink | None = None
         for src in line.sources:
-            key = f"{src.store_name}:{src.url}"
-            if key in seen:
+            if winner is None:
+                winner = src
                 continue
-            seen.add(key)
-            out.append(src)
+            wp = winner.unit_price_estimate
+            sp = src.unit_price_estimate
+            if sp is not None and (wp is None or sp < wp):
+                winner = src
+        if winner is None:
+            continue
+        seen_lines.add(line_key)
+        out.append(winner)
     return tuple(out)
 
 

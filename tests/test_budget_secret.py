@@ -9,6 +9,11 @@ from pathlib import Path
 
 from src.modules.bidding.dashboard import build_metrics, serialize_notice
 from src.modules.bidding.db_cache import BiddingDbCache, reset_engines
+from src.modules.bidding.market_matcher import build_arbitration_panel, panel_to_dict
+from src.modules.bidding.market_pricing import (
+    build_search_links_for_query,
+    suggested_bid_from_cogs,
+)
 from src.modules.bidding.pncp_client import (
     BiddingNotice,
     parse_estimated_money,
@@ -116,6 +121,42 @@ class BudgetSecretTests(unittest.TestCase):
             assert loaded is not None
             self.assertTrue(loaded.budget_secret)
             self.assertIsNone(loaded.estimated_value)
+
+    def test_secret_panel_auto_suggested_bid_from_cogs(self) -> None:
+        notice = BiddingNotice(
+            control_number="SECRET-NOTEBOOKS",
+            object_text="Aquisição de 10 notebooks",
+            estimated_value=None,
+            budget_secret=True,
+        )
+        panel = build_arbitration_panel(notice)
+        self.assertTrue(panel.budget_secret)
+        self.assertEqual(panel.estimated_acquisition_cost, Decimal("45000.00"))
+        self.assertEqual(panel.target_margin_pct, Decimal("20"))
+        # 45000 / 0.8 = 56250
+        self.assertEqual(panel.suggested_bid_value, Decimal("56250.00"))
+        self.assertIsNone(panel.max_bid_value)
+        payload = panel_to_dict(panel)
+        self.assertEqual(payload["suggested_bid_value"], "56250.00")
+        self.assertEqual(payload["target_margin_pct"], "20.00")
+        note = (payload["note"] or "").casefold()
+        self.assertIn("proposta sugerida", note)
+        self.assertIn("sem âncora manual", note)
+        self.assertNotIn("informe uma âncora", note)
+        self.assertNotIn("use a âncora manual", note)
+
+    def test_suggested_bid_formula_and_single_winner_link(self) -> None:
+        self.assertEqual(
+            suggested_bid_from_cogs(Decimal("1000"), target_margin_pct=Decimal("20")),
+            Decimal("1250.00"),
+        )
+        links = build_search_links_for_query("Notebook 15")
+        self.assertEqual(len(links), 1)
+        self.assertEqual(links[0].store_name, "Google Shopping")
+        self.assertIn("tbm=shop", links[0].url)
+        self.assertNotIn("kabum", links[0].url.casefold())
+        self.assertNotIn("mercadolivre", links[0].url.casefold())
+        self.assertNotIn("amazon.com", links[0].url.casefold())
 
 
 if __name__ == "__main__":

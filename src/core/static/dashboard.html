@@ -191,6 +191,24 @@
               <p class="section-kicker">Descoberta</p>
               <h1>Radar de Oportunidades</h1>
             </div>
+            <section class="metrics radar-metrics-top" id="metrics" aria-label="Indicadores da busca">
+              <div class="metric glass">
+                <span class="metric-label">Exibidas</span>
+                <strong id="metric-matched">0</strong>
+              </div>
+              <div class="metric glass">
+                <span class="metric-label">Ativas</span>
+                <strong id="metric-active">0</strong>
+              </div>
+              <div class="metric glass">
+                <span class="metric-label">Estados</span>
+                <strong id="metric-ufs">0</strong>
+              </div>
+              <div class="metric glass">
+                <span class="metric-label">Valor estimado</span>
+                <strong id="metric-value">R$&nbsp;0,00</strong>
+              </div>
+            </section>
           </header>
 
           <form class="radar-prefs home-prefs glass radar-prefs-compact" id="hero-search" autocomplete="off" aria-label="Filtros do Radar">
@@ -205,28 +223,6 @@
                   <button type="button" class="chip interest-chip" data-interest="saude" aria-pressed="false">Saúde</button>
                   <button type="button" class="chip interest-chip" data-interest="servicos" aria-pressed="false">Serviços</button>
                 </div>
-              </div>
-
-              <div class="home-pref-block home-pref-capital" aria-label="Capital">
-                <span class="field-label">Capital</span>
-                <div class="chips capital-chips" id="capital-chips" role="group" aria-label="Teto de capital">
-                  <button type="button" class="chip capital-chip" data-capital="all" aria-pressed="true">Sem teto</button>
-                  <button type="button" class="chip capital-chip" data-capital="100000" aria-pressed="false">≤&nbsp;100k</button>
-                  <button type="button" class="chip capital-chip" data-capital="500000" aria-pressed="false">≤&nbsp;500k</button>
-                  <button type="button" class="chip capital-chip" data-capital="1000000" aria-pressed="false">≤&nbsp;1&nbsp;mi</button>
-                  <button type="button" class="chip capital-chip" data-capital="custom" aria-pressed="false">Outro</button>
-                </div>
-                <div class="capital-range-row">
-                  <label class="capital-min-field" for="min_value">
-                    <span class="sr-only">Mínimo</span>
-                    <input id="min_value" type="number" min="0" step="0.01" placeholder="Mín. R$" inputmode="decimal" />
-                  </label>
-                  <label class="capital-custom" id="capital-custom-wrap" hidden for="capital-custom-max">
-                    <span class="sr-only">Máximo personalizado</span>
-                    <input id="capital-custom-max" type="number" min="1" step="1000" placeholder="Máx. R$" inputmode="decimal" />
-                  </label>
-                </div>
-                <input id="max_value" type="hidden" value="" />
               </div>
 
               <div class="home-pref-block home-pref-geo" aria-label="Geografia">
@@ -298,6 +294,28 @@
                   <ul class="uf-suggest popover-menu" id="uf-suggest" role="listbox" aria-multiselectable="true" hidden></ul>
                 </div>
               </div>
+
+              <div class="home-pref-block home-pref-capital" aria-label="Capital">
+                <span class="field-label">Capital</span>
+                <div class="chips capital-chips" id="capital-chips" role="group" aria-label="Teto de capital">
+                  <button type="button" class="chip capital-chip" data-capital="all" aria-pressed="true">Sem teto</button>
+                  <button type="button" class="chip capital-chip" data-capital="100000" aria-pressed="false">≤&nbsp;100k</button>
+                  <button type="button" class="chip capital-chip" data-capital="500000" aria-pressed="false">≤&nbsp;500k</button>
+                  <button type="button" class="chip capital-chip" data-capital="1000000" aria-pressed="false">≤&nbsp;1&nbsp;mi</button>
+                  <button type="button" class="chip capital-chip" data-capital="custom" aria-pressed="false">Outro</button>
+                </div>
+                <div class="capital-range-row">
+                  <label class="capital-min-field" for="min_value">
+                    <span class="sr-only">Mínimo</span>
+                    <input id="min_value" type="number" min="0" step="0.01" placeholder="Mín. R$" inputmode="decimal" />
+                  </label>
+                  <label class="capital-custom" id="capital-custom-wrap" hidden for="capital-custom-max">
+                    <span class="sr-only">Máximo personalizado</span>
+                    <input id="capital-custom-max" type="number" min="1" step="1000" placeholder="Máx. R$" inputmode="decimal" />
+                  </label>
+                </div>
+                <input id="max_value" type="hidden" value="" />
+              </div>
             </div>
 
             <div class="radar-search-row" aria-label="Busca">
@@ -305,7 +323,7 @@
                 <span class="field-label">Busca</span>
                 <input id="search" type="search" placeholder="termo, órgão, objeto…" autocomplete="off" />
               </label>
-              <label class="radar-search-field">
+              <label class="radar-search-field radar-search-status">
                 <span class="field-label">Status</span>
                 <select id="status">
                   <option value="all">Todos</option>
@@ -313,7 +331,7 @@
                   <option value="closed">Encerradas</option>
                 </select>
               </label>
-              <label class="radar-search-field">
+              <label class="radar-search-field radar-search-sort">
                 <span class="field-label">Ordenar</span>
                 <select id="sort">
                   <option value="close_asc" selected>Urgentes</option>
@@ -323,8 +341,10 @@
                 </select>
               </label>
               <div class="radar-search-actions">
-                <button type="submit" id="reload" class="gold-interactive">Buscar</button>
-                <button type="button" class="ghost" id="radar-refresh-feed" title="Recarregar feed">Feed</button>
+                <button type="submit" id="reload" class="row-cta primary gold-interactive">Buscar no PNCP</button>
+                <button type="button" class="row-cta secondary" id="radar-refresh-feed" title="Recarregar oportunidades do cache">
+                  Atualizar feed
+                </button>
               </div>
             </div>
 
@@ -368,25 +388,6 @@
               <div class="chips" id="search-chips"></div>
             </div>
           </form>
-
-          <section class="metrics" id="metrics" aria-label="Indicadores da busca">
-            <div class="metric glass">
-              <span class="metric-label">Exibidas</span>
-              <strong id="metric-matched">0</strong>
-            </div>
-            <div class="metric glass">
-              <span class="metric-label">Ativas</span>
-              <strong id="metric-active">0</strong>
-            </div>
-            <div class="metric glass">
-              <span class="metric-label">Estados</span>
-              <strong id="metric-ufs">0</strong>
-            </div>
-            <div class="metric glass">
-              <span class="metric-label">Valor estimado</span>
-              <strong id="metric-value">R$&nbsp;0,00</strong>
-            </div>
-          </section>
 
           <div id="radar-status" class="radar-status" hidden role="status" aria-live="polite"></div>
           <p id="radar-error" class="error radar-error" hidden></p>
