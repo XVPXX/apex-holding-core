@@ -258,6 +258,21 @@ class DashboardHandler(BaseHTTPRequestHandler):
             or _first(params, "capital_max", "")
             or ""
         ).strip() or None
+        min_value = (
+            _first(params, "min_value", "")
+            or _first(params, "capital_min", "")
+            or ""
+        ).strip() or None
+        offer_kind = (
+            _first(params, "offer_kind", "")
+            or _first(params, "kind", "")
+            or "all"
+        ).strip().casefold() or "all"
+        modality = (
+            _first(params, "modality", "")
+            or _first(params, "modalidade", "")
+            or "all"
+        ).strip().casefold() or "all"
         uf = (
             _first(params, "uf", "")
             or _first(params, "home_uf", "")
@@ -268,7 +283,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
             payload = cache.overview(
                 interests=interests or None,
                 max_value=max_value,
+                min_value=min_value,
                 uf=uf,
+                offer_kind=offer_kind,
+                modality=modality,
             )
             payload["ok"] = True
             payload["source"] = "sqlite"
@@ -554,6 +572,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
             min_value=_first(query, "min_value", ""),
             max_value=_first(query, "max_value", ""),
             sort=_first(query, "sort", "close_asc"),
+            offer_kind=_first(query, "offer_kind", "")
+            or _first(query, "kind", "")
+            or "all",
+            modality=_first(query, "modality", "")
+            or _first(query, "modalidade", "")
+            or _first(query, "codigo_modalidade", "")
+            or "all",
         )
         mode_param = _first(query, "mode", "")
         mode = self.dashboard_mode
