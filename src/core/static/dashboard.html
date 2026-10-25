@@ -53,7 +53,7 @@
             data-view="radar"
           >
             <span class="nav-ico" aria-hidden="true">⌕</span>
-            <span class="nav-label">Radar de Licitações</span>
+            <span class="nav-label">Radar de Oportunidades</span>
           </button>
           <button
             type="button"
@@ -91,11 +91,11 @@
         <section class="view-panel is-active" id="view-home" data-view="home">
           <header class="home-header">
             <div>
-              <p class="section-kicker">Visão geral</p>
+              <p class="section-kicker">Painel analítico</p>
               <h1>Dashboard</h1>
               <p class="lede home-lede">
-                Pipeline sincronizado do cache local — atalhos para Radar,
-                Favoritas e Pipeline.
+                Visão da sua carteira — favoritas, funil e encerramentos.
+                Descoberta de editais fica no <strong>Radar de Oportunidades</strong>.
               </p>
             </div>
             <button type="button" class="ghost" id="home-refresh">
@@ -105,52 +105,128 @@
 
           <section class="home-exec-grid" id="home-exec" aria-label="Indicadores executivos">
             <article class="home-exec-card glass" id="card-closing">
-              <p class="exec-kicker">Pregões Encerrando Hoje/Amanhã</p>
+              <p class="exec-kicker">Encerrando hoje / amanhã</p>
               <p class="exec-value" id="home-closing">0 / 0</p>
               <p class="exec-meta" id="home-closing-meta">
-                Ativas no cache com encerramento iminente
+                Ativas no cache com prazo iminente
               </p>
             </article>
             <article class="home-exec-card glass" id="card-grok-audits">
-              <p class="exec-kicker">Margens Auditas Pelo Grok</p>
+              <p class="exec-kicker">Margens auditadas (Grok)</p>
               <p class="exec-value" id="home-grok-audits">0</p>
               <p class="exec-meta" id="home-grok-audits-meta">
                 Auditorias salvas neste navegador
               </p>
             </article>
             <article class="home-exec-card glass" id="card-propostas">
-              <p class="exec-kicker">Propostas Pendentes</p>
+              <p class="exec-kicker">Propostas pendentes</p>
               <p class="exec-value" id="home-propostas">0</p>
               <p class="exec-meta" id="home-propostas-meta">
-                No estágio Proposta Enviada / Aguardando Pregão
+                Estágio Proposta Enviada no funil
               </p>
             </article>
             <article class="home-exec-card glass" id="card-pipeline-value">
-              <p class="exec-kicker">Pipeline estimado (ativas)</p>
+              <p class="exec-kicker">Valor no pipeline</p>
               <p class="exec-value" id="home-value">R$&nbsp;0,00</p>
               <p class="exec-meta" id="home-cache-meta">
-                <span id="home-active">0</span> ativas ·
-                <span id="home-total">0</span> no cache ·
-                <span id="home-favorites">0</span> favoritas
+                <span id="home-active">0</span> ativas no cache ·
+                <span id="home-favorites">0</span> favoritas ·
+                <span id="home-total">0</span> total
               </p>
             </article>
           </section>
 
           <p class="home-sync muted" id="home-sync">Última sincronização: —</p>
 
-          <section class="home-prefs glass" aria-label="Preferências persistentes do Dashboard">
+          <section class="home-analytics glass" aria-label="Análise da carteira">
+            <header class="panel-subheader">
+              <h2>Sua carteira</h2>
+              <p class="muted" id="home-analytics-sub">
+                Resumo do que você já marcou — favoritas e etapas do funil.
+              </p>
+            </header>
+            <div class="home-analytics-grid">
+              <div class="home-funnel-snap" id="home-funnel-snap" aria-label="Funil resumido">
+                <p class="analytics-kicker">Funil (5 estágios)</p>
+                <ul class="funnel-bars" id="home-funnel-bars">
+                  <li><span>Oportunidades</span><strong data-stage-count="oportunidades">0</strong></li>
+                  <li><span>Análise</span><strong data-stage-count="analise_edital">0</strong></li>
+                  <li><span>Cotação</span><strong data-stage-count="em_cotacao">0</strong></li>
+                  <li><span>Proposta</span><strong data-stage-count="proposta_enviada">0</strong></li>
+                  <li><span>Vencidas</span><strong data-stage-count="vencidas_ganhas">0</strong></li>
+                </ul>
+                <button type="button" class="row-cta secondary" data-goto="pipeline">Abrir Pipeline</button>
+              </div>
+              <div class="home-fav-snap" id="home-fav-snap" aria-label="Favoritas recentes">
+                <p class="analytics-kicker">Favoritas recentes</p>
+                <div id="home-fav-list">
+                  <p class="empty muted">Nenhuma favorita ainda — marque no Radar.</p>
+                </div>
+                <button type="button" class="row-cta secondary" data-goto="favorites">Ver Favoritas</button>
+              </div>
+              <div class="home-radar-cta glass gold-interactive" id="home-radar-cta">
+                <p class="analytics-kicker">Descobrir editais</p>
+                <h3>Radar de Oportunidades</h3>
+                <p class="muted">
+                  Interesses, capital e UF sticky — busca no cache e no PNCP.
+                  A listagem de oportunidades mora aqui, não mais na Dashboard.
+                </p>
+                <button type="button" class="row-cta primary gold-interactive" data-goto="radar">
+                  Abrir Radar
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <section class="home-shortcuts" aria-label="Atalhos">
+            <button type="button" class="shortcut glass gold-interactive" data-goto="radar">
+              <span class="shortcut-title">Radar de Oportunidades</span>
+              <span class="shortcut-meta">Capital · UF · interesses · PNCP</span>
+            </button>
+            <button type="button" class="shortcut glass gold-interactive" data-goto="favorites">
+              <span class="shortcut-title">Minhas Favoritas</span>
+              <span class="shortcut-meta">Editais salvos no servidor</span>
+            </button>
+            <button type="button" class="shortcut glass gold-interactive" data-goto="pipeline">
+              <span class="shortcut-title">Pipeline de Pregões</span>
+              <span class="shortcut-meta">Funil comercial · 5 estágios</span>
+            </button>
+            <button type="button" class="shortcut glass gold-interactive" data-goto="settings">
+              <span class="shortcut-title">Configurações</span>
+              <span class="shortcut-meta">Slack · regras de alerta</span>
+            </button>
+          </section>
+
+          <!-- Kept for JS hooks; empty shell — opportunities live on Radar -->
+          <div id="home-highlights" hidden></div>
+          <p id="home-highlights-sub" hidden></p>
+        </section>
+
+        <!-- Radar de Oportunidades -->
+        <section class="view-panel" id="view-radar" data-view="radar" hidden>
+          <header class="radar-header">
+            <div class="radar-copy">
+              <p class="section-kicker">Descoberta</p>
+              <h1>Radar de Oportunidades</h1>
+              <p class="lede">
+                Prefs sticky (interesses · capital · UF) + busca no cache e no PNCP.
+                Cards focam município, valor e um resumo curto do edital.
+              </p>
+            </div>
+          </header>
+
+          <section class="radar-prefs home-prefs glass" aria-label="Preferências sticky do Radar">
             <header class="panel-subheader home-prefs-head">
-              <h2>Preferências (persistentes)</h2>
+              <h2>Filtros sticky</h2>
               <p class="muted">
-                Configuração sticky do home — interesses, capital e UF ficam salvos neste
-                navegador até você mudar. Diferente dos filtros ad-hoc do Radar.
+                Persistentes neste navegador — alimentam o feed de oportunidades e a busca.
               </p>
             </header>
             <div class="home-prefs-grid">
               <div class="home-pref-block" aria-label="Interesses por categoria">
                 <header class="panel-subheader">
                   <h2>Interesses</h2>
-                  <p class="muted">Categorias que você acompanha no home.</p>
+                  <p class="muted">Macros que priorizam o feed.</p>
                 </header>
                 <div class="chips interest-chips" id="interest-chips">
                   <button type="button" class="chip interest-chip" data-interest="tecnologia" aria-pressed="false">
@@ -173,7 +249,7 @@
               <div class="home-pref-block home-pref-capital" aria-label="Filtro de capital">
                 <header class="panel-subheader">
                   <h2>Capital / valor</h2>
-                  <p class="muted">Teto para destaques (presets ou personalizado).</p>
+                  <p class="muted">Teto para o feed e a busca.</p>
                 </header>
                 <div class="chips capital-chips" id="capital-chips" role="group" aria-label="Teto de capital">
                   <button type="button" class="chip capital-chip" data-capital="all" aria-pressed="true">
@@ -199,19 +275,19 @@
                     type="number"
                     min="1"
                     step="1000"
-                    placeholder="Ex.: 250000"
+                    placeholder="Ex.: 50000"
                     inputmode="decimal"
                   />
                 </label>
               </div>
-              <div class="home-pref-block home-pref-uf" aria-label="UF persistente do home">
+              <div class="home-pref-block home-pref-uf" aria-label="UF sticky do Radar">
                 <header class="panel-subheader">
                   <h2>UF / estado</h2>
-                  <p class="muted">Filtro geográfico sticky dos destaques e KPIs.</p>
+                  <p class="muted">Filtro geográfico sticky do feed.</p>
                 </header>
                 <label class="home-uf-label" for="home-uf">
-                  <span class="sr-only">UF persistente</span>
-                  <select id="home-uf" aria-label="UF persistente do Dashboard">
+                  <span class="sr-only">UF sticky</span>
+                  <select id="home-uf" aria-label="UF sticky do Radar">
                     <option value="">Brasil (todas)</option>
                     <option value="AC">AC</option>
                     <option value="AL">AL</option>
@@ -246,52 +322,7 @@
             </div>
           </section>
 
-          <section class="home-shortcuts" aria-label="Atalhos">
-            <button type="button" class="shortcut glass gold-interactive" data-goto="radar">
-              <span class="shortcut-title">Radar de Licitações</span>
-              <span class="shortcut-meta">Busca híbrida · UF · município · macros</span>
-            </button>
-            <button type="button" class="shortcut glass gold-interactive" data-goto="favorites">
-              <span class="shortcut-title">Minhas Favoritas</span>
-              <span class="shortcut-meta">Editais salvos no servidor</span>
-            </button>
-            <button type="button" class="shortcut glass gold-interactive" data-goto="pipeline">
-              <span class="shortcut-title">Pipeline de Pregões</span>
-              <span class="shortcut-meta">Funil comercial · 5 estágios</span>
-            </button>
-            <button type="button" class="shortcut glass gold-interactive" data-goto="settings">
-              <span class="shortcut-title">Configurações</span>
-              <span class="shortcut-meta">Slack · regras de alerta</span>
-            </button>
-          </section>
-
-          <section class="home-highlights glass" aria-label="Oportunidades por interesse">
-            <header class="panel-subheader">
-              <h2>Oportunidades do Seu Interesse</h2>
-              <p class="muted" id="home-highlights-sub">
-                Ativas no cache alinhadas às macros e ao teto de capital
-              </p>
-            </header>
-            <div id="home-highlights">
-              <p class="empty">
-                Nenhum edital no cache ainda. Abra o Radar para buscar — use
-                <strong>Abrir edital</strong> ou <strong>Favoritar</strong>.
-              </p>
-            </div>
-          </section>
-        </section>
-
-        <!-- Radar -->
-        <section class="view-panel" id="view-radar" data-view="radar" hidden>
-          <header class="radar-header">
-            <div class="radar-copy">
-              <p class="section-kicker">Busca operacional</p>
-              <h1>Radar de Licitações</h1>
-              <p class="lede">
-                Busca híbrida no PNCP — termo, UF, município e macros.
-              </p>
-            </div>
-            <form class="radar-search glass" id="hero-search" autocomplete="off">
+          <form class="radar-search glass" id="hero-search" autocomplete="off">
               <label class="sr-only" for="search">Busca</label>
               <input
                 id="search"
@@ -379,7 +410,6 @@
               </div>
               <button type="submit" id="reload">Buscar</button>
             </form>
-          </header>
 
           <section class="metrics" id="metrics" aria-label="Indicadores da busca">
             <div class="metric glass">
@@ -413,9 +443,9 @@
               Valor mín. (R$)
               <input id="min_value" type="number" min="0" step="0.01" placeholder="0" inputmode="decimal" />
             </label>
-            <label>
+            <label title="Sincronizado com o teto de capital sticky acima">
               Valor máx. (R$)
-              <input id="max_value" type="number" min="0" step="0.01" placeholder="—" inputmode="decimal" />
+              <input id="max_value" type="number" min="0" step="0.01" placeholder="via capital" inputmode="decimal" />
             </label>
             <label class="sort-field">
               Ordenar
@@ -453,31 +483,32 @@
             <input id="favorites_only" type="checkbox" hidden />
           </section>
 
-          <section class="quick-chips" id="chips-panel" aria-label="Atalhos por macro-categoria">
-            <p class="chips-label">Atalhos</p>
-            <div class="chips" id="search-chips">
-              <button type="button" class="chip" data-q="tecnologia">
-                Tecnologia &amp; TI
-              </button>
-              <button type="button" class="chip" data-q="obra">
-                Obras &amp; Engenharia
-              </button>
-              <button type="button" class="chip" data-q="veiculo">
-                Veículos &amp; Autopeças
-              </button>
-              <button type="button" class="chip" data-q="saude">
-                Saúde &amp; Insumos
-              </button>
-              <button type="button" class="chip" data-q="servicos">
-                Serviços Gerais
-              </button>
-            </div>
-          </section>
+          <div id="chips-panel" class="quick-chips" hidden aria-hidden="true">
+            <div class="chips" id="search-chips"></div>
+          </div>
 
           <div id="radar-status" class="radar-status" hidden role="status" aria-live="polite"></div>
           <p id="radar-error" class="error radar-error" hidden></p>
 
-          <section class="table-wrap glass" aria-label="Lista de licitações">
+          <section class="radar-feed glass" aria-label="Oportunidades">
+            <header class="panel-subheader radar-feed-head">
+              <div>
+                <h2 id="radar-feed-title">Feed do cache</h2>
+                <p class="muted" id="radar-feed-sub">
+                  Ajuste os filtros sticky ou busque no PNCP.
+                </p>
+              </div>
+              <button type="button" class="ghost" id="radar-refresh-feed" title="Recarregar feed do cache">
+                Atualizar feed
+              </button>
+            </header>
+            <div id="radar-cards" class="radar-cards">
+              <p class="empty">Carregando oportunidades do cache…</p>
+            </div>
+          </section>
+
+          <!-- Dense table kept for favorites parity hooks; Radar UI is card-first -->
+          <section class="table-wrap glass" id="radar-table-wrap" hidden aria-hidden="true">
             <table id="bids-table">
               <thead>
                 <tr>
@@ -494,13 +525,7 @@
                   <th class="col-action"></th>
                 </tr>
               </thead>
-              <tbody id="bids-body">
-                <tr>
-                  <td colspan="11" class="empty">
-                    Use a busca ou um atalho para carregar oportunidades no PNCP.
-                  </td>
-                </tr>
-              </tbody>
+              <tbody id="bids-body"></tbody>
             </table>
           </section>
         </section>
