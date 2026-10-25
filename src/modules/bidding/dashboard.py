@@ -595,12 +595,14 @@ def serialize_notice_detail(
     arbitration: ArbitrationPanel | None = None,
     official_items: list[PncpLotItem] | tuple[PncpLotItem, ...] | None = None,
     pncp_client: PncpClient | None = None,
+    fetch_official_items: bool = True,
 ) -> NoticeDetail:
     status = notice_status(notice, today=today)
     value, budget_secret = _serialize_estimated_value(notice)
-    summary = summarize_object(notice.object_text, grok_client=grok_client)
+    # Resumo local rápido — Grok só sob demanda (auditoria), não no paint inicial.
+    summary = summarize_object(notice.object_text, grok_client=None)
     items = official_items
-    if items is None and arbitration is None:
+    if items is None and arbitration is None and fetch_official_items:
         items = _load_official_items(notice.control_number, pncp_client=pncp_client)
     # Itens oficiais com orcamentoSigiloso reforçam o flag do edital.
     if items and any(getattr(item, "budget_secret", False) for item in items):
@@ -1078,8 +1080,14 @@ def load_notice_detail(
     data_final: str | None = None,
     grok_client: GrokClient | None = None,
     db_cache: BiddingDbCache | None = None,
+    fetch_official_items: bool = False,
 ) -> NoticeDetail:
-    """Resolve um edital pelo número de controle para a página de detalhe."""
+    """Resolve um edital pelo número de controle para a página de detalhe.
+
+    ``fetch_official_items=False`` (padrão): paint rápido a partir do cache
+    local / índice, sem esperar ``consultar_itens`` no PNCP. Passe
+    ``True`` (enrich) para arbitragem com itens oficiais.
+    """
     key = unquote((control_number or "").strip())
     if not key:
         raise PncpError("control_number é obrigatório.")
@@ -1094,6 +1102,7 @@ def load_notice_detail(
             source="cache",
             grok_client=grok_client,
             pncp_client=client,
+            fetch_official_items=fetch_official_items,
         )
 
     cache = db_cache if db_cache is not None else _default_db_cache()
@@ -1110,6 +1119,7 @@ def load_notice_detail(
                 source="sqlite",
                 grok_client=grok_client,
                 pncp_client=client,
+                fetch_official_items=fetch_official_items,
             )
 
     filters = DashboardFilters(
@@ -1135,6 +1145,7 @@ def load_notice_detail(
                     grok_client=grok_client,
                     pncp_client=client,
                     official_items=None,
+                    fetch_official_items=False,
                 )
         if resolved == "sim":
             raise PncpError(f"Edital não encontrado: {key}")
@@ -1156,6 +1167,7 @@ def load_notice_detail(
                     source=_map_scan_source(scan.source),
                     grok_client=grok_client,
                     pncp_client=client,
+                    fetch_official_items=fetch_official_items,
                 )
         # Fallback: consulta proposta (somente dataFinal no HTTP; sem dataInicial).
         # Horizonte sintético só no HTTP quando o usuário não informou data.
@@ -1174,6 +1186,7 @@ def load_notice_detail(
                     source=_map_scan_source(scan.source),
                     grok_client=grok_client,
                     pncp_client=client,
+                    fetch_official_items=fetch_official_items,
                 )
     except (PncpRateLimitError, PncpConnectionError, PncpError) as exc:
         # live/auto/cache: sem swap para sim. Só mode=sim ou chave SIM-* acima.

@@ -340,12 +340,6 @@
                   <option value="value_asc">Menor valor</option>
                 </select>
               </label>
-              <div class="radar-search-actions">
-                <button type="submit" id="reload" class="row-cta primary gold-interactive">Buscar no PNCP</button>
-                <button type="button" class="row-cta secondary" id="radar-refresh-feed" title="Recarregar oportunidades do cache">
-                  Atualizar feed
-                </button>
-              </div>
             </div>
 
             <details class="radar-filters-more">
@@ -382,6 +376,13 @@
               </div>
             </details>
 
+            <div class="radar-search-actions" aria-label="Ações de busca">
+              <button type="submit" id="reload" class="row-cta primary gold-interactive">Buscar no PNCP</button>
+              <button type="button" class="row-cta secondary" id="radar-refresh-feed" title="Recarregar oportunidades do cache local">
+                Atualizar feed do cache
+              </button>
+            </div>
+
             <input id="favorites_only" type="checkbox" hidden />
             <div id="filters-panel" hidden aria-hidden="true"></div>
             <div id="chips-panel" class="quick-chips" hidden aria-hidden="true">
@@ -392,9 +393,10 @@
           <div id="radar-status" class="radar-status" hidden role="status" aria-live="polite"></div>
           <p id="radar-error" class="error radar-error" hidden></p>
 
-          <section class="radar-feed glass" aria-label="Oportunidades">
+          <section class="radar-feed glass" id="radar-feed" aria-label="Oportunidades" data-feed-mode="cache">
             <header class="panel-subheader radar-feed-head">
               <div>
+                <p class="section-kicker" id="radar-feed-kicker">Cache local</p>
                 <h2 id="radar-feed-title">Feed do cache</h2>
                 <p class="muted" id="radar-feed-sub">
                   Ajuste os filtros sticky ou busque no PNCP.

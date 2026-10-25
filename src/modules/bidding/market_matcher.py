@@ -132,6 +132,8 @@ class ArbitrationPanel(BaseModel):
     budget_secret: bool = False
     target_margin_pct: Decimal | None = None
     suggested_bid_value: Decimal | None = None
+    object_nature: str = "goods"
+    skip_goods_cogs: bool = False
 
 
 def unit_cost_for_product(product: str) -> Decimal | None:
@@ -232,6 +234,8 @@ def build_arbitration_panel(
         budget_secret=bool(getattr(result, "budget_secret", False)),
         target_margin_pct=getattr(result, "target_margin_pct", None),
         suggested_bid_value=getattr(result, "suggested_bid_value", None),
+        object_nature=str(getattr(result, "object_nature", "goods") or "goods"),
+        skip_goods_cogs=bool(getattr(result, "skip_goods_cogs", False)),
     )
 
 
@@ -299,6 +303,8 @@ def panel_to_dict(panel: ArbitrationPanel) -> dict:
         "priced_estimated_total": _dec_str(panel.priced_estimated_total),
         "target_margin_pct": _dec_str(getattr(panel, "target_margin_pct", None)),
         "suggested_bid_value": _dec_str(getattr(panel, "suggested_bid_value", None)),
+        "object_nature": getattr(panel, "object_nature", "goods") or "goods",
+        "skip_goods_cogs": bool(getattr(panel, "skip_goods_cogs", False)),
         "viability": panel.viability,
         "viability_label": panel.viability_label,
         "source": panel.source,

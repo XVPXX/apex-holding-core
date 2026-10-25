@@ -191,6 +191,25 @@ class PipelineCardRow(Base):
     )
 
 
+class GrokAuditCacheRow(Base):
+    """Auditoria Grok (Margem & Riscos) cacheada por número de controle PNCP."""
+
+    __tablename__ = "bidding_grok_audits"
+
+    control_number: Mapped[str] = mapped_column(String(128), primary_key=True)
+    payload_json: Mapped[str] = mapped_column(Text, default="{}")
+    model_name: Mapped[str] = mapped_column(String(128), default="")
+    completion_id: Mapped[str] = mapped_column(String(256), default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(BRASILIA),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(BRASILIA),
+    )
+
+
 def default_db_path() -> Path:
     """Resolve o caminho do SQLite: `APEX_BIDDING_DB_PATH` ou `var/bidding_cache.sqlite3`."""
     configured = (os.getenv(DB_PATH_ENV) or "").strip()
@@ -391,6 +410,68 @@ class BiddingDbCache:
             if row is None:
                 return None
             return _row_to_notice(row)
+
+    def get_grok_audit(self, control_number: str) -> dict[str, Any] | None:
+        """Retorna payload JSON da auditoria Grok cacheada (ou None)."""
+        key = (control_number or "").strip()
+        if not key:
+            return None
+        with self.session() as session:
+            row = session.get(GrokAuditCacheRow, key)
+            if row is None:
+                return None
+            try:
+                data = json.loads(row.payload_json or "{}")
+            except (TypeError, ValueError):
+                return None
+            if not isinstance(data, dict):
+                return None
+            data.setdefault("control_number", key)
+            data["cached"] = True
+            data["cache_updated_at"] = (
+                row.updated_at.isoformat() if row.updated_at else None
+            )
+            return data
+
+    def save_grok_audit(
+        self,
+        control_number: str,
+        payload: dict[str, Any],
+        *,
+        model_name: str = "",
+        completion_id: str = "",
+    ) -> bool:
+        """Persiste auditoria Grok por control_number (upsert)."""
+        key = (control_number or "").strip()
+        if not key or not isinstance(payload, dict):
+            return False
+        body = dict(payload)
+        body.pop("cached", None)
+        body.pop("cache_updated_at", None)
+        now = datetime.now(BRASILIA)
+        with self.session() as session:
+            row = session.get(GrokAuditCacheRow, key)
+            if row is None:
+                row = GrokAuditCacheRow(
+                    control_number=key,
+                    payload_json=_meta_dumps(body),
+                    model_name=(model_name or str(body.get("model") or ""))[:128],
+                    completion_id=(
+                        completion_id or str(body.get("completion_id") or "")
+                    )[:256],
+                    created_at=now,
+                    updated_at=now,
+                )
+                session.add(row)
+            else:
+                row.payload_json = _meta_dumps(body)
+                row.model_name = (model_name or str(body.get("model") or ""))[:128]
+                row.completion_id = (
+                    completion_id or str(body.get("completion_id") or "")
+                )[:256]
+                row.updated_at = now
+            session.commit()
+        return True
 
     def list_all(self, *, limit: int | None = None) -> list[BiddingNotice]:
         with self.session() as session:
