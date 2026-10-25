@@ -227,9 +227,12 @@
               <div class="home-pref-block" aria-label="Interesses por categoria">
                 <header class="panel-subheader">
                   <h2>Interesses</h2>
-                  <p class="muted">Macros do feed de oportunidades.</p>
+                  <p class="muted">Macros do feed — ou nenhum filtro de categoria.</p>
                 </header>
                 <div class="chips interest-chips" id="interest-chips">
+                  <button type="button" class="chip interest-chip" data-interest="none" aria-pressed="false">
+                    Nenhum
+                  </button>
                   <button type="button" class="chip interest-chip" data-interest="tecnologia" aria-pressed="false">
                     Tecnologia &amp; TI
                   </button>
@@ -251,7 +254,7 @@
               <div class="home-pref-block home-pref-capital" aria-label="Filtro de capital">
                 <header class="panel-subheader">
                   <h2>Capital / valor</h2>
-                  <p class="muted">Teto (máx.) do feed e da busca.</p>
+                  <p class="muted">Teto sticky + piso opcional (mín.).</p>
                 </header>
                 <div class="chips capital-chips" id="capital-chips" role="group" aria-label="Teto de capital">
                   <button type="button" class="chip capital-chip" data-capital="all" aria-pressed="true">
@@ -270,19 +273,50 @@
                     Personalizado
                   </button>
                 </div>
-                <label class="capital-custom" id="capital-custom-wrap" hidden>
-                  <span class="capital-custom-label">Máx. personalizado (R$)</span>
-                  <input
-                    id="capital-custom-max"
-                    type="number"
-                    min="1"
-                    step="1000"
-                    placeholder="Ex.: 50000"
-                    inputmode="decimal"
-                  />
-                </label>
+                <div class="capital-range-row">
+                  <label class="capital-min-field" for="min_value">
+                    <span class="capital-custom-label">Mín. (R$)</span>
+                    <input
+                      id="min_value"
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      placeholder="Opcional"
+                      inputmode="decimal"
+                    />
+                  </label>
+                  <label class="capital-custom" id="capital-custom-wrap" hidden for="capital-custom-max">
+                    <span class="capital-custom-label">Máx. personalizado (R$)</span>
+                    <input
+                      id="capital-custom-max"
+                      type="number"
+                      min="1"
+                      step="1000"
+                      placeholder="Ex.: 50000"
+                      inputmode="decimal"
+                    />
+                  </label>
+                </div>
                 <!-- max_value syncado pelo capital sticky (sem UI duplicada) -->
                 <input id="max_value" type="hidden" value="" />
+              </div>
+
+              <div class="home-pref-block home-pref-kind" aria-label="Tipo de oferta">
+                <header class="panel-subheader">
+                  <h2>Produto ou serviço</h2>
+                  <p class="muted">Heurística no objeto/modalidade (PNCP não traz flag oficial).</p>
+                </header>
+                <div class="chips offer-kind-chips" id="offer-kind-chips" role="group" aria-label="Tipo de oferta">
+                  <button type="button" class="chip offer-kind-chip" data-kind="all" aria-pressed="true">
+                    Ambos
+                  </button>
+                  <button type="button" class="chip offer-kind-chip" data-kind="produto" aria-pressed="false">
+                    Só produto
+                  </button>
+                  <button type="button" class="chip offer-kind-chip" data-kind="servico" aria-pressed="false">
+                    Só serviço
+                  </button>
+                </div>
               </div>
 
               <div class="home-pref-block home-pref-geo" aria-label="Geografia sticky">
@@ -404,14 +438,12 @@
               </label>
               <label class="radar-search-field">
                 <span class="field-label">Ordenar</span>
-                <select id="sort">
-                  <option value="close_asc" selected>Encerramento (urgentes)</option>
-                  <option value="value_desc">Valor (maior)</option>
+                <select id="sort" title="Afeta a busca PNCP/cache; o feed sticky usa urgência × valor">
+                  <option value="close_asc" selected>Encerramento · urgentes</option>
+                  <option value="close_desc">Encerramento · mais longe</option>
+                  <option value="value_desc">Valor · maior</option>
+                  <option value="value_asc">Valor · menor</option>
                 </select>
-              </label>
-              <label class="radar-search-field">
-                <span class="field-label">Valor mín. (R$)</span>
-                <input id="min_value" type="number" min="0" step="0.01" placeholder="0" inputmode="decimal" />
               </label>
               <label class="radar-search-field">
                 <span class="field-label">Data inicial</span>

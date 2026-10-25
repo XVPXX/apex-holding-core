@@ -9,6 +9,7 @@
   const INTERESTS_KEY = "apex.dashboard.interestChips";
   const CAPITAL_KEY = "apex.dashboard.capitalFilter";
   const HOME_UF_KEY = "apex.dashboard.homeUf";
+  const OFFER_KIND_KEY = "apex.dashboard.offerKind";
   const MG_STATIC_PATH = "/static/data/mg-municipalities.json";
   const UF_CHUNK_PATH = "/static/data/uf_municipalities";
   const MUNI_SUGGEST_LIMIT = 18;
@@ -77,6 +78,11 @@
     veiculo: "Veículos & Autopeças",
     saude: "Saúde & Insumos",
     servicos: "Serviços Gerais",
+  };
+  const OFFER_KIND_LABELS = {
+    all: "Ambos",
+    produto: "Só produto",
+    servico: "Só serviço",
   };
 
   const DEFAULT_ALERT_RULES = {
@@ -156,6 +162,7 @@
     capitalChips: document.getElementById("capital-chips"),
     capitalCustomWrap: document.getElementById("capital-custom-wrap"),
     capitalCustomMax: document.getElementById("capital-custom-max"),
+    offerKindChips: document.getElementById("offer-kind-chips"),
     homeUf: document.getElementById("home-uf"),
     muniStatus: document.getElementById("muni-status"),
     radarStatus: document.getElementById("radar-status"),
@@ -423,13 +430,16 @@
   function readInterests() {
     try {
       const raw = localStorage.getItem(INTERESTS_KEY);
-      if (!raw) return ["tecnologia"];
+      // Sem chave ainda → default Tecnologia. Array vazio explícito = Nenhum.
+      if (raw == null) return ["tecnologia"];
       const parsed = JSON.parse(raw);
       if (!Array.isArray(parsed)) return ["tecnologia"];
-      const keys = parsed
+      if (parsed.some((k) => String(k || "").trim().toLowerCase() === "none")) {
+        return [];
+      }
+      return parsed
         .map((k) => String(k || "").trim().toLowerCase())
         .filter((k) => INTEREST_LABELS[k]);
-      return keys.length ? keys : ["tecnologia"];
     } catch {
       return ["tecnologia"];
     }
@@ -444,10 +454,11 @@
 
   function syncInterestChips() {
     if (!els.interestChips) return;
-    const active = new Set(readInterests());
+    const active = readInterests();
+    const noneOn = active.length === 0;
     els.interestChips.querySelectorAll(".interest-chip").forEach((chip) => {
       const key = chip.getAttribute("data-interest") || "";
-      const on = active.has(key);
+      const on = key === "none" ? noneOn : active.includes(key);
       chip.classList.toggle("is-active", on);
       chip.setAttribute("aria-pressed", on ? "true" : "false");
     });
@@ -455,13 +466,53 @@
 
   function toggleInterest(key) {
     const k = String(key || "").trim().toLowerCase();
+    if (k === "none") {
+      writeInterests([]);
+      syncInterestChips();
+      onStickyPrefsChanged();
+      return;
+    }
     if (!INTEREST_LABELS[k]) return;
     const current = readInterests();
     const next = current.includes(k)
       ? current.filter((item) => item !== k)
       : [...current, k];
-    writeInterests(next.length ? next : [k]);
+    // Permitir lista vazia (= Nenhum); não forçar manter um chip.
+    writeInterests(next);
     syncInterestChips();
+    onStickyPrefsChanged();
+  }
+
+  function readOfferKind() {
+    try {
+      const raw = (localStorage.getItem(OFFER_KIND_KEY) || "all").trim().toLowerCase();
+      return raw in OFFER_KIND_LABELS ? raw : "all";
+    } catch {
+      return "all";
+    }
+  }
+
+  function writeOfferKind(kind) {
+    const next = String(kind || "all").trim().toLowerCase();
+    const clean = next in OFFER_KIND_LABELS ? next : "all";
+    localStorage.setItem(OFFER_KIND_KEY, clean);
+    return clean;
+  }
+
+  function syncOfferKindChips() {
+    if (!els.offerKindChips) return;
+    const active = readOfferKind();
+    els.offerKindChips.querySelectorAll(".offer-kind-chip").forEach((chip) => {
+      const key = chip.getAttribute("data-kind") || "";
+      const on = key === active;
+      chip.classList.toggle("is-active", on);
+      chip.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+  }
+
+  function setOfferKind(kind) {
+    writeOfferKind(kind);
+    syncOfferKindChips();
     onStickyPrefsChanged();
   }
 
@@ -1235,7 +1286,7 @@
     if (item.low_logistics_cost && item.logistics_badge) {
       const dist =
         item.distance_km != null
-          ? ` title="${escapeHtml(String(item.distance_km))} km de Muriaé/MG"`
+          ? ` title="${escapeHtml(String(item.distance_km))} km"`
           : "";
       return `<span class="badge logistics"${dist}>${escapeHtml(item.logistics_badge)}</span>`;
     }
@@ -1393,11 +1444,14 @@
   async function loadRadarFeed() {
     syncInterestChips();
     syncCapitalChips();
+    syncOfferKindChips();
     syncHomeUfSelect();
     syncCapitalToMaxInput();
     const interests = readInterests();
     const capital = readCapitalFilter();
+    const offerKind = readOfferKind();
     const homeUf = readHomeUf();
+    const minVal = els.minValue ? (els.minValue.value || "").trim() : "";
     if (homeUf) {
       setSelectedUfs([homeUf]);
       // Warm municipality typeahead for the sticky UF (placeholder + status).
@@ -1415,6 +1469,8 @@
     const params = new URLSearchParams();
     if (interests.length) params.set("interests", interests.join(","));
     if (capital.max != null) params.set("max_value", String(capital.max));
+    if (minVal) params.set("min_value", minVal);
+    if (offerKind && offerKind !== "all") params.set("offer_kind", offerKind);
     if (homeUf) params.set("uf", homeUf);
     const qs = params.toString() ? `?${params.toString()}` : "";
     if (els.radarCards) {
@@ -1434,14 +1490,20 @@
       const bits = [];
       if (interests.length) {
         bits.push(interests.map((k) => INTEREST_LABELS[k] || k).join(" · "));
+      } else {
+        bits.push("sem interesse");
       }
+      if (offerKind && offerKind !== "all") {
+        bits.push(OFFER_KIND_LABELS[offerKind] || offerKind);
+      }
+      if (minVal) bits.push(`mín. ${money(minVal)}`);
       if (capital.max != null) bits.push(capitalFilterLabel(capital));
       if (homeUf) bits.push(`UF ${homeUf}`);
       renderRadarCards(rows, {
         title: "Feed do cache",
         subtitle: bits.length
           ? `Filtrado: ${bits.join(" · ")} · ${rows.length} destaque(s)`
-          : `${rows.length} destaque(s) do cache — selecione interesses/capital/UF`,
+          : `${rows.length} destaque(s) do cache — ajuste filtros sticky`,
       });
       renderMetrics({
         items: rows,
@@ -1901,6 +1963,7 @@
     } else if (activeView === "radar") {
       syncInterestChips();
       syncCapitalChips();
+      syncOfferKindChips();
       syncHomeUfSelect();
       syncCapitalToMaxInput();
       if (hasLoaded) {
@@ -2043,6 +2106,8 @@
           : "";
     if (minVal) params.set("min_value", minVal);
     if (maxVal) params.set("max_value", maxVal);
+    const offerKind = readOfferKind();
+    if (offerKind && offerKind !== "all") params.set("offer_kind", offerKind);
 
     try {
       const response = await fetch(`/api/bids?${params.toString()}`, { signal });
@@ -2273,6 +2338,13 @@
       toggleInterest(chip.getAttribute("data-interest") || "");
     });
   }
+  if (els.offerKindChips) {
+    els.offerKindChips.addEventListener("click", (event) => {
+      const chip = event.target.closest(".offer-kind-chip");
+      if (!chip || !els.offerKindChips.contains(chip)) return;
+      setOfferKind(chip.getAttribute("data-kind") || "all");
+    });
+  }
   if (els.capitalChips) {
     els.capitalChips.addEventListener("click", (event) => {
       const chip = event.target.closest(".capital-chip");
@@ -2387,7 +2459,8 @@
   });
   if (els.minValue) {
     els.minValue.addEventListener("change", () => {
-      if (hasLoaded) loadBids();
+      // Mínimo mora no bloco Capital — afeta feed sticky e busca.
+      onStickyPrefsChanged();
     });
   }
   if (els.maxValue) {

@@ -708,7 +708,9 @@ class BiddingDbCache:
         today: datetime | None = None,
         interests: Sequence[str] | None = None,
         max_value: Decimal | float | int | str | None = None,
+        min_value: Decimal | float | int | str | None = None,
         uf: str | None = None,
+        offer_kind: str | None = None,
     ) -> dict:
         """KPIs agregados do cache SQLite para o Dashboard home.
 
@@ -716,12 +718,15 @@ class BiddingDbCache:
         destaques filtrados pelos interesses (chips), teto de capital e UF
         sticky do home quando informados.
         """
+        from src.modules.bidding.dashboard import matches_offer_kind
         from src.modules.bidding.filters import fold_text, is_active
 
         now = today or datetime.now(BRASILIA)
         day = now.date() if hasattr(now, "date") else now
         interest_keys = _normalize_interest_keys(interests)
-        cap = _optional_overview_max(max_value)
+        cap_max = _optional_overview_max(max_value)
+        cap_min = _optional_overview_max(min_value)
+        kind = (offer_kind or "all").strip().casefold() or "all"
         uf_code = (uf or "").strip().upper()
         if uf_code in {"BR", "BRASIL", "ALL", "*"}:
             uf_code = ""
@@ -756,7 +761,11 @@ class BiddingDbCache:
                 if (n.uf or "").strip().upper() == uf_code
             ]
         relevant = [
-            n for n in active if _notice_within_capital(n, cap)
+            n
+            for n in active
+            if _notice_within_capital(n, cap_max)
+            and _notice_above_min(n, cap_min)
+            and matches_offer_kind(n, kind)
         ]
         total = sum(
             (n.estimated_value for n in notices if n.estimated_value is not None),
@@ -843,7 +852,9 @@ class BiddingDbCache:
             "closing_tomorrow_count": closing_tomorrow,
             "propostas_pendentes_count": propostas_pendentes,
             "interests": list(interest_keys),
-            "max_value": f"{cap:.2f}" if cap is not None else None,
+            "min_value": f"{cap_min:.2f}" if cap_min is not None else None,
+            "max_value": f"{cap_max:.2f}" if cap_max is not None else None,
+            "offer_kind": kind if kind in ("produto", "servico") else "all",
             "uf": uf_code or None,
             "cache_ttl_days": cache_ttl_days(),
         }
@@ -891,6 +902,18 @@ def _notice_within_capital(notice: Any, cap: Decimal | None) -> bool:
         return False
     try:
         return Decimal(str(value)) <= cap
+    except Exception:
+        return False
+
+
+def _notice_above_min(notice: Any, floor: Decimal | None) -> bool:
+    if floor is None:
+        return True
+    value = getattr(notice, "estimated_value", None)
+    if value is None:
+        return False
+    try:
+        return Decimal(str(value)) >= floor
     except Exception:
         return False
 

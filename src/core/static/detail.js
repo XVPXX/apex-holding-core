@@ -25,7 +25,9 @@
     value: document.getElementById("detail-value"),
     object: document.getElementById("detail-object"),
     complement: document.getElementById("detail-complement"),
+    windowNote: document.getElementById("detail-window-note"),
     countdown: document.getElementById("detail-countdown"),
+    secondary: document.getElementById("detail-secondary"),
     auditBtn: document.getElementById("audit-btn"),
     dispatchBtn: document.getElementById("dispatch-btn"),
     favoriteBtn: document.getElementById("favorite-btn"),
@@ -537,40 +539,84 @@
     if (els.municipality) {
       els.municipality.textContent = item.municipality || "—";
     }
+    // Logistics HQ (Muriaé) bias removed from detail — radius around user city
+    // belongs on Radar prefs later, not as a hard-coded footnote here.
     if (els.logistics) {
-      if (item.low_logistics_cost && item.logistics_badge) {
-        const dist =
-          item.distance_km != null
-            ? ` · ${Number(item.distance_km).toLocaleString("pt-BR")} km de Muriaé/MG`
-            : "";
-        els.logistics.innerHTML = `<span class="badge logistics">${escapeHtml(item.logistics_badge)}</span><span class="muted">${escapeHtml(dist)}</span>`;
-      } else if (item.distance_km != null) {
-        els.logistics.textContent = `${Number(item.distance_km).toLocaleString("pt-BR")} km de Muriaé/MG`;
-      } else if (item.municipality || item.uf) {
-        els.logistics.textContent =
-          "Fora do raio logístico curado (HQ Muriaé/MG · ~150 km)";
-      } else {
-        els.logistics.textContent = "Município não informado — sem estimativa logística";
-      }
+      els.logistics.textContent = "";
+      els.logistics.hidden = true;
     }
-    els.modality.textContent = item.modality_name || "—";
+    if (els.modality) {
+      els.modality.textContent = item.modality_name || "—";
+    }
     els.value.textContent = money(item.estimated_value);
-    els.object.textContent = item.object_text || "—";
-    if (els.objectTeaser) {
-      const full = (item.object_text || item.executive_summary || "").trim();
-      if (full) {
-        els.objectTeaser.hidden = false;
-        els.objectTeaser.textContent = truncate(full, 220);
+
+    if (els.windowNote) {
+      const openAt = item.proposal_open_at ? new Date(item.proposal_open_at) : null;
+      const closeAt = item.proposal_close_at
+        ? new Date(item.proposal_close_at)
+        : null;
+      const openOk = openAt && !Number.isNaN(openAt.getTime());
+      const closeOk = closeAt && !Number.isNaN(closeAt.getTime());
+      if (openOk && closeOk) {
+        const sameClock =
+          openAt.getDate() === closeAt.getDate() &&
+          openAt.getMonth() === closeAt.getMonth() &&
+          openAt.getHours() === closeAt.getHours() &&
+          openAt.getMinutes() === closeAt.getMinutes();
+        const yearSpan = closeAt.getFullYear() - openAt.getFullYear();
+        if (sameClock && yearSpan >= 1) {
+          els.windowNote.hidden = false;
+          els.windowNote.textContent = `Janela típica de credenciamento: abertura ${formatDt(
+            item.proposal_open_at
+          )} → encerramento ${formatDt(
+            item.proposal_close_at
+          )} (mesmo dia/hora, anos diferentes no PNCP).`;
+        } else if (openAt.getTime() === closeAt.getTime()) {
+          els.windowNote.hidden = false;
+          els.windowNote.textContent =
+            "Abertura e encerramento vieram iguais no PNCP — confira no portal oficial.";
+        } else {
+          els.windowNote.hidden = true;
+          els.windowNote.textContent = "";
+        }
       } else {
-        els.objectTeaser.hidden = true;
-        els.objectTeaser.textContent = "";
+        els.windowNote.hidden = true;
+        els.windowNote.textContent = "";
       }
     }
-    if (item.complementary_info) {
-      els.complement.hidden = false;
-      els.complement.textContent = item.complementary_info;
-    } else {
-      els.complement.hidden = true;
+
+    const summary = (item.executive_summary || "").trim();
+    const fullObject = (item.object_text || "").trim();
+    const complement = (item.complementary_info || "").trim();
+    // Avoid repeating the hero title/summary as "objeto completo".
+    const objectIsDuplicate =
+      !fullObject ||
+      fullObject === summary ||
+      (summary && fullObject.startsWith(summary) && fullObject.length < summary.length + 8);
+    if (els.object) {
+      els.object.textContent = objectIsDuplicate && !complement ? "—" : fullObject || "—";
+    }
+    if (els.complement) {
+      if (complement) {
+        els.complement.hidden = false;
+        els.complement.textContent = complement;
+      } else {
+        els.complement.hidden = true;
+        els.complement.textContent = "";
+      }
+    }
+    if (els.secondary) {
+      const hasExtra =
+        (fullObject && !objectIsDuplicate) || Boolean(complement);
+      els.secondary.hidden = !hasExtra;
+      if (hasExtra && !els.secondary.open) {
+        // Keep collapsed by default — hero already carries the headline.
+        els.secondary.open = false;
+      }
+    }
+    if (els.objectTeaser) {
+      els.objectTeaser.hidden = true;
+      els.objectTeaser.textContent = "";
     }
     if (item.source_url) {
       els.pncpLink.hidden = false;

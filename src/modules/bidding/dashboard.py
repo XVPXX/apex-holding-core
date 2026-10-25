@@ -51,7 +51,8 @@ from src.modules.grok_client import GrokClient
 LOGGER = logging.getLogger("src.modules.bidding.dashboard")
 
 StatusFilter = Literal["all", "active", "closed"]
-SortMode = Literal["close_asc", "value_desc"]
+SortMode = Literal["close_asc", "close_desc", "value_desc", "value_asc"]
+OfferKind = Literal["all", "produto", "servico"]
 DataSource = Literal["live", "cache", "sim", "sqlite"]
 DashboardMode = Literal["live", "cache", "sim", "auto"]
 
@@ -87,6 +88,7 @@ class DashboardFilters(BaseModel):
     min_value: Decimal | None = None
     max_value: Decimal | None = None
     sort: SortMode = "close_asc"
+    offer_kind: OfferKind = "all"
 
 
 class DashboardRow(BaseModel):
@@ -262,29 +264,114 @@ def matches_value_range(
     return True
 
 
+_SERVICE_HINTS = (
+    "servico",
+    "serviço",
+    "servicos",
+    "serviços",
+    "prestacao",
+    "prestação",
+    "credenciamento",
+    "mao de obra",
+    "mão de obra",
+    "consultoria",
+    "locacao de serv",
+    "locação de serv",
+    "manutencao",
+    "manutenção",
+    "vigilancia",
+    "vigilância",
+    "limpeza",
+    "terceiriz",
+)
+_PRODUCT_HINTS = (
+    "aquisicao",
+    "aquisição",
+    "fornecimento",
+    "compra de",
+    "material",
+    "equipamento",
+    "produto",
+    "mercadoria",
+    "insumo",
+    "pecas",
+    "peças",
+)
+
+
+def classify_offer_kind(notice: BiddingNotice) -> Literal["produto", "servico"]:
+    """Heurística produto × serviço a partir de modalidade + objeto.
+
+    Credenciamentos e prestações → serviço. Aquisição/fornecimento → produto.
+    Empate / ambíguo: prefere serviço se houver sinal forte de serviço, senão produto.
+    """
+    from src.modules.bidding.filters import fold_text
+
+    blob = fold_text(
+        " ".join(
+            [
+                notice.modality_name or "",
+                notice.object_text or "",
+                notice.complementary_info or "",
+            ]
+        )
+    )
+    service_hits = sum(1 for hint in _SERVICE_HINTS if hint in blob)
+    product_hits = sum(1 for hint in _PRODUCT_HINTS if hint in blob)
+    modality = fold_text(notice.modality_name or "")
+    if "credenciamento" in modality or "credenciamento" in blob:
+        return "servico"
+    if service_hits > product_hits:
+        return "servico"
+    if product_hits > service_hits:
+        return "produto"
+    if service_hits:
+        return "servico"
+    return "produto"
+
+
+def matches_offer_kind(
+    notice: BiddingNotice,
+    offer_kind: OfferKind | str | None,
+) -> bool:
+    """Filtro produto / serviço / todos."""
+    kind = (offer_kind or "all").strip().casefold()
+    if kind in ("", "all", "*", "ambos", "tudo"):
+        return True
+    if kind not in ("produto", "servico"):
+        return True
+    return classify_offer_kind(notice) == kind
+
+
 def sort_notices(
     notices: list[BiddingNotice],
     sort: SortMode,
 ) -> list[BiddingNotice]:
-    """Ordena por encerramento (urgentes primeiro) ou valor estimado (maior primeiro)."""
+    """Ordena por encerramento ou valor estimado (asc/desc)."""
     items = list(notices)
-    if sort == "value_desc":
+    if sort in ("value_desc", "value_asc"):
+        ascending = sort == "value_asc"
 
         def value_key(notice: BiddingNotice) -> tuple:
             value = notice.estimated_value
             if value is None:
                 return (1, Decimal("0"))
-            return (0, -value)
+            return (0, value if ascending else -value)
 
         items.sort(key=value_key)
         return items
 
-    # close_asc — mais urgentes (menor data de encerramento) primeiro
+    # close_asc — urgentes; close_desc — prazo mais longo primeiro
+    reverse_close = sort == "close_desc"
+
     def close_key(notice: BiddingNotice) -> tuple:
         close_at = notice.proposal_close_at
         if close_at is None:
             return (1, datetime.max.replace(tzinfo=BRASILIA))
-        return (0, close_at)
+        # Invert via timestamp sign for desc without reversing unstable ties oddly.
+        if reverse_close:
+            return (0, -close_at.timestamp())
+        return (0, close_at.timestamp())
 
     items.sort(key=close_key)
     return items
@@ -509,6 +596,8 @@ def apply_dashboard_filters(
             min_value=filters.min_value,
             max_value=filters.max_value,
         ):
+            continue
+        if not matches_offer_kind(notice, filters.offer_kind):
             continue
         selected.append(notice)
     return selected
@@ -1274,16 +1363,22 @@ def parse_dashboard_filters(
     min_value: str | Decimal | None = None,
     max_value: str | Decimal | None = None,
     sort: str = "close_asc",
+    offer_kind: str = "all",
 ) -> DashboardFilters:
     """Normaliza query params HTTP em DashboardFilters."""
     cleaned_status = (status or "active").strip().casefold()
     if cleaned_status not in ("all", "active", "closed"):
         raise PncpError("status deve ser all, active ou closed.")
     cleaned_sort = (sort or "close_asc").strip().casefold()
-    if cleaned_sort not in ("close_asc", "value_desc"):
+    if cleaned_sort not in ("close_asc", "close_desc", "value_desc", "value_asc"):
         raise PncpError(
-            "sort deve ser close_asc (encerramento) ou value_desc (valor)."
+            "sort deve ser close_asc, close_desc, value_desc ou value_asc."
         )
+    cleaned_kind = (offer_kind or "all").strip().casefold()
+    if cleaned_kind in ("ambos", "tudo", "*", ""):
+        cleaned_kind = "all"
+    if cleaned_kind not in ("all", "produto", "servico"):
+        raise PncpError("offer_kind deve ser all, produto ou servico.")
     if isinstance(it_only, str):
         cleaned_it = it_only.strip().casefold()
         if cleaned_it in ("", "0", "false", "no", "off"):
@@ -1322,6 +1417,7 @@ def parse_dashboard_filters(
         min_value=parsed_min,
         max_value=parsed_max,
         sort=cleaned_sort,  # type: ignore[arg-type]
+        offer_kind=cleaned_kind,  # type: ignore[arg-type]
     )
 
 

@@ -18,7 +18,7 @@
 
     <div class="detail-shell">
       <nav class="detail-nav">
-        <a class="back-link" id="back-link" href="/">← Voltar ao Radar</a>
+        <a class="back-link" id="back-link" href="/#radar">← Voltar ao Radar</a>
         <p class="brand-inline">Apex Holding</p>
       </nav>
 
@@ -43,8 +43,16 @@
             <dd id="detail-municipality">—</dd>
           </div>
           <div>
+            <dt>Modalidade</dt>
+            <dd id="detail-modality">—</dd>
+          </div>
+          <div>
             <dt>Valor estimado</dt>
             <dd id="detail-value">—</dd>
+          </div>
+          <div>
+            <dt>Abertura</dt>
+            <dd id="detail-open">—</dd>
           </div>
           <div>
             <dt>Encerramento</dt>
@@ -55,7 +63,7 @@
             <dd id="detail-status">—</dd>
           </div>
         </dl>
-        <p class="detail-object-teaser" id="detail-object-teaser" hidden></p>
+        <p class="detail-window-note muted" id="detail-window-note" hidden></p>
       </header>
 
       <section class="arbitration-panel glass" id="arbitration-panel" aria-label="Painel de Arbitragem Financeira">
@@ -98,11 +106,12 @@
           <div class="arb-accordion" id="arb-lines" role="list"></div>
 
           <details class="arb-sources-block" id="arb-sources-wrap">
-            <summary>Fontes de mercado (busca por produto)</summary>
+            <summary>Fontes de mercado (busca)</summary>
             <ul class="arb-sources" id="arb-sources"></ul>
             <p class="arb-disclaimer">
               Links de busca derivados da descrição oficial — KaBuM!, Amazon,
-              Mercado Livre. Sem scrape ao vivo; preços de catálogo quando disponíveis.
+              Mercado Livre. Sem scrape ao vivo; preços de catálogo quando disponíveis
+              (serviços costumam ficar sem cotação).
             </p>
           </details>
         </div>
@@ -141,26 +150,9 @@
       <p id="pipeline-status" class="dispatch-status" hidden aria-live="polite"></p>
       <p id="dispatch-status" class="dispatch-status" hidden aria-live="polite"></p>
 
-      <details class="detail-secondary glass" id="detail-secondary" open>
-        <summary>Dados complementares do edital</summary>
-        <div class="secondary-grid">
-          <div>
-            <h3>Prazos &amp; modalidade</h3>
-            <dl class="kv">
-              <div>
-                <dt>Abertura</dt>
-                <dd id="detail-open">—</dd>
-              </div>
-              <div>
-                <dt>Modalidade</dt>
-                <dd id="detail-modality">—</dd>
-              </div>
-              <div>
-                <dt>Logística</dt>
-                <dd id="detail-logistics">—</dd>
-              </div>
-            </dl>
-          </div>
+      <details class="detail-secondary glass" id="detail-secondary">
+        <summary>Objeto e informações complementares</summary>
+        <div class="secondary-grid secondary-grid-single">
           <div>
             <h3>Objeto completo</h3>
             <p id="detail-object" class="object-full">—</p>
@@ -168,6 +160,8 @@
           </div>
         </div>
       </details>
+      <!-- Kept for JS hooks; logistics HQ bias removed from UI -->
+      <span id="detail-logistics" hidden></span>
 
       <section class="audit-panel-inline glass" id="audit-panel" hidden>
         <header>
