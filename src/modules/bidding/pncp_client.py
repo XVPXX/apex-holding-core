@@ -139,6 +139,7 @@ class PncpLotItem(BaseModel):
     material_or_service: str = ""
     complementary_info: str = ""
     short_label: str = ""
+    budget_secret: bool = False
 
 
 class BiddingNotice(BaseModel):
@@ -150,6 +151,7 @@ class BiddingNotice(BaseModel):
     object_text: str = ""
     complementary_info: str = ""
     estimated_value: Decimal | None = None
+    budget_secret: bool = False
     proposal_open_at: datetime | None = None
     proposal_close_at: datetime | None = None
     status_name: str = ""
@@ -405,9 +407,16 @@ def parse_lot_item(raw: dict) -> PncpLotItem:
     """Normaliza um item da API oficial de itens."""
     description = str(raw.get("descricao") or "").strip()
     qty = _as_decimal(raw.get("quantidade")) or Decimal("0")
-    unit_est = _as_decimal(raw.get("valorUnitarioEstimado"))
-    line_total = _as_decimal(raw.get("valorTotal"))
-    if line_total is None and unit_est is not None and qty > 0:
+    unit_est, unit_secret = parse_estimated_money(
+        raw.get("valorUnitarioEstimado"),
+        secret_flag=raw.get("orcamentoSigiloso"),
+    )
+    line_total, line_secret = parse_estimated_money(
+        raw.get("valorTotal"),
+        secret_flag=raw.get("orcamentoSigiloso"),
+    )
+    budget_secret = unit_secret or line_secret or _truthy_flag(raw.get("orcamentoSigiloso"))
+    if line_total is None and unit_est is not None and qty > 0 and not budget_secret:
         line_total = (unit_est * qty).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     if unit_est is not None:
         unit_est = unit_est.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
@@ -425,6 +434,7 @@ def parse_lot_item(raw: dict) -> PncpLotItem:
         ).strip(),
         complementary_info=str(raw.get("informacaoComplementar") or "").strip(),
         short_label=short_item_label(description),
+        budget_secret=budget_secret,
     )
 
 
@@ -998,11 +1008,16 @@ def parse_notice(item: dict) -> BiddingNotice:
     source_url = str(item.get("linkSistemaOrigem") or "").strip()
     if not source_url:
         source_url = edital_public_url_for_control(control)
+    estimated_value, budget_secret = parse_estimated_money(
+        item.get("valorTotalEstimado"),
+        secret_flag=item.get("orcamentoSigiloso"),
+    )
     return BiddingNotice(
         control_number=control,
         object_text=str(item.get("objetoCompra") or "").strip(),
         complementary_info=str(item.get("informacaoComplementar") or "").strip(),
-        estimated_value=_as_decimal(item.get("valorTotalEstimado")),
+        estimated_value=estimated_value,
+        budget_secret=budget_secret,
         proposal_open_at=_as_datetime(item.get("dataAberturaProposta")),
         proposal_close_at=_as_datetime(item.get("dataEncerramentoProposta")),
         status_name=str(item.get("situacaoCompraNome") or "").strip(),
@@ -1084,15 +1099,23 @@ def parse_search_notice(item: dict, *, query: str = "") -> BiddingNotice:
     if not source_url:
         source_url = edital_public_url_for_control(control)
     matched = (query.strip(),) if query.strip() else ()
+    raw_value = (
+        item.get("valor_total_estimado")
+        if item.get("valor_total_estimado") is not None
+        else item.get("valorTotalEstimado")
+    )
+    estimated_value, budget_secret = parse_estimated_money(
+        raw_value,
+        secret_flag=item.get("orcamentoSigiloso")
+        if item.get("orcamentoSigiloso") is not None
+        else item.get("orcamento_sigiloso"),
+    )
     return BiddingNotice(
         control_number=control,
         object_text=object_text,
         complementary_info=complementary,
-        estimated_value=_as_decimal(
-            item.get("valor_total_estimado")
-            if item.get("valor_total_estimado") is not None
-            else item.get("valorTotalEstimado")
-        ),
+        estimated_value=estimated_value,
+        budget_secret=budget_secret,
         proposal_open_at=_as_datetime(open_raw if open_raw else None),
         proposal_close_at=_as_datetime(close_raw if close_raw else None),
         status_name=str(item.get("situacao_nome") or item.get("situacaoCompraNome") or "").strip(),
@@ -1209,11 +1232,57 @@ def _as_int(value: object, *, default: int = 0) -> int:
         return default
 
 
+_SIGILOSO_TOKEN_RE = re.compile(r"sigilos", re.IGNORECASE)
+
+
+def _truthy_flag(value: object) -> bool:
+    if value is True:
+        return True
+    if value is False or value is None:
+        return False
+    text = str(value).strip().casefold()
+    return text in {"1", "true", "sim", "yes", "y", "s"}
+
+
+def is_budget_secret_raw(value: object, *, secret_flag: object = None) -> bool:
+    """Detecta orçamento sigiloso (Lei 14.133) a partir do payload PNCP."""
+    if _truthy_flag(secret_flag):
+        return True
+    if isinstance(value, str) and _SIGILOSO_TOKEN_RE.search(value.strip()):
+        return True
+    return False
+
+
+def parse_estimated_money(
+    value: object,
+    *,
+    secret_flag: object = None,
+) -> tuple[Decimal | None, bool]:
+    """Parse de valor estimado PNCP com flag de sigilo.
+
+    PNCP costuma enviar ``0`` / ``"Sigiloso"`` / ``orcamentoSigiloso=true`` quando
+    o teto é oculto. Nesses casos devolvemos ``(None, True)`` para a UI não
+    tratar como R$ 0,00 e para métricas não somarem zero falso.
+    """
+    secret = is_budget_secret_raw(value, secret_flag=secret_flag)
+    if isinstance(value, str) and _SIGILOSO_TOKEN_RE.search(value.strip()):
+        return None, True
+    amount = _as_decimal(value)
+    if secret:
+        return None, True
+    # Convenção PNCP: total/unitário 0 no edital publicado ≈ orçamento sigiloso.
+    if amount is not None and amount == 0:
+        return None, True
+    return amount, False
+
+
 def _as_decimal(value: object) -> Decimal | None:
     if value is None or value == "":
         return None
+    if isinstance(value, str) and _SIGILOSO_TOKEN_RE.search(value.strip()):
+        return None
     try:
-        return Decimal(str(value))
+        return Decimal(str(value).strip().replace(",", "."))
     except (InvalidOperation, ValueError):
         return None
 

@@ -869,6 +869,23 @@ def notice_from_audit_payload(payload: dict[str, Any]) -> BiddingNotice:
     if not control:
         raise PncpError("control_number é obrigatório para auditar o edital.")
     value = _optional_decimal(payload.get("estimated_value"))
+    secret_raw = payload.get("budget_secret")
+    budget_secret = secret_raw is True or str(secret_raw).strip().lower() in {
+        "1",
+        "true",
+        "sim",
+        "yes",
+    }
+    # Âncora manual do operador para edital sigiloso (substitui o teto oculto).
+    manual_anchor = _optional_decimal(
+        payload.get("manual_anchor_value") or payload.get("manual_max_bid")
+    )
+    if manual_anchor is not None and manual_anchor > 0:
+        value = manual_anchor
+        budget_secret = False
+    elif budget_secret or (value is not None and value == 0):
+        value = None
+        budget_secret = True
     terms_raw = payload.get("matched_terms") or []
     if isinstance(terms_raw, str):
         terms = tuple(part.strip() for part in terms_raw.split(",") if part.strip())
@@ -891,6 +908,7 @@ def notice_from_audit_payload(payload: dict[str, Any]) -> BiddingNotice:
         object_text=str(payload.get("object_text") or "").strip(),
         complementary_info=str(payload.get("complementary_info") or "").strip(),
         estimated_value=value,
+        budget_secret=budget_secret,
         proposal_open_at=_parse_dt(payload.get("proposal_open_at")),
         proposal_close_at=_parse_dt(payload.get("proposal_close_at")),
         status_name=str(payload.get("status_name") or "").strip(),

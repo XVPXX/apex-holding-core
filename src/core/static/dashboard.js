@@ -221,11 +221,40 @@
     return `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4)}`;
   }
 
+  const SIGILOSO_LABEL = "Sigiloso (Lei 14.133)";
+
+  function isBudgetSecret(item) {
+    if (!item) return false;
+    if (item.budget_secret === true) return true;
+    const raw = item.estimated_value;
+    if (typeof raw === "string" && /sigilos/i.test(raw)) return true;
+    const num = Number(raw);
+    return Number.isFinite(num) && num === 0;
+  }
+
   function money(value) {
     if (value == null || value === "") return "—";
+    if (typeof value === "string" && /sigilos/i.test(value)) return SIGILOSO_LABEL;
     const num = Number(value);
     if (Number.isNaN(num)) return value;
     return num.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+  }
+
+  function estimatedValueHtml(item) {
+    if (isBudgetSecret(item)) {
+      return `<span class="sigiloso-badge" title="Orçamento oculto no PNCP">${SIGILOSO_LABEL}</span>`;
+    }
+    const raw = item && item.estimated_value;
+    if (raw == null || raw === "") return escapeHtml("—");
+    return escapeHtml(money(raw));
+  }
+
+  function sumPublicEstimated(rows) {
+    return (Array.isArray(rows) ? rows : []).reduce((sum, row) => {
+      if (isBudgetSecret(row)) return sum;
+      const n = Number(row && row.estimated_value);
+      return Number.isFinite(n) && n > 0 ? sum + n : sum;
+    }, 0);
   }
 
   function escapeHtml(text) {
@@ -1131,6 +1160,13 @@
           : prev.estimated_value != null
             ? prev.estimated_value
             : null,
+      budget_secret: Boolean(
+        source.budget_secret != null
+          ? source.budget_secret
+          : prev.budget_secret != null
+            ? prev.budget_secret
+            : isBudgetSecret(source) || isBudgetSecret(prev)
+      ),
       proposal_close_at:
         source.proposal_close_at || prev.proposal_close_at || "",
       low_logistics_cost: !!(
@@ -1321,16 +1357,8 @@
 
     let totalValue = m.total_estimated_value;
     if (totalValue == null || totalValue === "") {
-      let sum = 0;
-      let has = false;
-      items.forEach((row) => {
-        const n = Number(row.estimated_value);
-        if (!Number.isNaN(n)) {
-          sum += n;
-          has = true;
-        }
-      });
-      totalValue = has ? sum : null;
+      const sum = sumPublicEstimated(items);
+      totalValue = sum > 0 ? sum : null;
     }
 
     if (els.metricMatched) els.metricMatched.textContent = String(matched);
@@ -1436,7 +1464,7 @@
       <td class="col-uf">${escapeHtml(item.uf || "—")}</td>
       <td class="col-muni" title="${escapeHtml(muni)}">${escapeHtml(muni)}</td>
       <td class="col-logistics">${logisticsCell(item)}</td>
-      <td class="col-value">${escapeHtml(money(item.estimated_value))}</td>
+      <td class="col-value">${estimatedValueHtml(item)}</td>
       <td class="col-close">${escapeHtml(formatClose(item.proposal_close_at, item.countdown_label))}</td>
       <td class="col-status"><span class="badge ${statusClass}">${statusLabel}</span></td>
       <td class="col-action">
@@ -1478,7 +1506,7 @@
           : '<span class="muted">Sem resumo — abrir edital</span>'
       }</a>
       <div class="opp-meta">
-        <span class="opp-value">${escapeHtml(money(item.estimated_value))}</span>
+        <span class="opp-value">${estimatedValueHtml(item)}</span>
       </div>
       <div class="opp-actions row-actions">${rowActionsHtml(item, favs, "radar")}</div>
     </article>`;
@@ -1612,10 +1640,7 @@
             : new Set(
                 rows.map((row) => String(row.uf || "").trim().toUpperCase()).filter(Boolean)
               ).size,
-          total_estimated_value: rows.reduce((sum, row) => {
-            const n = Number(row.estimated_value);
-            return Number.isFinite(n) ? sum + n : sum;
-          }, 0),
+          total_estimated_value: sumPublicEstimated(rows),
         },
       });
       setSummary(
@@ -1673,7 +1698,7 @@
       <td class="agency-cell col-agency" title="${escapeHtml(item.agency_name || "")}">${escapeHtml(item.agency_name || "—")}</td>
       <td class="col-uf">${escapeHtml(item.uf || "—")}</td>
       <td class="col-muni">${escapeHtml(place)}</td>
-      <td class="col-value">${escapeHtml(money(item.estimated_value))}</td>
+      <td class="col-value">${estimatedValueHtml(item)}</td>
       <td class="col-close">${badge || escapeHtml(formatClose(item.proposal_close_at, item.countdown_label))}</td>
       <td class="col-action"><div class="row-actions">${rowActionsHtml(item, favs, "favorites")}</div></td>
     </tr>`;
@@ -1728,8 +1753,8 @@
           return `<article class="kanban-card" draggable="true" data-control="${escapeHtml(control)}">
             <a class="kc-title" href="${escapeHtml(path)}">${escapeHtml(resumo)}</a>
             <p class="kc-agency">${escapeHtml(agency)}</p>
-            <p class="kc-meta">${escapeHtml(place)} · <strong>${escapeHtml(
-              money(entry.estimated_value)
+            <p class="kc-meta">${escapeHtml(place)} · <strong>${estimatedValueHtml(
+              entry
             )}</strong></p>
             ${badge ? `<div class="kc-badge-row">${badge}</div>` : ""}
             <div class="kc-actions">
@@ -1774,6 +1799,23 @@
       els.homeValue.textContent = money(
         (payload && (payload.active_pipeline_value || payload.estimated_pipeline_value)) || 0
       );
+    }
+    if (els.homeCacheMeta || document.getElementById("home-cache-meta")) {
+      const secretN = Number(
+        (payload &&
+          (payload.budget_secret_active_count != null
+            ? payload.budget_secret_active_count
+            : payload.budget_secret_count)) ||
+          0
+      );
+      const metaEl = document.getElementById("home-value-secret-hint");
+      if (metaEl) {
+        metaEl.hidden = !(secretN > 0);
+        metaEl.textContent =
+          secretN > 0
+            ? `${secretN} edital(is) com valor sigiloso excluído(s) da soma`
+            : "";
+      }
     }
 
     const todayCount = Number((payload && payload.closing_today_count) || 0);
@@ -1878,7 +1920,7 @@
               `/bidding/${encodeURIComponent(row.control_number || "")}`;
             return `<li>
               <a href="${escapeHtml(path)}">${escapeHtml(place)}</a>
-              <span class="muted">${escapeHtml(money(row.estimated_value))}</span>
+              <span class="muted">${estimatedValueHtml(row)}</span>
             </li>`;
           })
           .join("")}</ul>`;
@@ -1958,7 +2000,7 @@
                 <p class="top-meta">${escapeHtml(place)}${
                   shortPreview ? ` · ${escapeHtml(shortPreview)}` : ""
                 }</p>
-                <p class="top-value">${escapeHtml(money(row.estimated_value))}</p>
+                <p class="top-value">${estimatedValueHtml(row)}</p>
               </div>
               <div class="top-actions">
                 <a href="${escapeHtml(path)}" class="row-cta primary gold-interactive" title="Abrir edital"><span class="cta-label">Abrir edital</span></a>
