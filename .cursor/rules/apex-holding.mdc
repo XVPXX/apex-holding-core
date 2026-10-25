@@ -1,0 +1,25 @@
+---
+description: "Apex Holding project overrides for ECC lean guidance"
+alwaysApply: true
+---
+# Apex Holding — project overrides
+
+When ECC common/Python rules conflict with this repo, **this file wins**.
+
+## Stack
+
+- Python 3 + stdlib HTTP dashboard (`src.core.dashboard_app`), static UI under `src/core/static/`
+- Tests: `pytest` (`tests/test_dashboard.py` and siblings) — keep them green
+- Do **not** require black / isort / ruff / mypy unless the repo already configures them
+- PNCP default is **live**; do not switch to sim/fixtures unless explicitly asked
+
+## Scope of ECC here
+
+- ECC lives under `.cursor/` to guide agents only
+- Never treat ECC install as a reason to rewrite product modules
+- Prefer small, focused diffs; preserve dark/gold UX language already in the dashboard
+
+## Security
+
+- Never commit `.env`, webhook URLs, or raw tokens
+- Slack/Grok keys stay in env; UI must keep masking
