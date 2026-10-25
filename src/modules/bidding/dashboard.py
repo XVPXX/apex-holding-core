@@ -136,6 +136,7 @@ class DashboardRow(BaseModel):
     status_name: str
     status: StatusFilter
     estimated_value: str | None = None
+    budget_secret: bool = False
     proposal_open_at: str | None = None
     proposal_close_at: str | None = None
     seconds_remaining: int | None = None
@@ -202,6 +203,7 @@ class NoticeDetail(BaseModel):
     status_name: str = ""
     status: StatusFilter = "all"
     estimated_value: str | None = None
+    budget_secret: bool = False
     proposal_open_at: str | None = None
     proposal_close_at: str | None = None
     seconds_remaining: int | None = None
@@ -530,6 +532,17 @@ def get_indexed_notice(control_number: str) -> BiddingNotice | None:
         return _NOTICE_BY_CONTROL.get(key)
 
 
+def _serialize_estimated_value(notice: BiddingNotice) -> tuple[str | None, bool]:
+    """Valor monetário serializado + flag de orçamento sigiloso (Lei 14.133)."""
+    secret = bool(getattr(notice, "budget_secret", False))
+    amount = notice.estimated_value
+    if secret or (amount is not None and amount == 0):
+        return None, True
+    if amount is None:
+        return None, False
+    return f"{amount:.2f}", False
+
+
 def serialize_notice(
     notice: BiddingNotice,
     *,
@@ -538,9 +551,7 @@ def serialize_notice(
     include_object: bool = False,
 ) -> DashboardRow:
     status = notice_status(notice, today=today)
-    value: str | None = None
-    if notice.estimated_value is not None:
-        value = f"{notice.estimated_value:.2f}"
+    value, budget_secret = _serialize_estimated_value(notice)
     summary = summarize_object(notice.object_text, grok_client=grok_client)
     # Listagem não inclui object_text longo — só o resumo executivo.
     _ = include_object  # reservado / API estável
@@ -561,6 +572,7 @@ def serialize_notice(
         status_name=notice.status_name or status,
         status=status,
         estimated_value=value,
+        budget_secret=budget_secret,
         proposal_open_at=_fmt_dt(notice.proposal_open_at),
         proposal_close_at=_fmt_dt(notice.proposal_close_at),
         seconds_remaining=countdown["seconds_remaining"],  # type: ignore[arg-type]
@@ -585,13 +597,19 @@ def serialize_notice_detail(
     pncp_client: PncpClient | None = None,
 ) -> NoticeDetail:
     status = notice_status(notice, today=today)
-    value: str | None = None
-    if notice.estimated_value is not None:
-        value = f"{notice.estimated_value:.2f}"
+    value, budget_secret = _serialize_estimated_value(notice)
     summary = summarize_object(notice.object_text, grok_client=grok_client)
     items = official_items
     if items is None and arbitration is None:
         items = _load_official_items(notice.control_number, pncp_client=pncp_client)
+    # Itens oficiais com orcamentoSigiloso reforçam o flag do edital.
+    if items and any(getattr(item, "budget_secret", False) for item in items):
+        budget_secret = True
+        value = None
+        if not getattr(notice, "budget_secret", False) or notice.estimated_value is not None:
+            notice = notice.model_copy(
+                update={"budget_secret": True, "estimated_value": None}
+            )
     panel = arbitration or build_arbitration_panel(
         notice,
         official_items=items,
@@ -607,6 +625,10 @@ def serialize_notice_detail(
     edital_url = edital_public_url_for_control(notice.control_number)
     if edital_url:
         source_url = edital_url
+    arb = panel_to_dict(panel)
+    if budget_secret:
+        arb["budget_secret"] = True
+        arb["max_bid_value"] = None
     return NoticeDetail(
         control_number=notice.control_number,
         executive_summary=summary.text,
@@ -620,6 +642,7 @@ def serialize_notice_detail(
         status_name=notice.status_name or status,
         status=status,
         estimated_value=value,
+        budget_secret=budget_secret,
         proposal_open_at=_fmt_dt(notice.proposal_open_at),
         proposal_close_at=_fmt_dt(notice.proposal_close_at),
         seconds_remaining=countdown["seconds_remaining"],  # type: ignore[arg-type]
@@ -628,7 +651,7 @@ def serialize_notice_detail(
         matched_terms=notice.matched_terms,
         detail_path=detail_path_for(notice.control_number),
         source=source,
-        arbitration=panel_to_dict(panel),
+        arbitration=arb,
         distance_km=logistics["distance_km"],  # type: ignore[arg-type]
         low_logistics_cost=bool(logistics["low_logistics_cost"]),
         logistics_badge=str(logistics["logistics_badge"] or ""),
@@ -769,7 +792,9 @@ def build_metrics(
             closed += 1
         if notice.uf:
             ufs.add(notice.uf.strip().upper())
-        if notice.estimated_value is not None:
+        if getattr(notice, "budget_secret", False):
+            continue
+        if notice.estimated_value is not None and notice.estimated_value != 0:
             total += notice.estimated_value
             has_value = True
     return DashboardMetrics(

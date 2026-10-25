@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from sqlalchemy import (
+    Boolean,
     DateTime,
     Numeric,
     String,
@@ -25,6 +26,7 @@ from sqlalchemy import (
     event,
     func,
     select,
+    text,
 )
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
@@ -125,6 +127,7 @@ class CachedNoticeRow(Base):
     object_text: Mapped[str] = mapped_column(Text, default="")
     complementary_info: Mapped[str] = mapped_column(Text, default="")
     estimated_value: Mapped[Decimal | None] = mapped_column(Numeric(18, 2), nullable=True)
+    budget_secret: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     proposal_open_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     proposal_close_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
@@ -247,9 +250,37 @@ def get_engine(db_path: str | Path | None = None) -> Engine:
             )
             event.listen(engine, "connect", _enable_sqlite_wal)
             Base.metadata.create_all(engine)
+            _ensure_budget_secret_column(engine)
             _ENGINES[key] = engine
             LOGGER.info("db_cache.ready path=%s", key)
         return engine
+
+
+def _ensure_budget_secret_column(engine: Engine) -> None:
+    """Migração leve: adiciona ``budget_secret`` em DBs já existentes."""
+    try:
+        with engine.begin() as conn:
+            cols = {
+                str(row[1])
+                for row in conn.execute(text("PRAGMA table_info(bidding_notices)"))
+            }
+            if "budget_secret" not in cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE bidding_notices "
+                        "ADD COLUMN budget_secret BOOLEAN NOT NULL DEFAULT 0"
+                    )
+                )
+                # Legado: PNCP gravava 0.00 para orçamento sigiloso.
+                conn.execute(
+                    text(
+                        "UPDATE bidding_notices SET budget_secret = 1, "
+                        "estimated_value = NULL "
+                        "WHERE estimated_value IS NOT NULL AND estimated_value = 0"
+                    )
+                )
+    except Exception:  # pragma: no cover - best effort on exotic connections
+        LOGGER.debug("db_cache.budget_secret_migrate_failed", exc_info=True)
 
 
 def reset_engines() -> None:
@@ -329,7 +360,13 @@ class BiddingDbCache:
                     session.add(row)
                 row.object_text = notice.object_text or ""
                 row.complementary_info = notice.complementary_info or ""
-                row.estimated_value = notice.estimated_value
+                secret = bool(getattr(notice, "budget_secret", False))
+                value = notice.estimated_value
+                if secret or (value is not None and value == 0):
+                    secret = True
+                    value = None
+                row.estimated_value = value
+                row.budget_secret = secret
                 row.proposal_open_at = notice.proposal_open_at
                 row.proposal_close_at = notice.proposal_close_at
                 row.status_name = notice.status_name or ""
@@ -780,13 +817,23 @@ class BiddingDbCache:
             and matches_modality(n, modality_slug)
         ]
         total = sum(
-            (n.estimated_value for n in notices if n.estimated_value is not None),
+            (
+                n.estimated_value
+                for n in notices
+                if n.estimated_value is not None and not getattr(n, "budget_secret", False)
+            ),
             Decimal("0"),
         )
         active_total = sum(
-            (n.estimated_value for n in relevant if n.estimated_value is not None),
+            (
+                n.estimated_value
+                for n in relevant
+                if n.estimated_value is not None and not getattr(n, "budget_secret", False)
+            ),
             Decimal("0"),
         )
+        secret_count = sum(1 for n in notices if getattr(n, "budget_secret", False))
+        secret_active = sum(1 for n in relevant if getattr(n, "budget_secret", False))
         tomorrow = day + timedelta(days=1)
         closing_today = 0
         closing_tomorrow = 0
@@ -831,8 +878,11 @@ class BiddingDbCache:
                 "uf": n.uf,
                 "municipality": n.municipality,
                 "estimated_value": (
-                    f"{n.estimated_value:.2f}" if n.estimated_value is not None else None
+                    f"{n.estimated_value:.2f}"
+                    if n.estimated_value is not None and not getattr(n, "budget_secret", False)
+                    else None
                 ),
+                "budget_secret": bool(getattr(n, "budget_secret", False)),
                 "proposal_close_at": (
                     n.proposal_close_at.isoformat() if n.proposal_close_at else None
                 ),
@@ -856,6 +906,8 @@ class BiddingDbCache:
             "available_municipalities": municipalities,
             "estimated_pipeline_value": f"{total:.2f}" if notices else "0.00",
             "active_pipeline_value": f"{active_total:.2f}" if relevant else "0.00",
+            "budget_secret_count": secret_count,
+            "budget_secret_active_count": secret_active,
             "last_sync": last_sync.isoformat() if last_sync else None,
             "highlights": highlights,
             "favorites_count": favorites_count,
@@ -1092,11 +1144,16 @@ def _row_to_notice(row: CachedNoticeRow) -> BiddingNotice:
             value = Decimal(str(value))
         except (InvalidOperation, ValueError):
             value = None
+    secret = bool(getattr(row, "budget_secret", False))
+    if secret or (value is not None and value == 0):
+        secret = True
+        value = None
     return BiddingNotice(
         control_number=row.control_number,
         object_text=row.object_text or "",
         complementary_info=row.complementary_info or "",
         estimated_value=value,
+        budget_secret=secret,
         proposal_open_at=row.proposal_open_at,
         proposal_close_at=row.proposal_close_at,
         status_name=row.status_name or "",

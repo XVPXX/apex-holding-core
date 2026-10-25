@@ -3605,6 +3605,67 @@ body.view-detail {
   background: rgba(196, 168, 110, 0.08);
 }
 
+.sigiloso-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.18rem 0.55rem;
+  border-radius: 999px;
+  border: 1px solid rgba(220, 160, 70, 0.55);
+  background: rgba(220, 160, 70, 0.14);
+  color: #f0d19a;
+  font-size: 0.78rem;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.arb-secret-box {
+  display: grid;
+  gap: 0.55rem;
+  padding: 0.95rem 1rem;
+  margin: 0 0 0.85rem;
+  border-radius: 12px;
+  border: 1px solid rgba(220, 160, 70, 0.4);
+  background: linear-gradient(
+    180deg,
+    rgba(220, 160, 70, 0.12),
+    rgba(12, 16, 24, 0.35)
+  );
+}
+
+.arb-secret-title {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  align-items: center;
+  font-weight: 650;
+}
+
+.arb-anchor-field {
+  display: grid;
+  gap: 0.35rem;
+  font-size: 0.9rem;
+}
+
+.arb-anchor-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.arb-anchor-row input {
+  flex: 1 1 12rem;
+  min-width: 10rem;
+  padding: 0.55rem 0.7rem;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: rgba(8, 12, 18, 0.85);
+  color: var(--text);
+}
+
 .arb-empty-title {
   margin: 0;
   font-weight: 650;

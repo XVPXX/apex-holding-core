@@ -100,6 +100,7 @@ class ArbitrageLineItem(BaseModel):
     sources: tuple[StoreSearchLink, ...] = Field(default_factory=tuple)
     note: str = ""
     item_number: int = 0
+    budget_secret: bool = False
 
 
 class ArbitrageResult(BaseModel):
@@ -116,6 +117,7 @@ class ArbitrageResult(BaseModel):
     viability_label: str = VIABILITY_LABELS["risco"]
     note: str = ""
     market_sources: tuple[StoreSearchLink, ...] = Field(default_factory=tuple)
+    budget_secret: bool = False
 
 
 def compute_item_margin_pct(
@@ -203,6 +205,15 @@ def isolate_official_items(
                 f"Margem item = ((R$ {_fmt(est_line)} − R$ {_fmt(market_line)})"
                 f" / R$ {_fmt(est_line)}) × 100"
             )
+        secret = bool(getattr(item, "budget_secret", False))
+        if secret:
+            est_unit = None
+            est_line = None
+            margin = None
+            note = (
+                "Valor unitário/total do órgão sigiloso (Lei 14.133) — "
+                "informe uma âncora manual no Resumo do Lote."
+            )
         lines.append(
             ArbitrageLineItem(
                 product_key=key or f"item-{item.item_number}",
@@ -219,6 +230,7 @@ def isolate_official_items(
                 sources=tuple(quote.sources if quote else ()),
                 note=note,
                 item_number=int(item.item_number or 0),
+                budget_secret=secret,
             )
         )
     return lines
@@ -409,14 +421,20 @@ def evaluate_lot_arbitrage(
         ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
     # Valor total do edital para margem ponderada do lote.
-    edital_total = notice.estimated_value
-    if edital_total is None or edital_total <= 0:
+    notice_secret = bool(getattr(notice, "budget_secret", False)) or any(
+        getattr(line, "budget_secret", False) for line in lines
+    )
+    edital_total = None if notice_secret else notice.estimated_value
+    if edital_total is not None and edital_total <= 0:
+        edital_total = None
+    if edital_total is None and not notice_secret:
         # Fallback: soma dos totais oficiais / estimados das linhas.
         line_sum = sum(
             (
                 line.estimated_line_value
                 for line in lines
                 if line.estimated_line_value is not None
+                and not getattr(line, "budget_secret", False)
             ),
             Decimal("0"),
         )
@@ -475,17 +493,26 @@ def evaluate_lot_arbitrage(
         note_bits.append(
             "Não foi possível isolar itens do objeto para arbitragem item-a-item."
         )
+    if notice_secret:
+        note_bits.insert(
+            0,
+            "Orçamento sigiloso (Lei 14.133) — teto do lote oculto no PNCP. "
+            "Use a âncora manual no Resumo do Lote para calcular margem.",
+        )
+        margin = None
+        code, label = "risco", "Sigiloso (Lei 14.133)"
 
     return ArbitrageResult(
         line_items=tuple(lines),
         estimated_gross_margin_pct=margin,
         estimated_acquisition_cost=acquisition,
-        max_bid_value=notice.estimated_value if notice.estimated_value is not None else edital_total,
+        max_bid_value=None if notice_secret else edital_total,
         priced_estimated_total=priced_est,
         viability=code,
         viability_label=label,
         note=" ".join(note_bits).strip(),
         market_sources=sources,
+        budget_secret=notice_secret,
     )
 
 

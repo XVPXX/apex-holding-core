@@ -3,6 +3,8 @@
   const FAVORITES_KEY = "apex.dashboard.favorites";
   const FAVORITES_META_KEY = "apex.dashboard.favorites.meta";
   const MARGINS_KEY = "apex.dashboard.margins";
+  const MANUAL_ANCHORS_KEY = "apex.dashboard.manual_anchors";
+  const SIGILOSO_LABEL = "Sigiloso (Lei 14.133)";
   /** @type {Record<string, object>} */
   let pipelineCache = {};
   /** @type {Set<string>} */
@@ -49,6 +51,10 @@
     arbLines: document.getElementById("arb-lines"),
     arbSources: document.getElementById("arb-sources"),
     arbSourcesWrap: document.getElementById("arb-sources-wrap"),
+    arbSecretBox: document.getElementById("arb-secret-box"),
+    manualAnchorInput: document.getElementById("manual-anchor-input"),
+    manualAnchorSave: document.getElementById("manual-anchor-save"),
+    manualAnchorStatus: document.getElementById("manual-anchor-status"),
     objectTeaser: document.getElementById("detail-object-teaser"),
     backLink: document.getElementById("back-link"),
     dispatchStatus: document.getElementById("dispatch-status"),
@@ -70,9 +76,73 @@
 
   function money(value) {
     if (value == null || value === "") return "—";
+    if (typeof value === "string" && /sigilos/i.test(value)) return SIGILOSO_LABEL;
     const num = Number(value);
     if (Number.isNaN(num)) return value;
     return num.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+  }
+
+  function isBudgetSecret(item) {
+    if (!item) return false;
+    if (item.budget_secret === true) return true;
+    if (item.arbitration && item.arbitration.budget_secret === true) return true;
+    const raw = item.estimated_value;
+    if (typeof raw === "string" && /sigilos/i.test(raw)) return true;
+    const num = Number(raw);
+    return Number.isFinite(num) && num === 0;
+  }
+
+  function readManualAnchors() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(MANUAL_ANCHORS_KEY) || "{}");
+      return raw && typeof raw === "object" ? raw : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function writeManualAnchor(control, value) {
+    if (!control) return;
+    const map = readManualAnchors();
+    if (value == null || value === "" || Number(value) <= 0) {
+      delete map[control];
+    } else {
+      map[control] = Number(value);
+    }
+    try {
+      localStorage.setItem(MANUAL_ANCHORS_KEY, JSON.stringify(map));
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function getManualAnchor(control) {
+    const n = Number(readManualAnchors()[control]);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  }
+
+  function parseMoneyInput(raw) {
+    const text = String(raw || "")
+      .trim()
+      .replace(/\s/g, "")
+      .replace(/R\$\s?/i, "");
+    if (!text) return null;
+    const normalized = text.includes(",")
+      ? text.replace(/\./g, "").replace(",", ".")
+      : text;
+    const n = Number(normalized);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  }
+
+  function estimatedValueDisplay(item) {
+    if (isBudgetSecret(item)) {
+      const anchor = getManualAnchor(item.control_number);
+      if (anchor != null) {
+        return `${money(anchor)} · âncora manual`;
+      }
+      return SIGILOSO_LABEL;
+    }
+    return money(item.estimated_value);
   }
 
   function pct(value) {
@@ -370,16 +440,21 @@
         const name = itemDisplayName(item);
         const short = truncate(name, 110);
         const qty = item.quantity != null ? item.quantity : "—";
-        const organUnit = money(
-          item.organ_unit_estimate != null
-            ? item.organ_unit_estimate
-            : item.estimated_unit_value
-        );
-        const organTotal = money(
-          item.organ_line_total != null
-            ? item.organ_line_total
-            : item.estimated_line_value
-        );
+        const lineSecret = Boolean(item.budget_secret);
+        const organUnit = lineSecret
+          ? SIGILOSO_LABEL
+          : money(
+              item.organ_unit_estimate != null
+                ? item.organ_unit_estimate
+                : item.estimated_unit_value
+            );
+        const organTotal = lineSecret
+          ? SIGILOSO_LABEL
+          : money(
+              item.organ_line_total != null
+                ? item.organ_line_total
+                : item.estimated_line_value
+            );
         const hasMarket = item.unit_cost != null || item.line_total != null;
         const mPct =
           item.margin_pct != null ? pct(item.margin_pct) : null;
@@ -402,8 +477,16 @@
             <p class="arb-item-full">${escapeHtml(name)}</p>
             <dl class="arb-item-kpis">
               <div><dt>Qtd</dt><dd>${escapeHtml(String(qty))}</dd></div>
-              <div><dt>Unit. órgão</dt><dd>${escapeHtml(organUnit)}</dd></div>
-              <div><dt>Total órgão</dt><dd>${escapeHtml(organTotal)}</dd></div>
+              <div><dt>Unit. órgão</dt><dd>${
+                lineSecret
+                  ? `<span class="sigiloso-badge">${SIGILOSO_LABEL}</span>`
+                  : escapeHtml(organUnit)
+              }</dd></div>
+              <div><dt>Total órgão</dt><dd>${
+                lineSecret
+                  ? `<span class="sigiloso-badge">${SIGILOSO_LABEL}</span>`
+                  : escapeHtml(organTotal)
+              }</dd></div>
               ${marketBlock}
             </dl>
           </div>
@@ -423,11 +506,38 @@
     const organSum = sumOrganTotals(lines);
     const hasCost = data.estimated_acquisition_cost != null && data.estimated_acquisition_cost !== "";
 
+    const secret =
+      Boolean(data.budget_secret) ||
+      (notice && isBudgetSecret(notice));
+    const manual = notice ? getManualAnchor(notice.control_number) : null;
+    const displayMax =
+      manual != null
+        ? manual
+        : secret
+          ? null
+          : data.max_bid_value;
     if (els.arbMaxBid) {
-      els.arbMaxBid.textContent = money(data.max_bid_value);
+      if (secret && manual == null) {
+        els.arbMaxBid.innerHTML = `<span class="sigiloso-badge">${SIGILOSO_LABEL}</span>`;
+      } else {
+        els.arbMaxBid.textContent = money(displayMax);
+      }
     }
-    if (els.arbAnchor && data.max_bid_value != null) {
-      els.arbAnchor.textContent = `Âncora: valor estimado do edital ${money(data.max_bid_value)}`;
+    if (els.arbAnchor) {
+      if (secret && manual == null) {
+        els.arbAnchor.textContent =
+          "Âncora: teto oculto — informe valor manual abaixo";
+      } else if (manual != null) {
+        els.arbAnchor.textContent = `Âncora manual aplicada: ${money(manual)}`;
+      } else if (displayMax != null) {
+        els.arbAnchor.textContent = `Âncora: valor estimado do edital ${money(displayMax)}`;
+      }
+    }
+    if (els.arbSecretBox) {
+      els.arbSecretBox.hidden = !secret;
+      if (secret && els.manualAnchorInput && manual != null) {
+        els.manualAnchorInput.value = String(manual).replace(".", ",");
+      }
     }
 
     if (els.arbCost) {
@@ -594,7 +704,18 @@
     if (els.modality) {
       els.modality.textContent = item.modality_name || "—";
     }
-    els.value.textContent = money(item.estimated_value);
+    if (isBudgetSecret(item) && getManualAnchor(item.control_number) == null) {
+      els.value.innerHTML = `<span class="sigiloso-badge">${SIGILOSO_LABEL}</span>`;
+    } else {
+      els.value.textContent = estimatedValueDisplay(item);
+    }
+    if (els.arbSecretBox) {
+      els.arbSecretBox.hidden = !isBudgetSecret(item);
+      const saved = getManualAnchor(item.control_number);
+      if (els.manualAnchorInput && saved != null) {
+        els.manualAnchorInput.value = String(saved).replace(".", ",");
+      }
+    }
 
     if (els.windowNote) {
       const openAt = item.proposal_open_at ? new Date(item.proposal_open_at) : null;
@@ -763,11 +884,54 @@
     els.dispatchStatus.className = `dispatch-status${kind ? ` ${kind}` : ""}`;
   }
 
+  function applyManualAnchor() {
+    if (!notice) return;
+    const parsed = parseMoneyInput(
+      els.manualAnchorInput ? els.manualAnchorInput.value : ""
+    );
+    if (parsed == null) {
+      if (els.manualAnchorStatus) {
+        els.manualAnchorStatus.hidden = false;
+        els.manualAnchorStatus.textContent =
+          "Informe um valor válido maior que zero (ex.: 150000,00).";
+      }
+      return;
+    }
+    writeManualAnchor(notice.control_number, parsed);
+    if (els.manualAnchorStatus) {
+      els.manualAnchorStatus.hidden = false;
+      els.manualAnchorStatus.textContent = `Âncora ${money(
+        parsed
+      )} salva neste navegador. Recalculando painel…`;
+    }
+    if (els.value) {
+      els.value.textContent = estimatedValueDisplay(notice);
+    }
+    if (arbitration) {
+      renderArbitration({
+        ...arbitration,
+        budget_secret: true,
+        max_bid_value: parsed,
+      });
+    } else {
+      renderArbitration({
+        budget_secret: true,
+        max_bid_value: parsed,
+        line_items: [],
+        market_sources: [],
+        viability: "risco",
+        viability_label: "Âncora manual",
+        note: "Âncora manual aplicada — rode Auditar Edital & Margem para recalcular.",
+      });
+    }
+  }
+
   async function runAudit() {
     if (!notice) return;
     els.auditPanel.hidden = false;
     els.auditBody.innerHTML = '<p class="empty">Consultando Grok…</p>';
     try {
+      const manual = getManualAnchor(notice.control_number);
       const response = await fetch("/api/audit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -780,6 +944,8 @@
           modality_name: notice.modality_name,
           status_name: notice.status_name,
           estimated_value: notice.estimated_value,
+          budget_secret: Boolean(notice.budget_secret) || isBudgetSecret(notice),
+          manual_anchor_value: manual,
           source_url: notice.source_url,
           matched_terms: notice.matched_terms || [],
         }),
@@ -933,6 +1099,17 @@
   }
   if (els.pipelineAddBtn) {
     els.pipelineAddBtn.addEventListener("click", runPipelineAdd);
+  }
+  if (els.manualAnchorSave) {
+    els.manualAnchorSave.addEventListener("click", applyManualAnchor);
+  }
+  if (els.manualAnchorInput) {
+    els.manualAnchorInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        applyManualAnchor();
+      }
+    });
   }
   // Load the edital immediately — don't block on favorites/pipeline hydrate.
   loadDetail();

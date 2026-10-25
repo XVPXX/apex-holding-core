@@ -76,6 +76,32 @@
             Âncora: valor estimado do edital (máx. do lote)
           </p>
         </header>
+        <div class="arb-secret-box" id="arb-secret-box" hidden>
+          <p class="arb-secret-title">
+            <span class="sigiloso-badge">Sigiloso (Lei 14.133)</span>
+            Teto do lote oculto no PNCP
+          </p>
+          <p class="muted">
+            Valor unitário/total estimados vieram como sigilosos. Informe uma âncora
+            manual com base em pesquisa de mercado ou histórico do PNCP para calcular margem.
+          </p>
+          <label class="arb-anchor-field">
+            <span>Âncora manual (R$)</span>
+            <div class="arb-anchor-row">
+              <input
+                id="manual-anchor-input"
+                type="text"
+                inputmode="decimal"
+                placeholder="Ex.: 150000,00"
+                autocomplete="off"
+              />
+              <button type="button" class="row-cta primary gold-interactive" id="manual-anchor-save">
+                Aplicar âncora
+              </button>
+            </div>
+          </label>
+          <p class="muted" id="manual-anchor-status" hidden></p>
+        </div>
         <p class="arb-coverage muted" id="arb-coverage" hidden></p>
         <div class="arbitration-metrics" id="arbitration-metrics">
           <div class="arb-metric">

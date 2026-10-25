@@ -80,6 +80,7 @@ class MarketLineItem(BaseModel):
     organ_unit_estimate: Decimal | None = None
     organ_line_total: Decimal | None = None
     item_number: int = 0
+    budget_secret: bool = False
 
 
 class MarketSourceRef(BaseModel):
@@ -123,6 +124,7 @@ class ArbitrationPanel(BaseModel):
     market_sources: tuple[MarketSourceRef, ...] = Field(default_factory=tuple)
     note: str = ""
     priced_estimated_total: Decimal | None = None
+    budget_secret: bool = False
 
 
 def unit_cost_for_product(product: str) -> Decimal | None:
@@ -214,6 +216,7 @@ def build_arbitration_panel(
         market_sources=market_sources,
         note=note,
         priced_estimated_total=result.priced_estimated_total,
+        budget_secret=bool(getattr(result, "budget_secret", False)),
     )
 
 
@@ -260,14 +263,16 @@ def arbitration_from_audit(notice: BiddingNotice, audit: EditalAudit) -> Arbitra
 
 def panel_to_dict(panel: ArbitrationPanel) -> dict:
     """Serialização JSON-friendly para a API / UI."""
+    secret = bool(getattr(panel, "budget_secret", False))
     return {
         "estimated_gross_margin_pct": _dec_str(panel.estimated_gross_margin_pct),
         "estimated_acquisition_cost": _dec_str(panel.estimated_acquisition_cost),
-        "max_bid_value": _dec_str(panel.max_bid_value),
+        "max_bid_value": None if secret else _dec_str(panel.max_bid_value),
         "priced_estimated_total": _dec_str(panel.priced_estimated_total),
         "viability": panel.viability,
         "viability_label": panel.viability_label,
         "source": panel.source,
+        "budget_secret": secret,
         "line_items": [
             {
                 "product_key": item.product_key,
@@ -288,6 +293,7 @@ def panel_to_dict(panel: ArbitrationPanel) -> dict:
                     else item.estimated_line_value
                 ),
                 "margin_pct": _dec_str(item.margin_pct),
+                "budget_secret": bool(getattr(item, "budget_secret", False)),
                 # Display name for UI — exact PNCP descricao when from official items.
                 "official_description": item.official_description
                 or item.query_string
@@ -337,21 +343,23 @@ def _lines_from_result(result: ArbitrageResult) -> tuple[MarketLineItem, ...]:
 
 
 def _arb_line_to_market(line: ArbitrageLineItem) -> MarketLineItem:
+    secret = bool(getattr(line, "budget_secret", False))
     return MarketLineItem(
         product_key=line.product_key,
         quantity=line.quantity,
         unit_cost=line.market_unit_cost,
         line_total=line.market_line_cost,
-        estimated_unit_value=line.estimated_unit_value,
-        estimated_line_value=line.estimated_line_value,
-        organ_unit_estimate=line.estimated_unit_value,
-        organ_line_total=line.estimated_line_value,
-        margin_pct=line.margin_pct,
+        estimated_unit_value=None if secret else line.estimated_unit_value,
+        estimated_line_value=None if secret else line.estimated_line_value,
+        organ_unit_estimate=None if secret else line.estimated_unit_value,
+        organ_line_total=None if secret else line.estimated_line_value,
+        margin_pct=None if secret else line.margin_pct,
         official_description=line.official_description
         or line.query_string
         or line.product_key,
         query_string=line.query_string or line.product_key,
         item_number=line.item_number,
+        budget_secret=secret,
     )
 
 
