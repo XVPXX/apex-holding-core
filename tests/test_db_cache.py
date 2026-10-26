@@ -378,7 +378,7 @@ class DbCacheTests(unittest.TestCase):
         self.assertTrue(result.live_fetch)
         self.assertFalse(result.hydrated_from_live)
         self.assertIsNotNone(result.fallback_reason)
-        self.assertIn("cache local", result.fallback_reason or "")
+        self.assertIn("API do PNCP indisponível", result.fallback_reason or "")
         client.consultar_periodo.assert_called_once()
         client.buscar.assert_called_once()
         client.buscar_periodo.assert_not_called()
@@ -417,7 +417,7 @@ class DbCacheTests(unittest.TestCase):
         self.assertFalse(result.hydrated_from_live)
         self.assertEqual(result.matched, 1)
         self.assertEqual(result.items[0].control_number, "TEC-1")
-        self.assertIn("cache local", result.fallback_reason or "")
+        self.assertIn("dados salvos no cache", result.fallback_reason or "")
         client.consultar_periodo.assert_called_once()
 
     def test_hybrid_live_failure_best_effort_fold_match(self) -> None:

@@ -44,16 +44,19 @@ DEFAULT_MAX_RETRIES = 4
 DEFAULT_BACKOFF_BASE_SECONDS = 1.0
 DEFAULT_BACKOFF_CAP_SECONDS = 30.0
 DEFAULT_CACHE_TTL_SECONDS = 300
-# Timeout agressivo: falha rápida → soft-fallback SQLite / cache HTTP.
-# Evita a sensação de travamento na UI do Radar (≥30s era o gargalo).
-DEFAULT_HTTP_TIMEOUT = 8.0
+# Timeout agressivo por request HTTP (Radar: alvo 3–5s total).
+# Falha rápida → soft-fallback SQLite / cache HTTP — nunca trava a UI.
+DEFAULT_HTTP_TIMEOUT = 4.5
 DEFAULT_SEARCH_STATUS = "recebendo_proposta"
 DEFAULT_SEARCH_DOC_TYPE = "edital"
-# Varredura profunda na busca nativa do portal (`?q=`): até 5 páginas.
+# Varredura profunda na busca nativa do portal (`?q=`): sync worker / batch.
 DEEP_QUERY_MAX_PAGES = 5
-# UF-only / browse em `/contratacoes/proposta`: até 10 páginas (cap anti-loop).
-# Suficiente para agregar avisos ativos por UF sem paginar a API infinitamente.
+# UF-only / browse em `/contratacoes/proposta` (sync worker): até 10 páginas.
 PROPOSTA_MAX_PAGES = 10
+# Radar interativo ("Buscar no PNCP"): 1 página curta — evita 10×timeout.
+LIVE_PROPOSTA_MAX_PAGES = 1
+# Orçamento total de wall-clock para uma varredura live do Radar.
+LIVE_SCAN_BUDGET_SECONDS = 5.0
 
 # 27 UFs brasileiras (estados + DF) — fonte canônica para o select do dashboard.
 BRAZIL_UFS: tuple[str, ...] = (
@@ -292,6 +295,20 @@ def parse_retry_after(header_value: str | None, *, now: float | None = None) -> 
     reference = time.time() if now is None else now
     delay = when.timestamp() - reference
     return max(0.0, delay)
+
+
+def _payload_item_count(body: dict | list) -> int:
+    """Contagem diagnóstica de itens no JSON do PNCP (dict.data ou list)."""
+    if isinstance(body, list):
+        return len(body)
+    if isinstance(body, dict):
+        data = body.get("data")
+        if isinstance(data, list):
+            return len(data)
+        items = body.get("items")
+        if isinstance(items, list):
+            return len(items)
+    return 0
 
 
 def compute_backoff_seconds(
@@ -554,6 +571,12 @@ class PncpClient:
         """
         _ = data_inicial  # legado / filtro local no orquestrador — não vai ao PNCP
         page_cap = self._max_pages if max_pages is None else max(1, int(max_pages))
+        # Radar live (cap ≤ LIVE): orçamento curto; sync worker (cap alto): sem budget.
+        walk_budget = (
+            LIVE_SCAN_BUDGET_SECONDS
+            if page_cap <= LIVE_PROPOSTA_MAX_PAGES
+            else None
+        )
         first = self.consultar_propostas(
             data_final,
             q=q,
@@ -573,6 +596,7 @@ class PncpClient:
                 codigo_modalidade=codigo_modalidade,
             ),
             max_pages=page_cap,
+            budget_seconds=walk_budget,
         )
 
     def buscar(
@@ -720,13 +744,27 @@ class PncpClient:
         *,
         fetch_page: Callable[[int], BiddingPage],
         max_pages: int | None = None,
+        budget_seconds: float | None = None,
     ) -> BiddingScan:
         page_cap = self._max_pages if max_pages is None else max(1, int(max_pages))
         items = list(first.items)
         pages_read = 1
         sources = {first.source}
         last_page = min(first.total_pages, page_cap) if first.total_pages else 1
+        started = time.monotonic()
         for pagina in range(2, last_page + 1):
+            if budget_seconds is not None and (time.monotonic() - started) >= float(
+                budget_seconds
+            ):
+                LOGGER.warning(
+                    "pncp.walk_pages_budget_stop pages_read=%s page_cap=%s "
+                    "budget=%.1fs items=%s",
+                    pages_read,
+                    page_cap,
+                    budget_seconds,
+                    len(items),
+                )
+                break
             page = fetch_page(pagina)
             items.extend(page.items)
             pages_read += 1
@@ -848,6 +886,7 @@ class PncpClient:
         last_retry_after: float | None = None
         attempts = self._max_retries + 1
         for attempt in range(attempts):
+            started = time.monotonic()
             try:
                 response = self._session.get(
                     url,
@@ -856,6 +895,14 @@ class PncpClient:
                     headers={"Accept": "application/json"},
                 )
             except requests.Timeout as exc:
+                elapsed_ms = (time.monotonic() - started) * 1000.0
+                LOGGER.error(
+                    "pncp.http_timeout url=%s params=%s timeout=%.1fs elapsed_ms=%.0f",
+                    url,
+                    params,
+                    self._timeout,
+                    elapsed_ms,
+                )
                 cached = self._cached_json_payload(url, params)
                 if cached is not None:
                     LOGGER.warning(
@@ -869,6 +916,14 @@ class PncpClient:
                     "Tempo esgotado ao consultar o PNCP."
                 ) from exc
             except requests.ConnectionError as exc:
+                elapsed_ms = (time.monotonic() - started) * 1000.0
+                LOGGER.error(
+                    "pncp.http_connection_error url=%s params=%s elapsed_ms=%.0f error=%s",
+                    url,
+                    params,
+                    elapsed_ms,
+                    exc,
+                )
                 cached = self._cached_json_payload(url, params)
                 if cached is not None:
                     LOGGER.warning("pncp.connection_fallback_cache url=%s params=%s", url, params)
@@ -877,6 +932,12 @@ class PncpClient:
                     "Falha de conexão com o servidor público do PNCP."
                 ) from exc
             except requests.RequestException as exc:
+                LOGGER.error(
+                    "pncp.http_request_error url=%s params=%s error=%s",
+                    url,
+                    params,
+                    exc,
+                )
                 raise PncpConnectionError("Falha de rede ao consultar o PNCP.") from exc
 
             if response.status_code == 429:
@@ -903,9 +964,24 @@ class PncpClient:
                 self._sleeper(delay)
                 continue
 
+            elapsed_ms = (time.monotonic() - started) * 1000.0
             if response.status_code == 204 or not response.content:
+                LOGGER.info(
+                    "pncp.http_ok url=%s params=%s status=%s elapsed_ms=%.0f items=0",
+                    url,
+                    params,
+                    response.status_code,
+                    elapsed_ms,
+                )
                 return None, "live"
             if response.status_code != 200:
+                LOGGER.error(
+                    "pncp.http_reject url=%s params=%s status=%s elapsed_ms=%.0f",
+                    url,
+                    params,
+                    response.status_code,
+                    elapsed_ms,
+                )
                 raise PncpError(
                     f"PNCP recusou a consulta (HTTP {response.status_code}).",
                     status_code=response.status_code,
@@ -919,6 +995,14 @@ class PncpClient:
                 ) from exc
             if not isinstance(body, (dict, list)):
                 raise PncpError("PNCP devolveu um JSON inesperado.")
+            item_count = _payload_item_count(body)
+            LOGGER.info(
+                "pncp.http_ok url=%s params=%s status=200 elapsed_ms=%.0f items=%s",
+                url,
+                params,
+                elapsed_ms,
+                item_count,
+            )
             self._store_json_cache(url, params, body)
             return body, "live"
 

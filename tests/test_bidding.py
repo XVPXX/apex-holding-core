@@ -204,9 +204,9 @@ class PncpClientTests(unittest.TestCase):
         self.assertIn("DF", BRAZIL_UFS)
 
     def test_default_http_timeout_is_aggressive(self) -> None:
-        self.assertEqual(DEFAULT_HTTP_TIMEOUT, 8.0)
+        self.assertEqual(DEFAULT_HTTP_TIMEOUT, 4.5)
         client = PncpClient(use_cache=False)
-        self.assertEqual(client._timeout, 8.0)
+        self.assertEqual(client._timeout, 4.5)
 
     def test_uf_only_proposta_pagination_builds_sequential_pages(self) -> None:
         """UF sem keyword: pagina `/contratacoes/proposta` 1..N até PROPOSTA_MAX_PAGES."""

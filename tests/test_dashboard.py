@@ -348,6 +348,40 @@ class DashboardFilterTests(unittest.TestCase):
         )
         self.assertEqual([item.control_number for item in selected], ["TI"])
 
+    def test_interest_filter_empty_reason_after_regional_pool(self) -> None:
+        """Tags aplicadas após região: pool API >0 e match=0 → aviso explícito."""
+        from src.modules.bidding.pncp_client import LIVE_PROPOSTA_MAX_PAGES
+
+        notices = [
+            _notice(
+                "CONC-1",
+                "Concessão onerosa de espaço para cafeteria",
+                uf="MG",
+            ),
+        ]
+        pncp = _Pncp(BiddingScan(items=notices, pages_read=1))
+        result = load_dashboard(
+            DashboardFilters(
+                data_inicial="20261001",
+                data_final="20261022",
+                status="active",
+                uf="MG",
+                interests=("tecnologia",),
+            ),
+            pncp_client=pncp,  # type: ignore[arg-type]
+            today=datetime(2026, 10, 22).date(),
+            mode="live",
+            prefer_sqlite=False,
+        )
+        self.assertEqual(result.matched, 0)
+        self.assertEqual(result.api_item_count, 1)
+        self.assertEqual(result.interest_matched_count, 0)
+        self.assertIn("Nenhum edital encontrado", result.filter_empty_reason or "")
+        self.assertEqual(
+            pncp.calls[0][5],
+            LIVE_PROPOSTA_MAX_PAGES,
+        )
+
     def test_parse_dashboard_date_accepts_br_and_ymd(self) -> None:
         self.assertEqual(parse_dashboard_date(""), "")
         self.assertEqual(parse_dashboard_date("20261022"), "20261022")
@@ -598,16 +632,16 @@ class DashboardFilterTests(unittest.TestCase):
         self.assertEqual(result.items[0].control_number, "PNCP-1")
         self.assertTrue(result.items[0].executive_summary)
         self.assertEqual(result.metrics.active, 1)
-        from src.modules.bidding.pncp_client import PROPOSTA_MAX_PAGES
+        from src.modules.bidding.pncp_client import LIVE_PROPOSTA_MAX_PAGES
 
         self.assertEqual(
             pncp.calls,
-            [("20261001", "20261022", 10, "", "", PROPOSTA_MAX_PAGES)],
+            [("20261001", "20261022", 10, "", "", LIVE_PROPOSTA_MAX_PAGES)],
         )
         self.assertEqual(pncp.search_calls, [])
 
     def test_load_dashboard_filters_by_uf(self) -> None:
-        from src.modules.bidding.pncp_client import PROPOSTA_MAX_PAGES
+        from src.modules.bidding.pncp_client import LIVE_PROPOSTA_MAX_PAGES
 
         notices = [
             _notice("SP-1", "Aquisição de notebooks", uf="SP"),
@@ -632,7 +666,7 @@ class DashboardFilterTests(unittest.TestCase):
         self.assertEqual(pncp.search_calls, [])
         self.assertEqual(
             pncp.calls,
-            [("20261001", "20261022", 10, "", "RJ", PROPOSTA_MAX_PAGES)],
+            [("20261001", "20261022", 10, "", "RJ", LIVE_PROPOSTA_MAX_PAGES)],
         )
         self.assertIn("SP", result.available_ufs)
         self.assertIn("RJ", result.available_ufs)
@@ -664,8 +698,8 @@ class DashboardFilterTests(unittest.TestCase):
         )
 
     def test_load_dashboard_uf_only_uses_proposta_pagination(self) -> None:
-        """UF sem keyword → `/contratacoes/proposta` multipágina (não portal search)."""
-        from src.modules.bidding.pncp_client import PROPOSTA_MAX_PAGES
+        """UF sem keyword → `/contratacoes/proposta` 1 página live (não portal search)."""
+        from src.modules.bidding.pncp_client import LIVE_PROPOSTA_MAX_PAGES
 
         notices = [
             _notice("MG-1", "Aquisição de notebooks", uf="MG", value="10000.00"),
@@ -673,7 +707,7 @@ class DashboardFilterTests(unittest.TestCase):
             _notice("MG-3", "Aquisição de impressoras", uf="MG", value="30000.00"),
         ]
         pncp = _Pncp(
-            BiddingScan(items=notices, pages_read=5, truncated=True, total_records=40)
+            BiddingScan(items=notices, pages_read=1, truncated=True, total_records=40)
         )
         result = load_dashboard(
             DashboardFilters(
@@ -690,10 +724,10 @@ class DashboardFilterTests(unittest.TestCase):
         self.assertEqual(pncp.search_calls, [])
         self.assertEqual(
             pncp.calls,
-            [("20261001", "20261022", 10, "", "MG", PROPOSTA_MAX_PAGES)],
+            [("20261001", "20261022", 10, "", "MG", LIVE_PROPOSTA_MAX_PAGES)],
         )
         self.assertEqual(result.matched, 3)
-        self.assertEqual(result.pages_read, 5)
+        self.assertEqual(result.pages_read, 1)
         self.assertEqual(result.metrics.matched, 3)
         self.assertEqual(result.metrics.active, 3)
         self.assertEqual(result.metrics.total_estimated_value, "60000.00")
@@ -1367,12 +1401,18 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("skip_goods_cogs", detail_js)
         self.assertIn("arb-cost-metric", detail_js)
         self.assertIn("Sem Custos de Insumos de Revenda", detail_js)
-        self.assertIn("paintPartialCacheResults", (
+        dash_js = (
             Path(__file__).resolve().parents[1] / "src/core/static/dashboard.js"
-        ).read_text(encoding="utf-8"))
-        self.assertIn('params.set("interests"', (
-            Path(__file__).resolve().parents[1] / "src/core/static/dashboard.js"
-        ).read_text(encoding="utf-8"))
+        ).read_text(encoding="utf-8")
+        self.assertIn("paintPartialCacheResults", dash_js)
+        self.assertIn('params.set("interests"', dash_js)
+        self.assertIn("LIVE_FETCH_CLIENT_TIMEOUT_MS", dash_js)
+        self.assertIn("stopLiveLoading", dash_js)
+        self.assertIn("filter_empty_reason", dash_js)
+        self.assertIn(
+            "API do PNCP indisponível no momento — exibindo dados salvos no cache",
+            dash_js,
+        )
         self.assertIn("arb-concession-box", html)
         self.assertIn("arb-cost-metric", html)
         self.assertIn("DETAIL_CACHE_KEY", detail_js)

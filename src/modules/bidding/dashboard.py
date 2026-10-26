@@ -23,6 +23,7 @@ from src.modules.bidding.pncp_client import (
     BRASILIA,
     BRAZIL_UFS,
     DEFAULT_SEARCH_STATUS,
+    LIVE_PROPOSTA_MAX_PAGES,
     MIN_PAGE_SIZE,
     PROPOSTA_MAX_PAGES,
     BiddingNotice,
@@ -186,6 +187,11 @@ class DashboardResult(BaseModel):
     live_modality_code: int | None = None
     # True when live results were upserted into SQLite during this request.
     hydrated_from_live: bool = False
+    # Contagens de diagnóstico (API bruta × pós-filtro de tags).
+    api_item_count: int | None = None
+    interest_matched_count: int | None = None
+    # Aviso quando tags/interesses zeram um pool regional não-vazio.
+    filter_empty_reason: str | None = None
 
 
 class NoticeDetail(BaseModel):
@@ -882,20 +888,17 @@ def load_dashboard(
     db_cache: BiddingDbCache | None = None,
     prefer_sqlite: bool = True,
 ) -> DashboardResult:
-    """Lista avisos: **híbrido** SQLite → PNCP live → upsert.
+    """Lista avisos: **híbrido** SQLite → PNCP live (1 pág.) → upsert.
 
     1. Consulta SQLite local com o termo e/ou UF (alvo <50ms).
-    2. Se a consulta local devolver **0 itens** → chamada **imediata** ao PNCP
-       oficial (`?q=`±`uf` sem datas no HTTP; UF-only → proposta paginada).
+    2. Miss / tags zeram o cache / modalidade explícita → PNCP live curto
+       (região/modalidade **sem** tags no HTTP; tags só depois).
     3. Auto-persist (upsert) dos resultados live no SQLite.
-    4. Resposta com `source` (`sqlite`|`live`) + `live_fetch` /
-       `hydrated_from_live` quando o passo 2 rodou.
-
-    `live`/`auto`: **nunca** caem para mocks `sim`. `sim` só via env/`mode=`.
-    Falha PNCP após cache miss → soft fallback SQLite (termo / best-effort
-    fold-aware); se o cache não tiver nada útil → lista vazia com
-    `fallback_reason` (HTTP 200), sem 502 e sem SIM.
+    4. Falha/timeout PNCP → soft fallback SQLite + `fallback_reason` (HTTP 200).
     """
+    import time as _time
+
+    wall_start = _time.monotonic()
     if filters.status not in ("all", "active", "closed"):
         raise PncpError("status deve ser all, active ou closed.")
     resolved = resolve_dashboard_mode(
@@ -933,6 +936,7 @@ def load_dashboard(
             LOGGER.warning("dashboard.sqlite_unavailable error=%s", exc)
             notices = []
         if notices:
+            # Região primeiro (sem tags); tags só na montagem do resultado.
             local_result = _result_from_notices(
                 notices,
                 filters,
@@ -954,14 +958,29 @@ def load_dashboard(
                 not (filters.search or "").strip()
                 or local_result.matched < _PRODUTO_CACHE_THIN_FLOOR
             )
-            if not produto_needs_live:
+            # Tags zeraram o pool regional do cache → sobe ao PNCP live.
+            interests_blocked = (
+                bool(filters.interests)
+                and local_result.matched == 0
+                and (local_result.api_item_count or 0) > 0
+            )
+            if not produto_needs_live and not interests_blocked:
+                LOGGER.info(
+                    "dashboard.sqlite_hit matched=%s api_pool=%s interests=%s "
+                    "elapsed_ms=%.0f",
+                    local_result.matched,
+                    local_result.api_item_count,
+                    list(filters.interests or ()),
+                    (_time.monotonic() - wall_start) * 1000.0,
+                )
                 return local_result
             LOGGER.info(
-                "dashboard.produto_escalating_live_pregao matched=%s search=%r",
+                "dashboard.escalating_live reason=%s matched=%s search=%r",
+                "produto" if produto_needs_live else "interests_empty",
                 local_result.matched,
                 (filters.search or "")[:40],
             )
-        # 0 itens no SQLite / produto fino → live imediato.
+        # 0 itens no SQLite / produto fino / tags vazias → live imediato.
 
     client = pncp_client or PncpClient(use_cache=True)
     # live / auto / cache: falha PNCP → SQLite soft (nunca SIM).
@@ -969,9 +988,11 @@ def load_dashboard(
         scan = _fetch_scan(client, filters, today=today)
     except (PncpRateLimitError, PncpConnectionError, PncpError) as exc:
         LOGGER.warning(
-            "dashboard.pncp_failure mode=%s soft_sqlite_fallback error=%s",
+            "dashboard.pncp_failure mode=%s soft_sqlite_fallback error=%s "
+            "elapsed_ms=%.0f",
             resolved,
             exc,
+            (_time.monotonic() - wall_start) * 1000.0,
         )
         return _soft_sqlite_fallback_result(
             cache,
@@ -990,7 +1011,7 @@ def load_dashboard(
         except Exception as exc:  # pragma: no cover
             LOGGER.warning("dashboard.sqlite_upsert_failed error=%s", exc)
     source: DataSource = _map_scan_source(scan.source)
-    return _result_from_scan(
+    result = _result_from_scan(
         scan,
         filters,
         today=today,
@@ -1001,6 +1022,19 @@ def load_dashboard(
         live_fetch=True,
         hydrated_from_live=hydrated,
     )
+    LOGGER.info(
+        "dashboard.live_done source=%s api_items=%s matched=%s interest_matched=%s "
+        "pages=%s interests=%s elapsed_ms=%.0f filter_empty=%s",
+        source,
+        result.api_item_count,
+        result.matched,
+        result.interest_matched_count,
+        result.pages_read,
+        list(filters.interests or ()),
+        (_time.monotonic() - wall_start) * 1000.0,
+        result.filter_empty_reason,
+    )
+    return result
 
 
 def _sqlite_soft_fallback_notices(
@@ -1059,12 +1093,12 @@ def _soft_sqlite_fallback_result(
     notices = _sqlite_soft_fallback_notices(cache, filters)
     if notices:
         reason = (
-            "PNCP indisponível ou timeout — exibindo resultados do cache local."
+            "API do PNCP indisponível no momento — exibindo dados salvos no cache."
         )
     else:
         reason = (
-            "PNCP indisponível ou timeout — nenhum resultado no cache local "
-            "para este filtro."
+            "API do PNCP indisponível no momento — nenhum resultado no cache "
+            "local para este filtro."
         )
     LOGGER.info(
         "dashboard.soft_sqlite_fallback hits=%s error=%s",
@@ -1226,9 +1260,9 @@ def _pncp_search_status(status: StatusFilter) -> str:
     return DEFAULT_SEARCH_STATUS
 
 
-# Termo via `/contratacoes/proposta`: 1 página basta para hidratar SQLite (~11–30s).
+# Termo via `/contratacoes/proposta`: 1 página (Radar interativo ≤5s).
 # Não paginar o portal `/api/search` morto antes disso.
-TERM_PROPOSTA_MAX_PAGES = 1
+TERM_PROPOSTA_MAX_PAGES = LIVE_PROPOSTA_MAX_PAGES
 
 
 def _fetch_scan(
@@ -1247,35 +1281,103 @@ def _fetch_scan(
        `buscar_periodo`). Se conexão/vazio → **não** pagina o portal morto.
     Sem fallback SIM em live.
 
-    UF sem keyword: pagina proposta (sem q) até `PROPOSTA_MAX_PAGES`.
-    Datas/valores do form ficam como filtro secundário em memória.
+    UF sem keyword: **1 página** live (`LIVE_PROPOSTA_MAX_PAGES`) — sync worker
+    continua usando `PROPOSTA_MAX_PAGES` fora deste caminho.
+    Multi-UF: requisições paralelas (1 página/UF), merge local.
+    Tags/interesses **não** entram no HTTP — só no pós-filtro.
     """
+    import time as _time
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
     query = sanitize_search_term(filters.search)
-    # PNCP HTTP aceita 1 UF; multi-UF → nacional no live + filtro local matches_uf.
+    # PNCP HTTP aceita 1 UF; multi-UF → paralelo por UF (não dump nacional).
     uf_filter = _normalize_filter_ufs(filters.uf or "")
     uf_parts = [p for p in uf_filter.split(",") if p] if uf_filter else []
     if len(uf_parts) == 1:
         uf = uf_parts[0]
+    elif len(uf_parts) > 1:
+        uf = ""  # multi tratado abaixo
     else:
-        uf = ""  # nacional / multi — filtra em memória
+        uf = ""
     data_final = filters.data_final or proposta_http_data_final(today=today)
     page_size = max(int(filters.tamanho_pagina or MIN_PAGE_SIZE), MIN_PAGE_SIZE)
+    # Cap de payload: 10–20 itens (MIN=10); nunca estourar o budget do Radar.
+    page_size = min(page_size, 20)
     codigo_modalidade = resolve_live_modality_code(filters)
+    started = _time.monotonic()
+
+    def _one_uf_periodo(target_uf: str | None) -> BiddingScan:
+        return client.consultar_periodo(
+            data_final,
+            q=query or "",
+            uf=target_uf or None,
+            tamanho_pagina=page_size,
+            data_inicial=filters.data_inicial or None,
+            max_pages=LIVE_PROPOSTA_MAX_PAGES,
+            codigo_modalidade=codigo_modalidade,
+        )
+
     if query:
         proposta_error: BaseException | None = None
         scan = BiddingScan(items=[], pages_read=0, source="live")
         try:
-            scan = _proposta_term_scan(
-                client,
-                query=query,
-                uf=uf or None,
-                data_final=data_final,
-                data_inicial=filters.data_inicial or None,
-                tamanho_pagina=page_size,
-                status=filters.status,
-                today=today,
-                max_pages=TERM_PROPOSTA_MAX_PAGES,
-                codigo_modalidade=codigo_modalidade,
+            if len(uf_parts) > 1:
+                # Paralelo por UF + termo (1 página cada).
+                merged: list[BiddingNotice] = []
+                pages = 0
+                sources: set[str] = set()
+                with ThreadPoolExecutor(max_workers=min(4, len(uf_parts))) as pool:
+                    futures = {
+                        pool.submit(_one_uf_periodo, part): part for part in uf_parts
+                    }
+                    for fut in as_completed(futures):
+                        part_scan = fut.result()
+                        merged.extend(part_scan.items)
+                        pages += part_scan.pages_read
+                        sources.add(part_scan.source)
+                matched = [
+                    notice for notice in merged if matches_search(notice, query)
+                ]
+                if filters.status == "active":
+                    matched = filter_active_notices(matched, today=today)
+                elif filters.status == "closed":
+                    matched = [
+                        notice
+                        for notice in matched
+                        if not is_active(notice, today=today)
+                    ]
+                scan = BiddingScan(
+                    items=matched,
+                    truncated=False,
+                    pages_read=pages,
+                    source=(
+                        "cache"
+                        if sources == {"cache"}
+                        else ("mixed" if len(sources) > 1 else next(iter(sources), "live"))
+                    ),
+                    total_records=len(matched),
+                )
+            else:
+                scan = _proposta_term_scan(
+                    client,
+                    query=query,
+                    uf=uf or None,
+                    data_final=data_final,
+                    data_inicial=filters.data_inicial or None,
+                    tamanho_pagina=page_size,
+                    status=filters.status,
+                    today=today,
+                    max_pages=TERM_PROPOSTA_MAX_PAGES,
+                    codigo_modalidade=codigo_modalidade,
+                )
+            LOGGER.info(
+                "dashboard.proposta_term_scan q=%s uf=%s api_items=%s pages=%s "
+                "elapsed_ms=%.0f",
+                query,
+                ",".join(uf_parts) if uf_parts else uf or "",
+                len(scan.items),
+                scan.pages_read,
+                (_time.monotonic() - started) * 1000.0,
             )
             if scan.items:
                 return scan
@@ -1298,10 +1400,17 @@ def _fetch_scan(
             portal = _portal_term_once(
                 client,
                 query=query,
-                uf=uf or None,
+                uf=uf or (uf_parts[0] if len(uf_parts) == 1 else None),
                 tamanho_pagina=page_size,
                 status=filters.status,
                 today=today,
+            )
+            LOGGER.info(
+                "dashboard.portal_term_once q=%s uf=%s api_items=%s elapsed_ms=%.0f",
+                query,
+                uf or "",
+                len(portal.items),
+                (_time.monotonic() - started) * 1000.0,
             )
             if portal.items:
                 return portal
@@ -1312,16 +1421,62 @@ def _fetch_scan(
             if proposta_error is not None:
                 raise portal_exc from proposta_error
             raise
-    # UF-only ou browse sem termo: proposta pública (dataFinal obrigatória; sem dataInicial).
-    return client.consultar_periodo(
+
+    # UF-only / multi-UF / browse sem termo: 1 página live (paralelo se multi).
+    if len(uf_parts) > 1:
+        merged_items: list[BiddingNotice] = []
+        pages_read = 0
+        sources_m: set[str] = set()
+        with ThreadPoolExecutor(max_workers=min(4, len(uf_parts))) as pool:
+            futures = {pool.submit(_one_uf_periodo, part): part for part in uf_parts}
+            for fut in as_completed(futures):
+                part = futures[fut]
+                try:
+                    part_scan = fut.result()
+                except (PncpRateLimitError, PncpConnectionError, PncpError) as exc:
+                    LOGGER.warning(
+                        "dashboard.multi_uf_part_failed uf=%s error=%s", part, exc
+                    )
+                    continue
+                merged_items.extend(part_scan.items)
+                pages_read += part_scan.pages_read
+                sources_m.add(part_scan.source)
+        LOGGER.info(
+            "dashboard.multi_uf_scan ufs=%s api_items=%s pages=%s elapsed_ms=%.0f",
+            ",".join(uf_parts),
+            len(merged_items),
+            pages_read,
+            (_time.monotonic() - started) * 1000.0,
+        )
+        return BiddingScan(
+            items=merged_items,
+            truncated=False,
+            pages_read=max(1, pages_read),
+            source=(
+                "cache"
+                if sources_m == {"cache"}
+                else ("mixed" if len(sources_m) > 1 else next(iter(sources_m), "live"))
+            ),
+            total_records=len(merged_items),
+        )
+
+    scan = client.consultar_periodo(
         data_final,
         q="",
         uf=uf or None,
         tamanho_pagina=page_size,
         data_inicial=filters.data_inicial or None,
-        max_pages=PROPOSTA_MAX_PAGES,
+        max_pages=LIVE_PROPOSTA_MAX_PAGES,
         codigo_modalidade=codigo_modalidade,
     )
+    LOGGER.info(
+        "dashboard.uf_only_scan uf=%s api_items=%s pages=%s elapsed_ms=%.0f",
+        uf or "BR",
+        len(scan.items),
+        scan.pages_read,
+        (_time.monotonic() - started) * 1000.0,
+    )
+    return scan
 
 
 def _proposta_term_scan(
@@ -1462,33 +1617,61 @@ def _result_from_notices(
     live_modality_code: int | None = None,
 ) -> DashboardResult:
     remember_notices(notices)
+    # 1) Região / modalidade / termo / valor — SEM tags de interesse.
+    base_filters = filters.model_copy(update={"interests": ()})
+    regional = apply_dashboard_filters(
+        notices,
+        base_filters,
+        today=today,
+        local_search=local_search,
+    )
+    api_item_count = len(regional)
     # Contagens do pool bruto (antes de kind/modalidade) para o subtítulo do feed.
     pool_for_counts = [
         notice
         for notice in apply_dashboard_filters(
             notices,
-            filters.model_copy(update={"offer_kind": "all", "modality": "all"}),
+            filters.model_copy(
+                update={"offer_kind": "all", "modality": "all", "interests": ()}
+            ),
             today=today,
             local_search=local_search,
         )
     ]
     # UFs / municípios disponíveis a partir do pool pré-filtro geo
-    # (após TI/status/search; sem UF nem município).
+    # (após status/search; sem UF nem município nem tags).
     pre_geo = [
         notice
         for notice in apply_dashboard_filters(
             notices,
-            filters.model_copy(update={"uf": "", "municipality": ""}),
+            filters.model_copy(
+                update={"uf": "", "municipality": "", "interests": ()}
+            ),
             today=today,
             local_search=local_search,
         )
     ]
-    matched = apply_dashboard_filters(
-        notices,
-        filters,
-        today=today,
-        local_search=local_search,
-    )
+    # 2) Normalização de tags (interesses) sobre o pool regional.
+    if filters.interests:
+        matched = [
+            notice
+            for notice in regional
+            if _matches_interests(notice, filters.interests)
+        ]
+    else:
+        matched = list(regional)
+    interest_matched_count = len(matched) if filters.interests else None
+    filter_empty_reason: str | None = None
+    if filters.interests and api_item_count > 0 and not matched:
+        filter_empty_reason = (
+            "Nenhum edital encontrado para estes filtros específicos "
+            "(interesse/tag sem match no objeto)."
+        )
+        LOGGER.info(
+            "dashboard.interest_filter_empty api_items=%s interests=%s",
+            api_item_count,
+            list(filters.interests),
+        )
     matched = sort_notices(matched, filters.sort)
     rows = [
         serialize_notice(item, today=today, grok_client=grok_client)
@@ -1499,8 +1682,16 @@ def _result_from_notices(
         if live_modality_code is not None
         else (resolve_live_modality_code(filters) if live_fetch else None)
     )
-    # Métricas sobre o volume completo da varredura profunda (todas as páginas
-    # lidas), já filtrado — não só a primeira página da API.
+    LOGGER.info(
+        "dashboard.filter_diag source=%s scanned=%s api_items=%s "
+        "interest_matched=%s final_matched=%s interests=%s",
+        source,
+        len(notices),
+        api_item_count,
+        interest_matched_count,
+        len(rows),
+        list(filters.interests or ()),
+    )
     return DashboardResult(
         items=rows,
         scanned=len(notices),
@@ -1519,6 +1710,9 @@ def _result_from_notices(
         kind_counts=count_offer_kinds(pool_for_counts),
         modality_counts=count_modalities(pool_for_counts),
         live_modality_code=applied_code,
+        api_item_count=api_item_count,
+        interest_matched_count=interest_matched_count,
+        filter_empty_reason=filter_empty_reason,
     )
 
 

@@ -2181,6 +2181,8 @@
 
   const LIVE_PNCP_MSG =
     "Consultando Portal do Governo Federal em Tempo Real...";
+  /** Hard abort do fetch — nunca deixa o spinner infinito (backend alvo ≤5s). */
+  const LIVE_FETCH_CLIENT_TIMEOUT_MS = 12000;
 
   function mayHitLivePncp() {
     const q = (els.search && els.search.value ? els.search.value : "").trim();
@@ -2190,7 +2192,16 @@
       ? els.municipality.value
       : ""
     ).trim();
-    return Boolean(q || ufs.length || stickyUf || muni);
+    // Município sozinho não força live — só termo/UF (evita hang sem critério PNCP).
+    return Boolean(q || ufs.length || stickyUf);
+  }
+
+  function stopLiveLoading() {
+    if (els.radarStatus) {
+      els.radarStatus.hidden = true;
+      els.radarStatus.className = "radar-status";
+      els.radarStatus.innerHTML = "";
+    }
   }
 
   function clearRadarMessages() {
@@ -2310,6 +2321,15 @@
     }
     bidsAbort = new AbortController();
     const signal = bidsAbort.signal;
+    let timedOutByClient = false;
+    const clientTimeout = setTimeout(() => {
+      timedOutByClient = true;
+      try {
+        bidsAbort.abort();
+      } catch {
+        /* ignore */
+      }
+    }, LIVE_FETCH_CLIENT_TIMEOUT_MS);
 
     const expectLive = mayHitLivePncp();
     if (expectLive) {
@@ -2394,7 +2414,7 @@
       }
       renderMetrics(payload);
       renderRows(lastItems);
-      if (els.radarStatus) els.radarStatus.hidden = true;
+      stopLiveLoading();
       const truncated = payload.truncated ? " · truncado" : "";
       const live =
         payload.live_fetch || payload.hydrated_from_live
@@ -2410,12 +2430,23 @@
             : "";
       const poolHint = formatPoolCounts(payload.kind_counts, payload.modality_counts);
       const poolSuffix = poolHint ? ` · ${poolHint}` : "";
+      const emptyFilter = payload.filter_empty_reason
+        ? ` · ${payload.filter_empty_reason}`
+        : "";
       setSummary(
-        `${payload.matched || lastItems.length} resultado(s)${live}${modalityHint}${truncated}${poolSuffix}`
+        `${payload.matched || lastItems.length} resultado(s)${live}${modalityHint}${truncated}${poolSuffix}${emptyFilter}`
       );
+      if (payload.filter_empty_reason && !(lastItems && lastItems.length)) {
+        if (els.body) {
+          els.body.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">${escapeHtml(
+            payload.filter_empty_reason
+          )}</td></tr>`;
+        }
+        showRadarSoft(payload.filter_empty_reason);
+      }
       if (payload.fallback_reason) {
         const soft =
-          /timeout|indispon|sqlite|cache local/i.test(
+          /timeout|indispon|sqlite|cache|PNCP/i.test(
             String(payload.fallback_reason)
           )
             ? payload.fallback_reason
@@ -2423,10 +2454,38 @@
         showRadarSoft(soft);
       }
     } catch (err) {
-      if (err && err.name === "AbortError") return;
+      if (err && err.name === "AbortError") {
+        stopLiveLoading();
+        if (!timedOutByClient) return; // abort por nova busca — silencioso
+        hasLoaded = false;
+        // Timeout do cliente: tenta cache parcial já pintado; senão aviso claro.
+        if (lastHighlights && lastHighlights.length) {
+          renderRows(lastHighlights);
+          setSummary(
+            `${lastHighlights.length} resultado(s) do cache · API do PNCP indisponível ou lenta`
+          );
+          showRadarSoft(
+            "API do PNCP indisponível no momento — exibindo dados salvos no cache."
+          );
+        } else {
+          if (els.body) {
+            els.body.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">
+              <div class="radar-empty-error">
+                <p>API do PNCP indisponível no momento — nenhum resultado no cache.</p>
+                <button type="button" class="row-cta primary gold-interactive" data-radar-retry>Tentar novamente</button>
+              </div>
+            </td></tr>`;
+          }
+          showRadarSoft(
+            "API do PNCP indisponível no momento — exibindo dados salvos no cache."
+          );
+          setSummary("PNCP indisponível");
+        }
+        return;
+      }
       hasLoaded = false;
       zeroMetrics();
-      if (els.radarStatus) els.radarStatus.hidden = true;
+      stopLiveLoading();
       if (els.body) {
         els.body.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">
           <div class="radar-empty-error">
@@ -2439,12 +2498,15 @@
       const softTimeout = /timeout|timed out|504|503|indispon/i.test(msg);
       if (softTimeout) {
         showRadarSoft(
-          `${msg} · tente de novo ou use o cache SQLite com filtros mais estreitos.`
+          "API do PNCP indisponível no momento — exibindo dados salvos no cache."
         );
       } else {
         showRadarHard(msg);
       }
       setSummary("Erro na busca");
+    } finally {
+      clearTimeout(clientTimeout);
+      stopLiveLoading();
     }
   }
 
