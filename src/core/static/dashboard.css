@@ -2819,22 +2819,33 @@ body.view-detail {
     grid-template-columns: 1fr;
   }
 
-  .detail-actions {
+  .detail-actions-top {
     flex-direction: column;
     align-items: stretch;
   }
 }
 
-/* —— Detail actions + accordion items —— */
-.detail-actions {
+/* —— Detail actions (barra horizontal no topo do dossiê) —— */
+.detail-actions,
+.detail-actions-top {
   display: flex;
   flex-wrap: wrap;
   gap: 0.55rem;
   align-items: center;
-  margin: 1.25rem 0 0.75rem;
+  margin: 1rem 0 0;
 }
 
-.detail-actions .row-cta.primary {
+.detail-actions-top {
+  padding-top: 0.85rem;
+  border-top: 1px solid color-mix(in srgb, var(--edge, #c9c2b8) 65%, transparent);
+}
+
+.detail-actions-top .row-cta {
+  flex: 0 1 auto;
+}
+
+.detail-actions .row-cta.primary,
+.detail-actions-top .row-cta.primary {
   min-width: 11rem;
 }
 

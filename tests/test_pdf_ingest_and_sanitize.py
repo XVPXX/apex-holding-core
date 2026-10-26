@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import os
 import unittest
 from decimal import Decimal
+from unittest.mock import patch
 
 from src.modules.bidding.analyzer import build_audit_prompt
 from src.modules.bidding.market_pricing import (
+    _WEB_PRICE_CACHE,
+    lookup_web_market_price,
     product_search_query,
     resolve_market_quote,
     sanitize_commercial_query,
@@ -88,6 +92,84 @@ class SanitizeCommercialQueryTests(unittest.TestCase):
         # Catálogo de webcam (~220), não HD disco (450).
         self.assertLess(quote.unit_price or Decimal("999"), Decimal("400"))
         self.assertIn("webcam", (quote.query_string or "").casefold())
+
+    def test_pilha_aa_aaa_catalog_prices(self) -> None:
+        aa = resolve_market_quote("PILHA ALCALINA AA 1.5V")
+        aaa = resolve_market_quote("PILHA ALCALINA AAA 1.5V")
+        assert aa is not None and aaa is not None
+        self.assertIsNotNone(aa.unit_price)
+        self.assertIsNotNone(aaa.unit_price)
+        self.assertLess(aa.unit_price or Decimal("99"), Decimal("20"))
+        self.assertLess(aaa.unit_price or Decimal("99"), Decimal("20"))
+        self.assertIn("pilha", (aa.query_string or "").casefold())
+        self.assertIn("pilha", (aaa.query_string or "").casefold())
+
+
+class WebMarketPricingTests(unittest.TestCase):
+    def setUp(self) -> None:
+        _WEB_PRICE_CACHE.clear()
+        self._prev_key = os.environ.get("SERPER_API_KEY")
+        self._prev_web = os.environ.get("APEX_PRICING_WEB")
+        os.environ["SERPER_API_KEY"] = "test-serper-key"
+        os.environ["APEX_PRICING_WEB"] = "1"
+
+    def tearDown(self) -> None:
+        _WEB_PRICE_CACHE.clear()
+        if self._prev_key is None:
+            os.environ.pop("SERPER_API_KEY", None)
+        else:
+            os.environ["SERPER_API_KEY"] = self._prev_key
+        if self._prev_web is None:
+            os.environ.pop("APEX_PRICING_WEB", None)
+        else:
+            os.environ["APEX_PRICING_WEB"] = self._prev_web
+
+    def test_lookup_web_market_price_from_serper_shopping(self) -> None:
+        class _Resp:
+            status_code = 200
+
+            def json(self):
+                return {
+                    "shopping": [
+                        {"title": "Kit A", "price": "R$ 159,90"},
+                        {"title": "Kit B", "extracted_price": 189.9},
+                        {"title": "Kit C", "price": "R$ 199,00"},
+                    ]
+                }
+
+        with patch(
+            "requests.post", return_value=_Resp()
+        ) as mocked:
+            price, note = lookup_web_market_price("kit teclado e mouse sem fio")
+        self.assertIsNotNone(price)
+        self.assertGreater(price or Decimal("0"), Decimal("100"))
+        self.assertIn("Serper", note)
+        mocked.assert_called()
+        # Cache hit não reconsulta a API.
+        with patch("requests.post") as mocked_again:
+            cached, _ = lookup_web_market_price("kit teclado e mouse sem fio")
+        self.assertEqual(cached, price)
+        mocked_again.assert_not_called()
+
+    def test_resolve_falls_back_to_web_when_catalog_misses(self) -> None:
+        class _Resp:
+            status_code = 200
+
+            def json(self):
+                return {
+                    "shopping": [
+                        {"title": "Toner XYZ", "price": "R$ 312,00"},
+                        {"title": "Toner XYZ 2", "extracted_price": 298.5},
+                    ]
+                }
+
+        exotic = "CARTUCHO TONER COMPATIVEL MODELO ZX-999 ULTRA RARO APEX"
+        with patch("requests.post", return_value=_Resp()):
+            quote = resolve_market_quote(exotic)
+        assert quote is not None
+        self.assertEqual(quote.source, "web")
+        self.assertIsNotNone(quote.unit_price)
+        self.assertTrue(quote.live_scrape)
 
 
 class PdfIngestTests(unittest.TestCase):

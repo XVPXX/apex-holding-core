@@ -1,10 +1,14 @@
 """Precificação de mercado por SKU/atributos — sem links genéricos de categoria.
 
-Extrai atributos técnicos do item do edital (ex.: ``SSD 500GB NVMe M.2``) e
-monta URLs de busca **específicas por produto** em KaBuM!, Amazon e Mercado Livre.
+Extrai atributos técnicos do item do edital (ex.: ``SSD 500GB NVMe M.2``),
+sanitiza nomes CATMAT (``TIPO: …``) e resolve preço unitário via:
 
-Limitação: sem scrape ao vivo; preços são referência de catálogo / Grok quando
-configurado. Sem ``XAI_API_KEY`` o fluxo degrada para heurística + URLs de busca.
+1. Catálogo local (periféricos, pilhas AA/AAA, TI, etc.)
+2. Busca web BR (Serper → Google Shopping / orgânico Kabum·ML·Amazon)
+   quando ``SERPER_API_KEY`` está setada e ``APEX_PRICING_WEB`` ≠ off
+3. Grok (opcional) + URLs de busca específicas por produto
+
+Sem chave Serper/Grok o fluxo degrada para catálogo + links de busca.
 """
 
 from __future__ import annotations
@@ -23,7 +27,7 @@ from src.modules.bidding.filters import fold_text
 
 LOGGER = logging.getLogger("src.modules.bidding.market_pricing")
 
-PricingSource = Literal["catalog", "grok", "search_url"]
+PricingSource = Literal["catalog", "grok", "search_url", "web"]
 
 # Custo unitário de referência (BRL) — chave mais específica primeiro.
 _UNIT_COST_BRL: tuple[tuple[str, Decimal], ...] = (
@@ -51,6 +55,11 @@ _UNIT_COST_BRL: tuple[tuple[str, Decimal], ...] = (
     ("webcam", Decimal("220")),
     ("hub usb", Decimal("90")),
     ("hub", Decimal("85")),
+    ("pilha alcalina aaa", Decimal("3.50")),
+    ("pilha alcalina aa", Decimal("3.20")),
+    ("pilha aaa", Decimal("3.50")),
+    ("pilha aa", Decimal("3.20")),
+    ("pilha alcalina", Decimal("3.20")),
     ("equipamento fotografico", Decimal("8500")),
     ("camera fotografica", Decimal("6500")),
     ("camera mirrorless", Decimal("5200")),
@@ -117,6 +126,7 @@ _FAMILY = re.compile(
     r"kits?\s+(?:de\s+)?teclado(?:\s+e\s+mouse)?|"
     r"teclados?(?:\s+mec[aâ]nicos?)?|mouses?(?:\s+gamer)?|"
     r"webcams?|hubs?(?:\s+usb)?|"
+    r"pilhas?(?:\s+alcalinas?)?(?:\s+aaa|\s+aa)?|"
     r"ssds?|(?<!full )(?<!full)hds?|discos?\s+r[ií]gidos?|hard\s+disks?|"
     r"notebooks?|computadores?|desktops?|all[-\s]?in[-\s]?ones?|"
     r"nobreaks?|no[-\s]?breaks?|impressoras?(?:\s+multifuncionais?)?|"
@@ -165,7 +175,14 @@ _FOCAL_MM = re.compile(
     re.IGNORECASE,
 )
 
-_LIVE_SCRAPE_AVAILABLE = False  # documentado: sem scraper de preço ao vivo
+_LIVE_SCRAPE_AVAILABLE = True  # Serper/Google Shopping quando SERPER_API_KEY está setada
+_SERPER_SHOPPING_URL = "https://google.serper.dev/shopping"
+_SERPER_SEARCH_URL = "https://google.serper.dev/search"
+_PRICE_RE = re.compile(
+    r"(?:r\$\s*)?(\d{1,3}(?:\.\d{3})*,\d{2}|\d+(?:[.,]\d{2}))",
+    re.IGNORECASE,
+)
+_WEB_PRICE_CACHE: dict[str, Decimal | None] = {}
 
 
 class ProductAttributes(BaseModel):
@@ -435,9 +452,8 @@ def resolve_market_quote(
     grok_client: Any | None = None,
     use_grok: bool | None = None,
 ) -> MarketPriceQuote | None:
-    """Resolve cotação: atributos → catálogo (+ Grok opcional) → URLs de busca.
+    """Resolve cotação: atributos → catálogo → Serper/web → Grok → URLs.
 
-    Sem scrape ao vivo. Sem API key Grok, usa só heurística/catálogo.
     Aceita descrição oficial longa do PNCP (ex. cartão 128GB, lente 50mm).
     Sempre sanitiza CATMAT antes da busca (nome comercial limpo).
     """
@@ -463,19 +479,28 @@ def resolve_market_quote(
 
     source: PricingSource = "catalog" if price is not None else "search_url"
     note_bits = [
-        "Sem scrape ao vivo: URLs são buscas estruturadas com a query do produto "
-        "(não páginas de categoria)."
+        "URLs de busca por query sanitizada do produto (não páginas de categoria)."
     ]
+    live = False
     if cleaned and fold_text(cleaned) != fold_text(item_text or ""):
         note_bits.append(f"Query sanitizada CATMAT → «{cleaned}».")
 
+    # Busca web BR (Serper/Google Shopping) quando catálogo não cobre o SKU.
+    if price is None and _web_pricing_enabled():
+        web_price, web_note = lookup_web_market_price(query)
+        if web_price is not None:
+            price = web_price
+            source = "web"
+            live = True
+            note_bits.append(web_note or "Preço via Google Shopping BR (Serper).")
+
     want_grok = _resolve_use_grok(use_grok)
-    if want_grok and grok_client is not None:
+    if price is None and want_grok and grok_client is not None:
         grok_price, grok_label = _grok_reference_price(probe, grok_client)
         if grok_price is not None:
             price = grok_price
             source = "grok"
-            note_bits.append("Preço de referência assistido por Grok.")
+            note_bits.append("Preço de referência assistido por Grok (mercado BR).")
             if grok_label:
                 query = grok_label
 
@@ -486,9 +511,9 @@ def resolve_market_quote(
             query_string=query,
             sources=links,
             source="search_url",
-            live_scrape=_LIVE_SCRAPE_AVAILABLE,
+            live_scrape=live,
             note=" ".join(note_bits)
-            + " Catálogo sem preço para esta família; links de busca disponíveis.",
+            + " Sem preço de catálogo/web; links de busca disponíveis.",
         )
 
     return MarketPriceQuote(
@@ -496,9 +521,155 @@ def resolve_market_quote(
         query_string=query,
         sources=links,
         source=source,
-        live_scrape=_LIVE_SCRAPE_AVAILABLE,
+        live_scrape=live or _web_pricing_enabled(),
         note=" ".join(note_bits),
     )
+
+
+def _web_pricing_enabled() -> bool:
+    flag = (os.getenv("APEX_PRICING_WEB") or "1").strip().casefold()
+    if flag in {"0", "false", "no", "off"}:
+        return False
+    return bool((os.getenv("SERPER_API_KEY") or "").strip())
+
+
+def lookup_web_market_price(query: str) -> tuple[Decimal | None, str]:
+    """Consulta Serper (Google Shopping BR) e devolve preço unitário mediano."""
+    q = _WS.sub(" ", (query or "").strip())
+    if not q:
+        return None, ""
+    cache_key = fold_text(q)
+    if cache_key in _WEB_PRICE_CACHE:
+        cached = _WEB_PRICE_CACHE[cache_key]
+        if cached is None:
+            return None, "Cache web sem preço para esta query."
+        return cached, "Preço web em cache (Serper/Google Shopping BR)."
+
+    api_key = (os.getenv("SERPER_API_KEY") or "").strip()
+    if not api_key:
+        _WEB_PRICE_CACHE[cache_key] = None
+        return None, ""
+
+    prices = _serper_shopping_prices(q, api_key=api_key)
+    if not prices:
+        prices = _serper_organic_prices(q, api_key=api_key)
+    if not prices:
+        _WEB_PRICE_CACHE[cache_key] = None
+        return None, "Serper não retornou preço utilizável."
+
+    prices.sort()
+    mid = prices[len(prices) // 2]
+    _WEB_PRICE_CACHE[cache_key] = mid
+    return mid, (
+        f"Preço mediana Google Shopping BR (Serper) entre {len(prices)} oferta(s)."
+    )
+
+
+def _serper_shopping_prices(query: str, *, api_key: str) -> list[Decimal]:
+    import requests
+
+    try:
+        response = requests.post(
+            _SERPER_SHOPPING_URL,
+            headers={
+                "X-API-KEY": api_key,
+                "Content-Type": "application/json",
+            },
+            json={"q": query, "gl": "br", "hl": "pt-br", "num": 10},
+            timeout=12,
+        )
+        if response.status_code >= 400:
+            LOGGER.info(
+                "market_pricing.serper_shopping_http status=%s", response.status_code
+            )
+            return []
+        payload = response.json()
+    except Exception as exc:  # noqa: BLE001
+        LOGGER.info("market_pricing.serper_shopping_failed error=%s", exc)
+        return []
+
+    prices: list[Decimal] = []
+    for row in payload.get("shopping") or []:
+        if not isinstance(row, dict):
+            continue
+        raw = row.get("price") or row.get("extracted_price") or row.get("priceStr")
+        parsed = _parse_brl_price(raw)
+        if parsed is not None and Decimal("1") <= parsed <= Decimal("200000"):
+            prices.append(parsed)
+    return prices
+
+
+def _serper_organic_prices(query: str, *, api_key: str) -> list[Decimal]:
+    """Fallback: snippets orgânicos com 'R$ …' (Kabum/ML/Amazon)."""
+    import requests
+
+    try:
+        response = requests.post(
+            _SERPER_SEARCH_URL,
+            headers={
+                "X-API-KEY": api_key,
+                "Content-Type": "application/json",
+            },
+            json={
+                "q": f"{query} preço site:kabum.com.br OR site:mercadolivre.com.br OR site:amazon.com.br",
+                "gl": "br",
+                "hl": "pt-br",
+                "num": 8,
+            },
+            timeout=12,
+        )
+        if response.status_code >= 400:
+            return []
+        payload = response.json()
+    except Exception as exc:  # noqa: BLE001
+        LOGGER.info("market_pricing.serper_search_failed error=%s", exc)
+        return []
+
+    prices: list[Decimal] = []
+    for row in payload.get("organic") or []:
+        if not isinstance(row, dict):
+            continue
+        blob = " ".join(
+            str(row.get(key) or "") for key in ("title", "snippet", "description")
+        )
+        for match in _PRICE_RE.finditer(blob):
+            parsed = _parse_brl_price(match.group(1))
+            if parsed is not None and Decimal("1") <= parsed <= Decimal("200000"):
+                prices.append(parsed)
+                break
+    return prices
+
+
+def _parse_brl_price(raw: object) -> Decimal | None:
+    if raw is None:
+        return None
+    if isinstance(raw, (int, float, Decimal)):
+        try:
+            value = Decimal(str(raw))
+        except Exception:  # noqa: BLE001
+            return None
+        return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) if value > 0 else None
+    text = str(raw).strip()
+    if not text:
+        return None
+    match = _PRICE_RE.search(text.replace("R$", "R$ "))
+    if not match:
+        # número puro
+        cleaned = text.replace("R$", "").strip()
+    else:
+        cleaned = match.group(1)
+    cleaned = cleaned.strip()
+    if "," in cleaned and "." in cleaned:
+        cleaned = cleaned.replace(".", "").replace(",", ".")
+    elif "," in cleaned:
+        cleaned = cleaned.replace(",", ".")
+    try:
+        value = Decimal(cleaned)
+    except Exception:  # noqa: BLE001
+        return None
+    if value <= 0:
+        return None
+    return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 def is_category_url(url: str) -> bool:
@@ -682,6 +853,11 @@ def _catalog_from_free_text(item_text: str) -> Decimal | None:
         "webcam",
         "hub usb",
         "hub",
+        "pilha alcalina aaa",
+        "pilha alcalina aa",
+        "pilha aaa",
+        "pilha aa",
+        "pilha alcalina",
         "monitor",
         "cartao de memoria",
         "leitor de cartao",
@@ -724,6 +900,18 @@ def _normalize_family(raw: str) -> str:
         "hub usb": "hub",
         "hubs": "hub",
         "hub": "hub",
+        "pilhas alcalinas aaa": "pilha alcalina aaa",
+        "pilha alcalina aaa": "pilha alcalina aaa",
+        "pilhas alcalinas aa": "pilha alcalina aa",
+        "pilha alcalina aa": "pilha alcalina aa",
+        "pilhas aaa": "pilha aaa",
+        "pilha aaa": "pilha aaa",
+        "pilhas aa": "pilha aa",
+        "pilha aa": "pilha aa",
+        "pilhas alcalinas": "pilha alcalina",
+        "pilha alcalina": "pilha alcalina",
+        "pilhas": "pilha alcalina",
+        "pilha": "pilha alcalina",
         "ssds": "ssd",
         "ssd": "ssd",
         "hds": "hd",
@@ -810,15 +998,17 @@ def _grok_reference_price(
 ) -> tuple[Decimal | None, str | None]:
     """Pede a Grok atributos + preço de referência; falha graciosa."""
     system = (
-        "Você extrai atributos técnicos de itens de edital de TI no Brasil e "
-        "estima o menor preço de referência em reais (KaBuM!, Amazon BR, Mercado Livre). "
+        "Você estima preço de mercado brasileiro para SKUs de edital "
+        "(KaBuM!, Amazon BR, Mercado Livre, Magazine Luiza). "
+        "Use o nome comercial limpo (não o CATMAT burocrático). "
         "Responda SOMENTE JSON: "
         '{"query":"string produto específico","unit_price_brl":number}.'
     )
     prompt = (
-        "Item do edital:\n"
+        "SKU sanitizado / item do edital:\n"
         f"{item_text[:800]}\n\n"
-        "Extraia a query completa (ex.: 'SSD 500GB NVMe M.2') e um preço unitário BRL."
+        "Devolva a query de busca comercial (ex.: 'kit teclado e mouse sem fio', "
+        "'pilha alcalina AA') e o preço unitário médio atual em BRL."
     )
     try:
         completion = client.complete(

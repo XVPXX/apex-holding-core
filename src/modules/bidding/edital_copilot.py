@@ -234,17 +234,6 @@ def process_edital_analysis(
                     arbitration = panel_to_dict(local_panel)
                 else:
                     arbitration = panel_to_dict(panel)
-                cache = db_cache if db_cache is not None else _safe_db_cache()
-                if cache is not None and hasattr(cache, "save_grok_audit"):
-                    try:
-                        cache.save_grok_audit(  # type: ignore[attr-defined]
-                            notice.control_number,
-                            audit.model_dump(mode="json"),
-                        )
-                    except Exception as exc:  # pragma: no cover
-                        LOGGER.warning(
-                            "copilot.audit_cache_write_failed error=%s", exc
-                        )
         except GrokError as exc:
             grok_error = str(exc)
             LOGGER.warning("copilot.grok_failed error=%s", exc)
@@ -265,6 +254,27 @@ def process_edital_analysis(
     )
     if arbitration:
         detail = detail.model_copy(update={"arbitration": arbitration})
+
+    # Persiste dossiê local (PDF + itens + arbitragem) para auditorias sem PNCP.
+    cache = db_cache if db_cache is not None else _safe_db_cache()
+    if cache is not None:
+        try:
+            items_payload = [
+                item.model_dump(mode="json") for item in (official_items or [])
+            ]
+            cache.save_edital_dossier(
+                notice.control_number,
+                pdf_text=pdf_result.text if pdf_result.analyzed else "",
+                pdf_attachment_title=pdf_result.attachment_title,
+                pdf_analyzed=pdf_result.analyzed,
+                pdf_error=None if pdf_result.analyzed else pdf_result.error,
+                official_items=items_payload,
+                arbitration=arbitration,
+                audit=audit.model_dump(mode="json") if audit is not None else None,
+            )
+            cache.upsert_notices([notice])
+        except Exception as exc:  # pragma: no cover
+            LOGGER.warning("copilot.dossier_cache_write_failed error=%s", exc)
 
     return CopilotProcessResult(
         control_number=notice.control_number,

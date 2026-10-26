@@ -449,8 +449,38 @@ def _load_official_items(
     control_number: str,
     *,
     pncp_client: PncpClient | None = None,
+    db_cache: BiddingDbCache | None = None,
 ) -> list[PncpLotItem] | None:
-    """Busca itens oficiais PNCP; falha graciosa (None) se controle inválido/rede."""
+    """Itens oficiais: dossiê SQLite primeiro; PNCP só se faltar (soft-fail)."""
+    cache = db_cache if db_cache is not None else _default_db_cache()
+    if cache is not None:
+        try:
+            dossier = cache.get_edital_dossier(control_number)
+        except Exception as exc:  # pragma: no cover
+            LOGGER.debug(
+                "dashboard.dossier_items_skip control=%s error=%s",
+                control_number,
+                exc,
+            )
+            dossier = None
+        if dossier:
+            raw_items = dossier.get("official_items") or []
+            if isinstance(raw_items, list) and raw_items:
+                try:
+                    parsed_items = [
+                        PncpLotItem.model_validate(row)
+                        for row in raw_items
+                        if isinstance(row, dict)
+                    ]
+                    if parsed_items:
+                        return parsed_items
+                except Exception as exc:  # pragma: no cover
+                    LOGGER.debug(
+                        "dashboard.dossier_items_invalid control=%s error=%s",
+                        control_number,
+                        exc,
+                    )
+
     if parse_control_number(control_number) is None:
         return None
     client = pncp_client or PncpClient(use_cache=True)

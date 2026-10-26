@@ -695,10 +695,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self._send_json(body)
 
     def _handle_audit(self) -> None:
-        """Analisar Margem: arbitrage local + Grok JSON estruturado (503 sem chave)."""
+        """Analisar Margem: arbitrage local + Grok JSON estruturado (503 sem chave).
+
+        Prefere dossiê/SQLite local (PDF + itens já gravados pelo Copiloto) para
+        evitar falhas síncronas «Falha de conexão com o servidor público do PNCP».
+        """
         payload = self._read_json_body()
         notice = notice_from_audit_payload(payload)
         market = _optional_decimal(payload.get("market_estimate"))
+        prefer_local = bool(payload.get("prefer_local", True))
         try:
             client = self._build_grok()
         except SettingsError as exc:
@@ -713,44 +718,110 @@ class DashboardHandler(BaseHTTPRequestHandler):
             )
             return
 
-        # Local arbitration first (official items when available).
         local_panel = None
         local_margin = None
         local_cost = market
         local_viability = ""
         arb_summary = ""
-        pdf_text = ""
-        pdf_title = ""
-        pdf_analyzed = False
-        pdf_error = None
+        pdf_text = str(payload.get("pdf_text") or "").strip()
+        pdf_title = str(payload.get("pdf_attachment_title") or "").strip()
+        pdf_analyzed = bool(payload.get("pdf_analyzed")) and bool(pdf_text)
+        pdf_error = str(payload.get("pdf_error") or "").strip() or None
+        official_items = None
+        dossier_source = "payload"
+
+        # 1) Dossiê SQLite (PDF/itens/arbitragem) — sem rede.
         try:
-            official_items = None
-            client_pncp = None
+            from src.modules.bidding.db_cache import BiddingDbCache
+            from src.modules.bidding.pncp_client import PncpLotItem
+
+            cache = BiddingDbCache()
+            cached_notice = cache.get_by_control(notice.control_number)
+            if cached_notice is not None:
+                # Completa campos vazios do payload com o cache local.
+                updates = {}
+                if not (notice.object_text or "").strip() and cached_notice.object_text:
+                    updates["object_text"] = cached_notice.object_text
+                if not (notice.agency_name or "").strip() and cached_notice.agency_name:
+                    updates["agency_name"] = cached_notice.agency_name
+                if not (notice.uf or "").strip() and cached_notice.uf:
+                    updates["uf"] = cached_notice.uf
+                if notice.estimated_value is None and cached_notice.estimated_value is not None:
+                    updates["estimated_value"] = cached_notice.estimated_value
+                if updates:
+                    notice = notice.model_copy(update=updates)
+
+            dossier = cache.get_edital_dossier(notice.control_number)
+            if dossier:
+                dossier_source = "sqlite"
+                if not pdf_text and dossier.get("pdf_text"):
+                    pdf_text = str(dossier["pdf_text"])
+                    pdf_title = str(dossier.get("pdf_attachment_title") or pdf_title)
+                    pdf_analyzed = bool(dossier.get("pdf_analyzed")) and bool(pdf_text)
+                    pdf_error = dossier.get("pdf_error")
+                raw_items = dossier.get("official_items") or []
+                if isinstance(raw_items, list) and raw_items:
+                    try:
+                        official_items = [
+                            PncpLotItem.model_validate(row)
+                            for row in raw_items
+                            if isinstance(row, dict)
+                        ]
+                    except Exception as exc:  # pragma: no cover
+                        LOGGER.debug("audit.dossier_items_invalid error=%s", exc)
+        except Exception as exc:  # pragma: no cover
+            LOGGER.debug("audit.local_dossier_skip error=%s", exc)
+
+        # 2) PNCP ao vivo só quando o cliente NÃO pediu local-only.
+        # prefer_local=True (padrão da UI) evita «Falha de conexão com o
+        # servidor público do PNCP» na auditoria — usa só payload + SQLite.
+        if not prefer_local:
             try:
                 from src.modules.bidding.pncp_client import parse_control_number
 
                 parsed = parse_control_number(notice.control_number)
                 if parsed is not None:
                     client_pncp = self.pncp_client or PncpClient(use_cache=True)
-                    official_items = client_pncp.consultar_itens(notice.control_number)
-                    try:
-                        from src.modules.bidding.pdf_ingest import ingest_reference_pdf
+                    if official_items is None:
+                        try:
+                            official_items = client_pncp.consultar_itens(
+                                notice.control_number
+                            )
+                        except (PncpConnectionError, PncpRateLimitError, PncpError) as exc:
+                            LOGGER.info(
+                                "audit.itens_pncp_soft_fail error=%s", exc
+                            )
+                    if not pdf_text:
+                        try:
+                            from src.modules.bidding.pdf_ingest import (
+                                ingest_reference_pdf,
+                            )
 
-                        attachments = client_pncp.consultar_arquivos(
-                            notice.control_number
-                        )
-                        pdf_result = ingest_reference_pdf(
-                            attachments,
-                            session=getattr(client_pncp, "_session", None),
-                        )
-                        pdf_analyzed = pdf_result.analyzed
-                        pdf_text = pdf_result.text if pdf_result.analyzed else ""
-                        pdf_title = pdf_result.attachment_title
-                        pdf_error = None if pdf_result.analyzed else pdf_result.error
-                    except Exception as exc:  # pragma: no cover - soft
-                        LOGGER.debug("audit.pdf_ingest_skip error=%s", exc)
-            except Exception as exc:  # pragma: no cover - soft
-                LOGGER.debug("audit.official_items_skip error=%s", exc)
+                            attachments = client_pncp.consultar_arquivos(
+                                notice.control_number
+                            )
+                            pdf_result = ingest_reference_pdf(
+                                attachments,
+                                session=getattr(client_pncp, "_session", None),
+                            )
+                            if pdf_result.analyzed:
+                                pdf_analyzed = True
+                                pdf_text = pdf_result.text
+                                pdf_title = pdf_result.attachment_title
+                                pdf_error = None
+                                dossier_source = "live"
+                            else:
+                                pdf_error = pdf_result.error
+                        except (PncpConnectionError, PncpRateLimitError, PncpError) as exc:
+                            LOGGER.info("audit.pdf_pncp_soft_fail error=%s", exc)
+                            if pdf_error is None:
+                                pdf_error = (
+                                    "PNCP indisponível — usando só dados locais."
+                                )
+            except Exception as exc:  # pragma: no cover
+                LOGGER.debug("audit.pncp_skip error=%s", exc)
+
+        try:
             local_panel = build_arbitration_panel(
                 notice,
                 market_estimate=market,
@@ -770,6 +841,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             arb_summary = (
                 f"viabilidade={local_panel.viability_label}; "
                 f"margem_lote={local_margin}; custo={local_cost}; "
+                f"fonte_dossie={dossier_source}; "
                 + "; ".join(line_bits)
             )
         except Exception as exc:
@@ -783,7 +855,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 local_margin_pct=local_margin,
                 local_cost=local_cost,
                 arbitration_summary=arb_summary,
-                pdf_text=pdf_text,
+                pdf_text=pdf_text if pdf_analyzed else "",
                 pdf_attachment_title=pdf_title,
                 pdf_analyzed=pdf_analyzed,
                 pdf_error=pdf_error,
@@ -808,9 +880,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if audit.ok:
             panel = arbitration_from_audit(notice, audit)
             if local_panel is not None and local_panel.line_items:
-                # Prefer local line breakdown when available
                 merged = panel_to_dict(local_panel)
-                # Overlay Grok-enriched fields on the response root; keep panel local.
                 body["arbitration"] = merged
             else:
                 body["arbitration"] = panel_to_dict(panel)
@@ -820,6 +890,22 @@ class DashboardHandler(BaseHTTPRequestHandler):
             )
             body["arbitration"] = panel_to_dict(panel)
         body["unified"] = True
+        body["dossier_source"] = dossier_source
+        # Regrava dossiê local após auditoria bem-sucedida.
+        try:
+            from src.modules.bidding.db_cache import BiddingDbCache
+
+            BiddingDbCache().save_edital_dossier(
+                notice.control_number,
+                pdf_text=pdf_text if pdf_analyzed else "",
+                pdf_attachment_title=pdf_title,
+                pdf_analyzed=pdf_analyzed,
+                pdf_error=pdf_error,
+                arbitration=body.get("arbitration") or {},
+                audit=body,
+            )
+        except Exception as exc:  # pragma: no cover
+            LOGGER.debug("audit.dossier_persist_skip error=%s", exc)
         status = 200 if audit.ok else 502
         self._send_json(body, status=status)
 

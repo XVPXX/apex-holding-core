@@ -55,6 +55,36 @@
             <dd id="detail-status">—</dd>
           </div>
         </dl>
+
+        <section class="detail-actions detail-actions-top" aria-label="Ações do edital">
+          <button type="button" class="row-cta primary gold-interactive" id="favorite-btn">
+            Adicionar às Favoritas
+          </button>
+          <button
+            type="button"
+            class="row-cta secondary"
+            id="pipeline-add-btn"
+            hidden
+            title="Disponível após favoritar"
+          >
+            Enviar ao Pipeline
+          </button>
+          <a
+            id="pncp-link"
+            class="row-cta secondary"
+            href="#"
+            target="_blank"
+            rel="noopener noreferrer"
+            hidden
+          >
+            Abrir no PNCP
+          </a>
+          <button type="button" class="row-cta secondary" id="audit-btn">
+            Auditar Edital &amp; Margem
+          </button>
+        </section>
+        <p id="pipeline-status" class="dispatch-status" hidden aria-live="polite"></p>
+        <p id="quotes-status" class="dispatch-status" hidden aria-live="polite"></p>
       </header>
 
       <p id="pdf-tr-badge" class="pdf-tr-badge" hidden aria-live="polite">
@@ -107,81 +137,29 @@
               <tbody id="arb-items-tbody"></tbody>
             </table>
           </div>
-          <div class="arb-accordion" id="arb-lines" role="list"></div>
-
           <details class="arb-sources-block">
             <summary>Fontes de mercado (busca por produto)</summary>
             <ul class="arb-sources" id="arb-sources"></ul>
             <p class="arb-disclaimer">
-              Links de busca derivados da descrição oficial — KaBuM!, Amazon,
-              Mercado Livre. Sem scrape ao vivo.
+              Preços via catálogo local e busca web (Serper/Google Shopping BR)
+              sobre o nome comercial sanitizado. Links KaBuM!, Amazon e Mercado Livre.
             </p>
           </details>
         </div>
       </section>
 
-      <section class="detail-actions" aria-label="Ações do edital">
-        <button type="button" class="row-cta primary gold-interactive" id="favorite-btn">
-          Adicionar às Favoritas
-        </button>
-        <button
-          type="button"
-          class="row-cta secondary"
-          id="pipeline-add-btn"
-          hidden
-          title="Disponível após favoritar"
-        >
-          Enviar ao Pipeline
-        </button>
-        <a
-          id="pncp-link"
-          class="row-cta secondary"
-          href="#"
-          target="_blank"
-          rel="noopener noreferrer"
-          hidden
-        >
-          Abrir no PNCP
-        </a>
-        <button type="button" class="row-cta secondary" id="audit-btn">
-          Auditar Edital &amp; Margem
-        </button>
-      </section>
-      <p id="pipeline-status" class="dispatch-status" hidden aria-live="polite"></p>
-      <p id="quotes-status" class="dispatch-status" hidden aria-live="polite"></p>
-
-      <details class="detail-secondary glass" id="detail-secondary">
-        <summary>Dados complementares do edital</summary>
-        <div class="secondary-grid">
-          <div>
-            <h3>Prazos &amp; modalidade</h3>
-            <dl class="kv">
-              <div>
-                <dt>Abertura</dt>
-                <dd id="detail-open">—</dd>
-              </div>
-              <div>
-                <dt>Modalidade</dt>
-                <dd id="detail-modality">—</dd>
-              </div>
-              <div>
-                <dt>Logística</dt>
-                <dd id="detail-logistics">—</dd>
-              </div>
-            </dl>
-          </div>
-          <div>
-            <h3>Objeto completo</h3>
-            <p id="detail-object" class="object-full">—</p>
-            <p id="detail-complement" class="muted" hidden></p>
-          </div>
-        </div>
-      </details>
+      <!-- Campos ocultos ainda lidos pelo JS legado (sem seção visual). -->
+      <span id="detail-open" hidden>—</span>
+      <span id="detail-modality" hidden>—</span>
+      <span id="detail-logistics" hidden></span>
+      <span id="detail-object" hidden>—</span>
+      <span id="detail-complement" hidden></span>
+      <div id="arb-lines" hidden></div>
 
       <section class="audit-panel-inline" id="audit-panel" hidden>
         <header>
           <p class="audit-kicker">Auditoria Grok</p>
-          <h2>Margem &amp; riscos</h2>
+          <h2>Prazos do TR, exigências e riscos</h2>
         </header>
         <div id="audit-body">
           <p class="empty">Preparando análise…</p>

@@ -368,58 +368,12 @@
   }
 
   function renderItemAccordion(lines) {
-    if (!els.arbLines) return;
+    // Tabela oficial (Qtd | R$ Órgão | R$ Mercado | Margem Real) é a fonte visual.
     renderItemsTable(lines);
-    if (!lines.length) {
-      els.arbLines.innerHTML = "";
-      return;
-    }
-    els.arbLines.innerHTML = lines
-      .map((item, idx) => {
-        const name = itemDisplayName(item);
-        const short = truncate(name, 110);
-        const qty = item.quantity != null ? item.quantity : "—";
-        const organUnit = money(
-          item.organ_unit_estimate != null
-            ? item.organ_unit_estimate
-            : item.estimated_unit_value
-        );
-        const organTotal = money(
-          item.organ_line_total != null
-            ? item.organ_line_total
-            : item.estimated_line_value
-        );
-        const marketUnit = money(item.unit_cost);
-        const marketTotal = money(item.line_total);
-        const mPct = pct(item.margin_pct);
-        const proportional = item.cost_basis === "proportional";
-        const estimateBadge = proportional
-          ? `<p class="arb-cost-estimate-flag">[Custo Estimado por Proporção de Mercado]</p>`
-          : "";
-        const open = idx === 0 ? " open" : "";
-        return `<details class="arb-item${proportional ? " is-estimated" : ""}" role="listitem"${open}>
-          <summary>
-            <span class="arb-item-title" title="${escapeHtml(name)}">${escapeHtml(short)}</span>
-            <span class="arb-item-meta">${escapeHtml(String(qty))} · margem ${escapeHtml(mPct)}${
-              proportional ? " · estimado" : ""
-            }</span>
-          </summary>
-          <div class="arb-item-body">
-            <p class="arb-item-full">${escapeHtml(name)}</p>
-            ${estimateBadge}
-            <dl class="arb-item-kpis">
-              <div><dt>Qtd</dt><dd>${escapeHtml(String(qty))}</dd></div>
-              <div><dt>R$ Órgão</dt><dd>${escapeHtml(organUnit)}</dd></div>
-              <div><dt>Total órgão</dt><dd>${escapeHtml(organTotal)}</dd></div>
-              <div><dt>R$ Mercado</dt><dd>${escapeHtml(marketUnit)}</dd></div>
-              <div><dt>Total mercado</dt><dd>${escapeHtml(marketTotal)}</dd></div>
-              <div><dt>Margem Real (%)</dt><dd>${escapeHtml(mPct)}</dd></div>
-            </dl>
-          </div>
-        </details>`;
-      })
-      .join("");
   }
+
+  /** @type {object | null} */
+  let copilotStashMeta = null;
 
   function setQuotesStatus(message, kind) {
     if (!els.quotesStatus) return;
@@ -645,21 +599,32 @@
     els.auditPanel.hidden = false;
     els.auditBody.innerHTML = '<p class="empty">Consultando Grok…</p>';
     try {
+      const body = {
+        control_number: notice.control_number,
+        object_text: notice.object_text,
+        complementary_info: notice.complementary_info,
+        agency_name: notice.agency_name,
+        uf: notice.uf,
+        modality_name: notice.modality_name,
+        status_name: notice.status_name,
+        estimated_value: notice.estimated_value,
+        source_url: notice.source_url,
+        matched_terms: notice.matched_terms || [],
+        // Preferir dossiê/SQLite local — evita falha síncrona no PNCP.
+        prefer_local: true,
+      };
+      if (arbitration && arbitration.estimated_acquisition_cost != null) {
+        body.market_estimate = arbitration.estimated_acquisition_cost;
+      }
+      if (copilotStashMeta) {
+        body.pdf_analyzed = !!copilotStashMeta.pdf_analyzed;
+        body.pdf_attachment_title = copilotStashMeta.pdf_attachment_title || "";
+        if (copilotStashMeta.pdf_error) body.pdf_error = copilotStashMeta.pdf_error;
+      }
       const response = await fetch("/api/audit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          control_number: notice.control_number,
-          object_text: notice.object_text,
-          complementary_info: notice.complementary_info,
-          agency_name: notice.agency_name,
-          uf: notice.uf,
-          modality_name: notice.modality_name,
-          status_name: notice.status_name,
-          estimated_value: notice.estimated_value,
-          source_url: notice.source_url,
-          matched_terms: notice.matched_terms || [],
-        }),
+        body: JSON.stringify(body),
       });
       const payload = await response.json();
       if (response.status === 503 || payload.ok === false) {
@@ -727,18 +692,26 @@
 
   function applyCopilotStash(stash) {
     if (!stash) return;
+    copilotStashMeta = {
+      pdf_analyzed: !!(
+        stash.pdf_analyzed ||
+        (stash.audit && stash.audit.pdf_analyzed)
+      ),
+      pdf_attachment_title:
+        stash.pdf_attachment_title ||
+        (stash.audit && stash.audit.pdf_attachment_title) ||
+        "",
+      pdf_error: stash.pdf_error || (stash.audit && stash.audit.pdf_error) || null,
+      prefer_local: true,
+    };
     if (els.backLink) {
       els.backLink.href = "/analise";
       els.backLink.textContent = "← Voltar à Análise de Edital";
     }
-    const pdfOk =
-      !!stash.pdf_analyzed ||
-      !!(stash.audit && stash.audit.pdf_analyzed);
-    const pdfTitle =
-      stash.pdf_attachment_title ||
-      (stash.audit && stash.audit.pdf_attachment_title) ||
-      "";
-    setPdfTrBadge(pdfOk, pdfTitle);
+    setPdfTrBadge(
+      copilotStashMeta.pdf_analyzed,
+      copilotStashMeta.pdf_attachment_title
+    );
     if (stash.arbitration) {
       renderArbitration(stash.arbitration);
     }
