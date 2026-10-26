@@ -4,7 +4,7 @@ Mantém a API pública do painel; a margem é **sempre** item-a-item::
 
     Margem = ((Valor_Estimado_Item - Custo_Mercado_Item) / Valor_Estimado_Item) * 100
 
-Fontes de mercado são URLs de busca com query do produto (nunca categoria genérica).
+Fontes de mercado: **1 link vencedor por SKU** (Shopping/web via SerpAPI).
 """
 
 from __future__ import annotations
@@ -80,10 +80,12 @@ class MarketLineItem(BaseModel):
     organ_unit_estimate: Decimal | None = None
     organ_line_total: Decimal | None = None
     item_number: int = 0
+    budget_secret: bool = False
+    winner_source: MarketSourceRef | None = None
 
 
 class MarketSourceRef(BaseModel):
-    """Fonte de mercado: busca específica do produto (não categoria genérica)."""
+    """Oferta vencedora de mercado (1 link por SKU)."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -92,9 +94,13 @@ class MarketSourceRef(BaseModel):
     unit_price_estimate: Decimal
     url: str
     note: str = (
-        "Catálogo de referência Apex — busca estruturada por query do produto "
-        "(sem scrape ao vivo; não é página de categoria genérica)."
+        "Menor preço confiável — busca ampliada (Shopping/web B2B), "
+        "sem lista fixa de marketplaces B2C."
     )
+
+
+# Forward ref on MarketLineItem.winner_source.
+MarketLineItem.model_rebuild()
 
 
 class MarketEstimate(BaseModel):
@@ -123,6 +129,11 @@ class ArbitrationPanel(BaseModel):
     market_sources: tuple[MarketSourceRef, ...] = Field(default_factory=tuple)
     note: str = ""
     priced_estimated_total: Decimal | None = None
+    budget_secret: bool = False
+    target_margin_pct: Decimal | None = None
+    suggested_bid_value: Decimal | None = None
+    object_nature: str = "goods"
+    skip_goods_cogs: bool = False
 
 
 def unit_cost_for_product(product: str) -> Decimal | None:
@@ -137,7 +148,7 @@ def unit_cost_for_product(product: str) -> Decimal | None:
 
 
 def market_sources_for_product(product_key: str) -> list[MarketSourceRef]:
-    """Lista fontes de busca específica (Kabum / ML / Amazon) para um produto."""
+    """Retorna no máximo 1 oferta vencedora para o produto."""
     quote = resolve_market_quote(product_key)
     if quote is None:
         attrs = extract_product_attributes(product_key)
@@ -145,13 +156,19 @@ def market_sources_for_product(product_key: str) -> list[MarketSourceRef]:
             return []
         links = build_product_search_links(attrs)
         price = unit_cost_for_family(attrs.product_family) or Decimal("0")
-        return [_link_to_ref(link, attrs.product_family, price) for link in links]
+        refs = [
+            _link_to_ref(link, attrs.product_family, price)
+            for link in links
+            if not is_category_url(link.url)
+        ]
+        return refs[:1]
     price = quote.unit_price or Decimal("0")
-    return [
+    refs = [
         _link_to_ref(link, quote.query_string, price)
         for link in quote.sources
         if not is_category_url(link.url)
     ]
+    return refs[:1]
 
 
 def estimate_acquisition_cost(
@@ -214,6 +231,11 @@ def build_arbitration_panel(
         market_sources=market_sources,
         note=note,
         priced_estimated_total=result.priced_estimated_total,
+        budget_secret=bool(getattr(result, "budget_secret", False)),
+        target_margin_pct=getattr(result, "target_margin_pct", None),
+        suggested_bid_value=getattr(result, "suggested_bid_value", None),
+        object_nature=str(getattr(result, "object_nature", "goods") or "goods"),
+        skip_goods_cogs=bool(getattr(result, "skip_goods_cogs", False)),
     )
 
 
@@ -260,14 +282,33 @@ def arbitration_from_audit(notice: BiddingNotice, audit: EditalAudit) -> Arbitra
 
 def panel_to_dict(panel: ArbitrationPanel) -> dict:
     """Serialização JSON-friendly para a API / UI."""
+    secret = bool(getattr(panel, "budget_secret", False))
+
+    def _src_dict(src: MarketSourceRef | None) -> dict | None:
+        if src is None:
+            return None
+        return {
+            "product_key": src.product_key,
+            "store_name": src.store_name,
+            "unit_price_estimate": _dec_str(src.unit_price_estimate),
+            "url": src.url,
+            "note": src.note,
+            "query_string": src.product_key,
+        }
+
     return {
         "estimated_gross_margin_pct": _dec_str(panel.estimated_gross_margin_pct),
         "estimated_acquisition_cost": _dec_str(panel.estimated_acquisition_cost),
-        "max_bid_value": _dec_str(panel.max_bid_value),
+        "max_bid_value": None if secret else _dec_str(panel.max_bid_value),
         "priced_estimated_total": _dec_str(panel.priced_estimated_total),
+        "target_margin_pct": _dec_str(getattr(panel, "target_margin_pct", None)),
+        "suggested_bid_value": _dec_str(getattr(panel, "suggested_bid_value", None)),
+        "object_nature": getattr(panel, "object_nature", "goods") or "goods",
+        "skip_goods_cogs": bool(getattr(panel, "skip_goods_cogs", False)),
         "viability": panel.viability,
         "viability_label": panel.viability_label,
         "source": panel.source,
+        "budget_secret": secret,
         "line_items": [
             {
                 "product_key": item.product_key,
@@ -288,25 +329,21 @@ def panel_to_dict(panel: ArbitrationPanel) -> dict:
                     else item.estimated_line_value
                 ),
                 "margin_pct": _dec_str(item.margin_pct),
+                "budget_secret": bool(getattr(item, "budget_secret", False)),
                 # Display name for UI — exact PNCP descricao when from official items.
                 "official_description": item.official_description
                 or item.query_string
                 or item.product_key,
                 # Market search query only (may be shortened / enriched).
                 "query_string": item.query_string,
+                "winner_source": _src_dict(getattr(item, "winner_source", None)),
             }
             for item in panel.line_items
         ],
         "market_sources": [
-            {
-                "product_key": src.product_key,
-                "store_name": src.store_name,
-                "unit_price_estimate": _dec_str(src.unit_price_estimate),
-                "url": src.url,
-                "note": src.note,
-                "query_string": src.product_key,
-            }
+            _src_dict(src)
             for src in panel.market_sources
+            if src is not None
         ],
         "note": panel.note,
     }
@@ -337,47 +374,63 @@ def _lines_from_result(result: ArbitrageResult) -> tuple[MarketLineItem, ...]:
 
 
 def _arb_line_to_market(line: ArbitrageLineItem) -> MarketLineItem:
+    secret = bool(getattr(line, "budget_secret", False))
+    price = line.market_unit_cost or Decimal("0")
+    key = line.query_string or line.product_key
+    winner: MarketSourceRef | None = None
+    for src in line.sources:
+        if is_category_url(src.url):
+            continue
+        candidate = _link_to_ref(src, key, price)
+        if winner is None or candidate.unit_price_estimate < winner.unit_price_estimate:
+            winner = candidate
+    if winner is None:
+        fallback = market_sources_for_product(key)
+        winner = fallback[0] if fallback else None
     return MarketLineItem(
         product_key=line.product_key,
         quantity=line.quantity,
         unit_cost=line.market_unit_cost,
         line_total=line.market_line_cost,
-        estimated_unit_value=line.estimated_unit_value,
-        estimated_line_value=line.estimated_line_value,
-        organ_unit_estimate=line.estimated_unit_value,
-        organ_line_total=line.estimated_line_value,
-        margin_pct=line.margin_pct,
+        estimated_unit_value=None if secret else line.estimated_unit_value,
+        estimated_line_value=None if secret else line.estimated_line_value,
+        organ_unit_estimate=None if secret else line.estimated_unit_value,
+        organ_line_total=None if secret else line.estimated_line_value,
+        margin_pct=None if secret else line.margin_pct,
         official_description=line.official_description
         or line.query_string
         or line.product_key,
         query_string=line.query_string or line.product_key,
         item_number=line.item_number,
+        budget_secret=secret,
+        winner_source=winner,
     )
 
 
 def _sources_from_result(result: ArbitrageResult) -> tuple[MarketSourceRef, ...]:
+    """Uma oferta vencedora por SKU/linha — sem spam de botões duplicados."""
     refs: list[MarketSourceRef] = []
-    seen: set[str] = set()
+    seen_keys: set[str] = set()
     for line in result.line_items:
         price = line.market_unit_cost or Decimal("0")
         key = line.query_string or line.product_key
+        fold = key.casefold().strip()
+        if fold in seen_keys:
+            continue
+        winner: MarketSourceRef | None = None
         for src in line.sources:
             if is_category_url(src.url):
                 continue
-            dedupe = f"{src.store_name}:{src.url}"
-            if dedupe in seen:
-                continue
-            seen.add(dedupe)
-            refs.append(_link_to_ref(src, key, price))
-    # Fallback: se linhas sem sources, gerar a partir do product_key
-    if not refs:
-        for line in result.line_items:
-            for ref in market_sources_for_product(line.query_string or line.product_key):
-                dedupe = f"{ref.store_name}:{ref.url}"
-                if dedupe in seen:
-                    continue
-                seen.add(dedupe)
-                refs.append(ref)
+            candidate = _link_to_ref(src, key, price)
+            if winner is None or candidate.unit_price_estimate < winner.unit_price_estimate:
+                winner = candidate
+        if winner is None:
+            fallback = market_sources_for_product(key)
+            winner = fallback[0] if fallback else None
+        if winner is None:
+            continue
+        seen_keys.add(fold)
+        refs.append(winner)
     return tuple(refs)
 
 

@@ -17,19 +17,27 @@ from src.core.dashboard_app import create_handler
 from src.modules.bidding.dashboard import (
     CATEGORY_CHIP_QUERIES,
     DashboardFilters,
+    INTEREST_Q_MACROS,
+    PNCP_EMPTY_FILTERS_MSG,
     apply_dashboard_filters,
+    build_pncp_text_query,
+    classify_offer_kind,
     clear_notice_index,
     default_date_window,
     load_dashboard,
     load_notice_detail,
+    matches_modality,
+    matches_offer_kind,
     matches_search,
     matches_uf,
     matches_value_range,
+    modality_code_for,
     notice_status,
     parse_dashboard_date,
     parse_dashboard_filters,
     remember_notices,
     resolve_dashboard_mode,
+    resolve_live_modality_code,
     serialize_notice,
     sort_notices,
 )
@@ -64,6 +72,7 @@ def _notice(
     open_at: str = "2026-10-01T08:00:00",
     agency: str = "Órgão Teste",
     uf: str = "SP",
+    modality_name: str = "Pregão - Eletrônico",
 ) -> BiddingNotice:
     return BiddingNotice(
         control_number=control,
@@ -73,7 +82,7 @@ def _notice(
         proposal_close_at=_at(close_at),
         agency_name=agency,
         uf=uf,
-        modality_name="Pregão",
+        modality_name=modality_name,
         status_name="Divulgada no PNCP",
     )
 
@@ -94,6 +103,11 @@ class _Pncp:
         tamanho_pagina: int = 10,
         data_inicial: str | None = None,
         max_pages: int | None = None,
+        codigo_modalidade: int | None = None,
+        codigo_municipio_ibge: int | None = None,
+        valor_minimo=None,
+        valor_maximo=None,
+        registro_preco=None,
         **_kwargs,
     ):
         self.calls.append(
@@ -105,6 +119,20 @@ class _Pncp:
                 uf or "",
                 max_pages,
             )
+        )
+        self.native_calls = getattr(self, "native_calls", [])
+        self.native_calls.append(
+            {
+                "uf": uf or "",
+                "q": q,
+                "codigo_modalidade": codigo_modalidade,
+                "codigo_municipio_ibge": codigo_municipio_ibge,
+                "valor_minimo": valor_minimo,
+                "valor_maximo": valor_maximo,
+                "registro_preco": registro_preco,
+                "data_inicial": data_inicial,
+                "max_pages": max_pages,
+            }
         )
         return self.scan
 
@@ -144,10 +172,15 @@ class _Pncp:
         data_fim: str | None = None,
         uf: str | None = None,
         max_pages: int | None = None,
+        parallel: bool = False,
         **_kwargs,
     ):
         self.search_calls.append(
-            (q, data_inicio, data_fim, tamanho_pagina, uf or "", max_pages)
+            (q, data_inicio, data_fim, tamanho_pagina, uf or "", max_pages, parallel)
+        )
+        # Compat com asserts em buscar_calls (varredura profunda = portal).
+        self.buscar_calls.append(
+            (q, data_inicio, data_fim, tamanho_pagina, uf or "", 1)
         )
         return self.scan
 
@@ -316,6 +349,145 @@ class DashboardFilterTests(unittest.TestCase):
         )
         self.assertEqual(filters.uf, "MG")
 
+    def test_agnostic_q_is_user_term_only(self) -> None:
+        """Busca agnóstica: `q` = termo digitado; interesses NÃO expandem macros."""
+        q_ti, terms_ti = build_pncp_text_query(("tecnologia",), "")
+        self.assertEqual(q_ti, "")
+        self.assertEqual(terms_ti, ())
+        self.assertEqual(INTEREST_Q_MACROS, {})
+
+        q_user, terms_user = build_pncp_text_query(("tecnologia",), "memória")
+        self.assertEqual(q_user, "memoria")
+        self.assertEqual(terms_user, ("memoria",))
+        self.assertEqual(
+            PNCP_EMPTY_FILTERS_MSG,
+            "Nenhum edital encontrado no PNCP para os filtros selecionados",
+        )
+
+    def test_semantic_category_tags_post_fetch(self) -> None:
+        """Tags dinâmicas após o retorno — não filtram a busca nativa."""
+        from src.modules.bidding.semantic_tags import classify_notice_semantics
+
+        ti = BiddingNotice(
+            control_number="TI",
+            object_text="Aquisição de notebooks e monitores",
+            uf="MG",
+            status_name="Recebendo proposta",
+        )
+        conc = BiddingNotice(
+            control_number="CONC",
+            object_text="Concessão onerosa de espaço físico para lanchonete",
+            uf="MG",
+            status_name="Recebendo proposta",
+        )
+        filters = parse_dashboard_filters(data_inicial="", data_final="")
+        selected = apply_dashboard_filters(
+            [ti, conc],
+            filters,
+            today=datetime(2026, 10, 22).date(),
+        )
+        self.assertEqual(
+            {item.control_number for item in selected},
+            {"TI", "CONC"},
+        )
+        self.assertEqual(classify_notice_semantics(ti)["category_tag"], "Tecnologia")
+        self.assertEqual(
+            classify_notice_semantics(conc)["category_tag"], "Locação/Imóvel"
+        )
+        self.assertTrue(classify_notice_semantics(conc)["skip_goods_cogs"])
+
+    def test_uf_only_lists_without_interest_macros(self) -> None:
+        """Sem termo: /proposta nativo; interesses não injetam `q`."""
+        from src.modules.bidding.pncp_client import LIVE_PROPOSTA_MAX_PAGES
+
+        notices = [
+            _notice(
+                "CONC-1",
+                "Concessão onerosa de espaço físico para loja de informática",
+                uf="MG",
+            ),
+            _notice("NB-1", "Aquisição de notebooks", uf="MG"),
+        ]
+        pncp = _Pncp(BiddingScan(items=notices, pages_read=1))
+        result = load_dashboard(
+            DashboardFilters(
+                data_inicial="20261001",
+                data_final="20261022",
+                status="active",
+                uf="MG",
+                interests=("tecnologia",),
+            ),
+            pncp_client=pncp,  # type: ignore[arg-type]
+            today=datetime(2026, 10, 22).date(),
+            mode="live",
+            prefer_sqlite=False,
+        )
+        # Agnóstico: interesses não descartam concessão na listagem.
+        self.assertEqual(result.matched, 2)
+        self.assertEqual(pncp.buscar_calls, [])
+        self.assertEqual(pncp.calls[0][4], "MG")
+        self.assertEqual(pncp.calls[0][5], LIVE_PROPOSTA_MAX_PAGES)
+        tags = {row.control_number: row.category_tag for row in result.items}
+        self.assertEqual(tags["CONC-1"], "Locação/Imóvel")
+        self.assertEqual(tags["NB-1"], "Tecnologia")
+
+    def test_capital_cap_sends_valor_maximo_to_pncp(self) -> None:
+        """Teto de capital → `valorMaximo` nativo no PNCP (não short-circuit SQLite)."""
+        import tempfile
+        from pathlib import Path
+
+        from src.modules.bidding.db_cache import BiddingDbCache, reset_engines
+        from src.modules.bidding.pncp_client import LIVE_PROPOSTA_MAX_PAGES
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "cap.sqlite3"
+            reset_engines()
+            cache = BiddingDbCache(db_path=db_path)
+            cache.upsert_notices(
+                [
+                    _notice(
+                        "TI-HIGH",
+                        "Aquisição de notebooks e equipamentos de informática",
+                        uf="MG",
+                        value="145000.00",
+                    ),
+                    _notice(
+                        "LED-LOW",
+                        "Luminária pública LED 100W",
+                        uf="MG",
+                        value="14693.00",
+                    ),
+                ]
+            )
+            pncp = _Pncp(BiddingScan(items=[], pages_read=0))
+            result = load_dashboard(
+                DashboardFilters(
+                    data_inicial="",
+                    data_final="",
+                    status="active",
+                    uf="MG",
+                    max_value=Decimal("20000"),
+                ),
+                pncp_client=pncp,  # type: ignore[arg-type]
+                db_cache=cache,
+                today=datetime(2026, 10, 22).date(),
+                mode="live",
+                force_live=True,
+            )
+            self.assertEqual(result.matched, 0)
+            self.assertTrue(result.live_fetch)
+            self.assertIn("Nenhum edital encontrado no PNCP", result.filter_empty_reason or "")
+            self.assertIsNone(result.fallback_reason)
+            # Sem termo → /proposta com valorMaximo nativo (não portal).
+            self.assertEqual(pncp.buscar_calls, [])
+            self.assertTrue(pncp.calls)
+            self.assertEqual(pncp.calls[0][4], "MG")
+            self.assertEqual(pncp.calls[0][5], LIVE_PROPOSTA_MAX_PAGES)
+            native = pncp.native_calls[0]
+            self.assertEqual(native["valor_maximo"], Decimal("20000"))
+            self.assertEqual(native["uf"], "MG")
+            reset_engines()
+
     def test_parse_dashboard_date_accepts_br_and_ymd(self) -> None:
         self.assertEqual(parse_dashboard_date(""), "")
         self.assertEqual(parse_dashboard_date("20261022"), "20261022")
@@ -366,6 +538,63 @@ class DashboardFilterTests(unittest.TestCase):
         )
         selected = apply_dashboard_filters(notices, filters)
         self.assertEqual([n.control_number for n in selected], ["in"])
+
+    def test_classify_offer_kind_credenciamento_fornecimento_is_produto(self) -> None:
+        """Credenciamento NÃO força serviço — fornecimento/Material conta como produto."""
+        cred_fornec = _notice(
+            "cred-kit",
+            "CREDENCIAMENTO DE EMPRESAS PARA FORNECIMENTO DE KITS ESCOLARES",
+            modality_name="Credenciamento",
+        )
+        cred_serv = _notice(
+            "cred-serv",
+            "Prestação de serviços especializados de instalação e manutenção",
+            modality_name="Credenciamento",
+        )
+        pregao_aq = _notice(
+            "pregao-aq",
+            "Aquisição de equipamentos de informática",
+            modality_name="Pregão - Eletrônico",
+        )
+        self.assertEqual(classify_offer_kind(cred_fornec), "produto")
+        self.assertEqual(classify_offer_kind(cred_serv), "servico")
+        self.assertEqual(classify_offer_kind(pregao_aq), "produto")
+        self.assertTrue(matches_offer_kind(cred_fornec, "produto"))
+        self.assertFalse(matches_offer_kind(cred_serv, "produto"))
+
+    def test_modality_filter_and_live_bias(self) -> None:
+        pregao = _notice("p1", "Aquisição de notebooks", modality_name="Pregão - Eletrônico")
+        cred = _notice("c1", "Credenciamento de clínicas", modality_name="Credenciamento")
+        self.assertTrue(matches_modality(pregao, "pregao_eletronico"))
+        self.assertFalse(matches_modality(cred, "pregao_eletronico"))
+        self.assertEqual(modality_code_for("pregao_eletronico"), 6)
+        self.assertEqual(modality_code_for("12"), 12)
+        filters = parse_dashboard_filters(
+            data_inicial="",
+            data_final="",
+            offer_kind="produto",
+            modality="all",
+        )
+        self.assertEqual(filters.offer_kind, "produto")
+        self.assertEqual(resolve_live_modality_code(filters), 6)
+        filters_mod = parse_dashboard_filters(
+            data_inicial="",
+            data_final="",
+            modality="credenciamento",
+        )
+        self.assertEqual(filters_mod.modality, "credenciamento")
+        self.assertEqual(resolve_live_modality_code(filters_mod), 12)
+        selected = apply_dashboard_filters(
+            [pregao, cred],
+            DashboardFilters(
+                data_inicial="",
+                data_final="",
+                status="active",
+                modality="pregao_eletronico",
+            ),
+            today=datetime(2026, 10, 22).date(),
+        )
+        self.assertEqual([n.control_number for n in selected], ["p1"])
 
     def test_parse_filters_value_and_sort(self) -> None:
         filters = parse_dashboard_filters(
@@ -509,16 +738,16 @@ class DashboardFilterTests(unittest.TestCase):
         self.assertEqual(result.items[0].control_number, "PNCP-1")
         self.assertTrue(result.items[0].executive_summary)
         self.assertEqual(result.metrics.active, 1)
-        from src.modules.bidding.pncp_client import PROPOSTA_MAX_PAGES
+        from src.modules.bidding.pncp_client import LIVE_PROPOSTA_MAX_PAGES
 
         self.assertEqual(
             pncp.calls,
-            [("20261001", "20261022", 10, "", "", PROPOSTA_MAX_PAGES)],
+            [("20261001", "20261022", 10, "", "", LIVE_PROPOSTA_MAX_PAGES)],
         )
         self.assertEqual(pncp.search_calls, [])
 
     def test_load_dashboard_filters_by_uf(self) -> None:
-        from src.modules.bidding.pncp_client import PROPOSTA_MAX_PAGES
+        from src.modules.bidding.pncp_client import LIVE_PROPOSTA_MAX_PAGES
 
         notices = [
             _notice("SP-1", "Aquisição de notebooks", uf="SP"),
@@ -543,14 +772,14 @@ class DashboardFilterTests(unittest.TestCase):
         self.assertEqual(pncp.search_calls, [])
         self.assertEqual(
             pncp.calls,
-            [("20261001", "20261022", 10, "", "RJ", PROPOSTA_MAX_PAGES)],
+            [("20261001", "20261022", 10, "", "RJ", LIVE_PROPOSTA_MAX_PAGES)],
         )
         self.assertIn("SP", result.available_ufs)
         self.assertIn("RJ", result.available_ufs)
 
-    def test_load_dashboard_uses_proposta_term_search_when_query_present(self) -> None:
-        """Termo → `/contratacoes/proposta?q=` primário (não portal multipage)."""
-        from src.modules.bidding.dashboard import TERM_PROPOSTA_MAX_PAGES
+    def test_load_dashboard_uses_portal_term_search_when_query_present(self) -> None:
+        """Termo → `/api/search/?q=` paralelo (OpenAPI: /proposta não tem `q`)."""
+        from src.modules.bidding.pncp_client import LIVE_SEARCH_MAX_PAGES, LIVE_SEARCH_PAGE_SIZE
 
         notice = _notice("NB-1", "Aquisição de notebooks para escolas")
         pncp = _Pncp(BiddingScan(items=[notice], pages_read=1))
@@ -565,18 +794,19 @@ class DashboardFilterTests(unittest.TestCase):
             pncp_client=pncp,  # type: ignore[arg-type]
             today=datetime(2026, 10, 22).date(),
             mode="live",
+            prefer_sqlite=False,
         )
         self.assertEqual(result.matched, 1)
-        self.assertEqual(pncp.search_calls, [])
-        self.assertEqual(pncp.buscar_calls, [])
+        self.assertEqual(pncp.buscar_calls[0][0], "notebook")
+        self.assertEqual(pncp.calls, [])
         self.assertEqual(
-            pncp.calls,
-            [("20261001", "20261022", 10, "notebook", "", TERM_PROPOSTA_MAX_PAGES)],
+            pncp.search_calls[0],
+            ("notebook", None, None, LIVE_SEARCH_PAGE_SIZE, "", LIVE_SEARCH_MAX_PAGES, True),
         )
 
     def test_load_dashboard_uf_only_uses_proposta_pagination(self) -> None:
-        """UF sem keyword → `/contratacoes/proposta` multipágina (não portal search)."""
-        from src.modules.bidding.pncp_client import PROPOSTA_MAX_PAGES
+        """UF sem keyword → `/contratacoes/proposta` 1 página live (não portal search)."""
+        from src.modules.bidding.pncp_client import LIVE_PROPOSTA_MAX_PAGES
 
         notices = [
             _notice("MG-1", "Aquisição de notebooks", uf="MG", value="10000.00"),
@@ -584,7 +814,7 @@ class DashboardFilterTests(unittest.TestCase):
             _notice("MG-3", "Aquisição de impressoras", uf="MG", value="30000.00"),
         ]
         pncp = _Pncp(
-            BiddingScan(items=notices, pages_read=5, truncated=True, total_records=40)
+            BiddingScan(items=notices, pages_read=1, truncated=True, total_records=40)
         )
         result = load_dashboard(
             DashboardFilters(
@@ -601,22 +831,22 @@ class DashboardFilterTests(unittest.TestCase):
         self.assertEqual(pncp.search_calls, [])
         self.assertEqual(
             pncp.calls,
-            [("20261001", "20261022", 10, "", "MG", PROPOSTA_MAX_PAGES)],
+            [("20261001", "20261022", 10, "", "MG", LIVE_PROPOSTA_MAX_PAGES)],
         )
         self.assertEqual(result.matched, 3)
-        self.assertEqual(result.pages_read, 5)
+        self.assertEqual(result.pages_read, 1)
         self.assertEqual(result.metrics.matched, 3)
         self.assertEqual(result.metrics.active, 3)
         self.assertEqual(result.metrics.total_estimated_value, "60000.00")
 
-    def test_metrics_reflect_deep_query_volume_not_first_page(self) -> None:
-        """Cards no topo contam todas as páginas da varredura profunda."""
+    def test_metrics_reflect_portal_term_query_volume(self) -> None:
+        """Cards no topo refletem o volume retornado pelo portal `q`."""
         notices = [
             _notice(f"MG-{i}", "Aquisição de notebooks", uf="MG", value="1000.00")
             for i in range(1, 16)
         ]
         pncp = _Pncp(
-            BiddingScan(items=notices, pages_read=2, truncated=False, total_records=15)
+            BiddingScan(items=notices, pages_read=1, truncated=False, total_records=15)
         )
         result = load_dashboard(
             DashboardFilters(
@@ -630,18 +860,16 @@ class DashboardFilterTests(unittest.TestCase):
             pncp_client=pncp,  # type: ignore[arg-type]
             today=datetime(2026, 10, 22).date(),
             mode="live",
+            prefer_sqlite=False,
         )
-        from src.modules.bidding.dashboard import TERM_PROPOSTA_MAX_PAGES
-
         self.assertEqual(result.metrics.matched, 15)
         self.assertEqual(result.metrics.active, 15)
         self.assertEqual(result.matched, 15)
         self.assertEqual(result.scanned, 15)
-        self.assertEqual(pncp.search_calls, [])
-        self.assertEqual(
-            pncp.calls[0],
-            ("20261001", "20261022", 10, "notebook", "MG", TERM_PROPOSTA_MAX_PAGES),
-        )
+        self.assertEqual(pncp.buscar_calls[0][0], "notebook")
+        self.assertEqual(pncp.buscar_calls[0][4], "MG")
+        self.assertEqual(pncp.calls, [])
+        self.assertTrue(pncp.search_calls[0][-1])  # parallel=True
 
     def test_default_date_window(self) -> None:
         # UI/API: ambas as datas vazias (sem inventar +60d).
@@ -711,7 +939,7 @@ class DashboardFilterTests(unittest.TestCase):
         self.assertEqual([n.control_number for n in selected], ["in"])
 
     def test_term_search_empty_dates_passthrough(self) -> None:
-        """Busca q=hd com datas vazias: API results não são cortados por data."""
+        """Busca portal q=hd com datas vazias: API results não são cortados por data."""
         items = [
             _notice(
                 "hd-far",
@@ -733,17 +961,16 @@ class DashboardFilterTests(unittest.TestCase):
             pncp_client=pncp,  # type: ignore[arg-type]
             today=datetime(2026, 10, 22).date(),
             mode="live",
+            prefer_sqlite=False,
         )
-        from src.modules.bidding.dashboard import TERM_PROPOSTA_MAX_PAGES
-
         self.assertEqual(result.matched, 2)
         self.assertEqual(
             {row.control_number for row in result.items},
             {"hd-far", "hd-near"},
         )
-        self.assertEqual(pncp.search_calls, [])
-        self.assertEqual(pncp.calls[0][3], "hd")
-        self.assertEqual(pncp.calls[0][5], TERM_PROPOSTA_MAX_PAGES)
+        self.assertEqual(pncp.buscar_calls[0][0], "hd")
+        self.assertEqual(pncp.calls, [])
+        self.assertTrue(pncp.search_calls[0][-1])  # parallel=True
 
     def test_parse_filters_defaults_multisector_empty_start(self) -> None:
         filters = parse_dashboard_filters(
@@ -1025,35 +1252,54 @@ class DashboardHttpTests(unittest.TestCase):
         assert isinstance(body, bytes)
         html = body.decode("utf-8")
         self.assertIn("Apex Holding", html)
-        # Home = Dashboard / Visão geral — nunca landar em "Radar de Oportunidades".
+        # Home = Dashboard / Visão geral; Radar de Oportunidades vive na nav + view-radar.
         self.assertIn("Dashboard", html)
         self.assertIn("Visão geral", html)
         self.assertIn('data-view="home"', html)
         self.assertIn('id="view-home"', html)
-        self.assertNotIn("Radar de Oportunidades", html)
+        self.assertIn('id="view-radar"', html)
+        self.assertIn('id="nav-home"', html)
+        self.assertIn('class="nav-item is-active"', html)
         self.assertNotIn("Apex Bidding Intelligence", html)
         self.assertIn("metric-matched", html)
+        self.assertIn("radar-metrics-top", html)
+        self.assertIn("Buscar no PNCP", html)
+        self.assertIn("Atualizar feed do cache", html)
+        self.assertIn("radar-search-actions", html)
+        self.assertIn('data-feed-mode="cache"', html)
+        self.assertIn("radar-refresh-feed", html)
         self.assertIn("search-chips", html)
         self.assertNotIn("Dashboard vazio", html)
         self.assertNotIn("Dashboard Vazio", html)
         self.assertIn("sidebar", html)
         self.assertIn("sidebar-toggle", html)
-        self.assertIn("Radar de Licitações", html)
+        self.assertIn("Radar de Oportunidades", html)
         self.assertIn("municipality", html)
         self.assertIn("muni-combo", html)
         self.assertIn("municipality-suggest", html)
-        self.assertIn("Pregões Encerrando Hoje/Amanhã", html)
-        self.assertIn("Margens Auditas Pelo Grok", html)
-        self.assertIn("Propostas Pendentes", html)
-        self.assertIn("Enviar ao Pipeline", html)
+        self.assertIn("Encerrando hoje / amanhã", html)
+        self.assertIn("Margens auditadas (Grok)", html)
+        self.assertIn("Propostas pendentes", html)
+        self.assertIn("envie ao Pipeline", html)
+        self.assertIn("favorites-empty", html)
+        self.assertIn("Ir ao Radar de Oportunidades", html)
         self.assertIn("capital-chips", html)
         self.assertIn("home-prefs", html)
+        self.assertIn("radar-cards", html)
+        self.assertIn("home-analytics", html)
         self.assertIn("home-exec-grid", html)
         self.assertNotIn("home-kpis", html)
+        self.assertNotIn("home-shortcuts", html)
         self.assertIn('type="text"', html)
         self.assertNotIn("municipality-datalist", html)
         self.assertIn("home-uf", html)
-        self.assertIn("Preferências (persistentes)", html)
+        self.assertIn("radar-prefs-compact", html)
+        self.assertIn("radar-primary-bar", html)
+        self.assertIn("radar-more-filters", html)
+        self.assertIn("registro_preco", html)
+        self.assertIn("radar-filters-more", html)
+        self.assertIn('id="max_value" type="hidden"', html)
+        self.assertIn('id="hero-search"', html)
         self.assertIn("Minhas Favoritas", html)
         self.assertIn("Pipeline de Pregões", html)
         self.assertIn("Configurações &amp; Agentes", html)
@@ -1069,13 +1315,14 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("Enviadas das Favoritas", html)
         self.assertIn('data-stage="oportunidades"', html)
         self.assertIn('data-stage="analise_edital"', html)
-        self.assertIn("Oportunidades do Seu Interesse", html)
-        self.assertIn("Pregões Encerrando Hoje/Amanhã", html)
-        self.assertIn("Margens Auditas Pelo Grok", html)
-        self.assertIn("Propostas Pendentes", html)
-        self.assertIn("Selecione a UF, depois digite o município", html)
+        self.assertIn("Sua carteira", html)
+        self.assertIn("Painel analítico", html)
+        self.assertIn("Feed do cache", html)
+        self.assertIn("opp-card", open("/workspace/src/core/static/dashboard.css").read())
+        self.assertIn('placeholder="Cidade', html)
         self.assertIn("muni-status", html)
-        self.assertIn("home-pref-capital", html)
+        self.assertIn("max_value_visible", html)
+        self.assertIn("radar-value-row", html)
         self.assertIn("uf-suggest", html)
         self.assertIn("interest-chips", html)
         self.assertNotIn("Município (ex.: Muriaé)", html)
@@ -1083,21 +1330,25 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("col-logistics", html)
         self.assertNotIn("Identificada", html)
         self.assertIn("min_value", html)
+        self.assertIn("data_inicial", html)
+        self.assertIn('data-interest="none"', html)
+        self.assertIn("offer-kind-chips", html)
+        self.assertIn('data-kind="produto"', html)
+        self.assertIn('data-kind="servico"', html)
+        self.assertIn('value="close_desc"', html)
+        self.assertIn('value="value_asc"', html)
         self.assertIn("favorites_only", html)
         self.assertNotIn("Somente TI", html)
         self.assertNotIn('id="it_only"', html)
         self.assertNotIn("debug-logs", html)
-        self.assertIn("Tecnologia &amp; TI", html)
-        self.assertIn("Obras &amp; Engenharia", html)
-        self.assertIn("Veículos &amp; Autopeças", html)
-        self.assertIn("Saúde &amp; Insumos", html)
-        self.assertIn("Serviços Gerais", html)
-        for label, query in CATEGORY_CHIP_QUERIES.items():
-            self.assertIn(f'data-q="{query}"', html)
-            self.assertEqual(
-                CATEGORY_CHIP_QUERIES[label],
-                query,
-            )
+        # Busca agnóstica: filtros nativos no drawer; interesses estáticos fora do header.
+        self.assertIn("Mais Filtros", html)
+        self.assertIn("modality-chips", html)
+        self.assertIn('data-modality="pregao_eletronico"', html)
+        self.assertIn("max_value_visible", html)
+        self.assertNotIn(">TI</button>", html)
+        self.assertNotIn('data-interest="tecnologia"', html)
+        # Chaves legadas ainda existem no backend (cache), sem macros de `q`.
         self.assertEqual(CATEGORY_CHIP_QUERIES["Tecnologia & TI"], "tecnologia")
         self.assertEqual(CATEGORY_CHIP_QUERIES["Obras & Engenharia"], "obra")
         self.assertEqual(CATEGORY_CHIP_QUERIES["Veículos & Autopeças"], "veiculo")
@@ -1186,10 +1437,13 @@ class DashboardHttpTests(unittest.TestCase):
         )
         self.assertIn("bootstrapServerState()", static_js)
         self.assertIn('setView("home")', static_js)
+        self.assertIn("loadRadarFeed()", static_js)
+        self.assertIn("opportunityCardHtml", static_js)
+        self.assertIn("renderHomeAnalytics", static_js)
         self.assertIn("/api/favorites", static_js)
         self.assertIn("/api/pipeline", static_js)
         self.assertNotIn("Dashboard vazio", static_js)
-        self.assertNotIn("Radar de Oportunidades", static_js)
+        self.assertIn('radar: "Radar de Oportunidades', static_js)
         html_path = Path(__file__).resolve().parents[1] / "src/core/static/dashboard.html"
         html = html_path.read_text(encoding="utf-8")
         self.assertIn('placeholder="DD/MM/AAAA"', html)
@@ -1211,15 +1465,27 @@ class DashboardHttpTests(unittest.TestCase):
         html = body.decode("utf-8")
         self.assertIn("Auditar Edital", html)
         self.assertIn("Resumo do lote", html)
-        self.assertIn("Despachar para o Slack", html)
-        self.assertIn("Adicionar às Favoritas", html)
-        self.assertIn("Enviar ao Pipeline", html)
+        self.assertNotIn("Despachar para o Slack", html)
+        self.assertIn("Favoritar", html)
+        self.assertNotIn("Enviar ao Pipeline", html)
+        self.assertNotIn("Mais ações", html)
+        self.assertIn("detail-action-bar", html)
+        self.assertIn("detail-pncp-cta", html)
         self.assertIn("favorite-btn", html)
-        self.assertIn("pipeline-add-btn", html)
         self.assertIn("arb-accordion", html)
-        self.assertIn("oficial", html.casefold())
+        self.assertIn("oficiais", html.casefold())
+        self.assertIn("menor preço encontrado", html.casefold())
+        self.assertNotIn("manual-anchor-input", html)
+        self.assertNotIn("KaBuM", html)
         self.assertIn("detail.js", html)
         self.assertIn("detail-secondary", html)
+        self.assertIn("arb-coverage", html)
+        self.assertIn("Custo Estimado de Aquisição", html)
+        self.assertIn("Voltar ao Radar", html)
+        self.assertIn("detail-modality", html)
+        self.assertIn("detail-open", html)
+        self.assertIn("detail-window-note", html)
+        self.assertIn("Objeto e informações complementares", html)
         detail_js = (
             Path(__file__).resolve().parents[1] / "src/core/static/detail.js"
         ).read_text(encoding="utf-8")
@@ -1228,6 +1494,35 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("addNoticeToPipeline", detail_js)
         self.assertIn("runFavoriteToggle", detail_js)
         self.assertIn("apex.dashboard.pipeline", detail_js)
+        self.assertIn("Sem cotação", detail_js)
+        self.assertIn("arb-empty-quote", detail_js)
+        self.assertIn("cleanMarketQuery", detail_js)
+        self.assertIn("sumOrganTotals", detail_js)
+        self.assertIn("suggested_bid_value", detail_js)
+        self.assertIn("target_margin_pct", detail_js)
+        self.assertIn("skip_goods_cogs", detail_js)
+        self.assertIn("arb-cost-metric", detail_js)
+        self.assertIn("Sem Custos de Insumos de Revenda", detail_js)
+        dash_js = (
+            Path(__file__).resolve().parents[1] / "src/core/static/dashboard.js"
+        ).read_text(encoding="utf-8")
+        self.assertIn("paintPartialCacheResults", dash_js)
+        self.assertIn('params.set("interests"', dash_js)
+        self.assertIn("LIVE_FETCH_CLIENT_TIMEOUT_MS", dash_js)
+        self.assertIn("stopLiveLoading", dash_js)
+        self.assertIn("filter_empty_reason", dash_js)
+        self.assertIn(
+            "API do PNCP indisponível no momento — exibindo dados salvos no cache",
+            dash_js,
+        )
+        self.assertIn("arb-concession-box", html)
+        self.assertIn("arb-cost-metric", html)
+        self.assertIn("DETAIL_CACHE_KEY", detail_js)
+        self.assertIn("enrichDetailInBackground", detail_js)
+        self.assertIn("cache_only", detail_js)
+        self.assertNotIn("manual-anchor", detail_js)
+        self.assertNotIn("MANUAL_ANCHORS_KEY", detail_js)
+        self.assertNotIn("kabum.com.br", detail_js.casefold())
         ctype = dict(headers).get("Content-Type", "")
         self.assertIn("text/html", ctype)
 
@@ -1517,9 +1812,7 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertEqual(payload["filters"]["sort"], "value_desc")
         self.assertEqual(payload["filters"]["min_value"], "2000")
 
-    def test_bids_endpoint_uses_proposta_term_search(self) -> None:
-        from src.modules.bidding.dashboard import TERM_PROPOSTA_MAX_PAGES
-
+    def test_bids_endpoint_uses_portal_term_search(self) -> None:
         pncp = _Pncp(
             BiddingScan(
                 items=[
@@ -1536,6 +1829,7 @@ class DashboardHttpTests(unittest.TestCase):
                 "status": "active",
                 "search": "notebook",
                 "it_only": "1",
+                "live": "1",
             }
         )
         status, payload, _ = self._request(f"/api/bids?{query}", pncp=pncp)
@@ -1543,11 +1837,9 @@ class DashboardHttpTests(unittest.TestCase):
         assert isinstance(payload, dict)
         self.assertEqual(payload["matched"], 1)
         self.assertEqual(payload["items"][0]["control_number"], "PNCP-9")
-        self.assertEqual(pncp.search_calls, [])
-        self.assertEqual(
-            pncp.calls,
-            [("20261001", "20261022", 10, "notebook", "", TERM_PROPOSTA_MAX_PAGES)],
-        )
+        self.assertEqual(pncp.buscar_calls[0][0], "notebook")
+        self.assertEqual(pncp.calls, [])
+        self.assertTrue(pncp.search_calls[0][-1])  # parallel=True
 
     def test_bids_endpoint_rejects_bad_status(self) -> None:
         status, payload, _ = self._request(
@@ -1646,13 +1938,39 @@ class DashboardHttpTests(unittest.TestCase):
         status, payload, _ = self._request(
             "/api/audit",
             method="POST",
-            body={"control_number": "PNCP-9", "object_text": "notebook"},
+            body={
+                "control_number": "PNCP-9-NOKEY",
+                "object_text": "notebook",
+                "force_refresh": True,
+            },
             grok_factory=boom,
         )
         self.assertEqual(status, 503)
         assert isinstance(payload, dict)
         self.assertFalse(payload["ok"])
         self.assertIn("XAI_API_KEY", payload["error"])
+
+    def test_audit_cache_only_miss_does_not_call_grok(self) -> None:
+        called = {"n": 0}
+
+        def boom():
+            called["n"] += 1
+            raise SettingsError("XAI_API_KEY não está definida no ambiente.")
+
+        status, payload, _ = self._request(
+            "/api/audit",
+            method="POST",
+            body={
+                "control_number": "PNCP-CACHE-MISS-ONLY",
+                "object_text": "notebook",
+                "cache_only": True,
+            },
+            grok_factory=boom,
+        )
+        self.assertEqual(status, 200)
+        assert isinstance(payload, dict)
+        self.assertTrue(payload.get("cache_miss"))
+        self.assertEqual(called["n"], 0)
 
     def test_dispatch_endpoint_mocked_webhook(self) -> None:
         calls: list[dict] = []

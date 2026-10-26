@@ -18,11 +18,11 @@
 
     <div class="detail-shell">
       <nav class="detail-nav">
-        <a class="back-link" href="/">← Dashboard</a>
+        <a class="back-link" id="back-link" href="/#radar">← Voltar ao Radar</a>
         <p class="brand-inline">Apex Holding</p>
       </nav>
 
-      <header class="detail-hero">
+      <header class="detail-hero glass">
         <div class="detail-hero-top">
           <p class="control-badge" id="detail-control" aria-label="Número de controle">—</p>
           <span class="countdown-pill" id="detail-countdown" hidden>—</span>
@@ -43,8 +43,16 @@
             <dd id="detail-municipality">—</dd>
           </div>
           <div>
+            <dt>Modalidade</dt>
+            <dd id="detail-modality">—</dd>
+          </div>
+          <div>
             <dt>Valor estimado</dt>
             <dd id="detail-value">—</dd>
+          </div>
+          <div>
+            <dt>Abertura</dt>
+            <dd id="detail-open">—</dd>
           </div>
           <div>
             <dt>Encerramento</dt>
@@ -55,9 +63,10 @@
             <dd id="detail-status">—</dd>
           </div>
         </dl>
+        <p class="detail-window-note muted" id="detail-window-note" hidden></p>
       </header>
 
-      <section class="arbitration-panel" id="arbitration-panel" aria-label="Painel de Arbitragem Financeira">
+      <section class="arbitration-panel glass" id="arbitration-panel" aria-label="Painel de Arbitragem Financeira">
         <header class="arb-header">
           <div>
             <p class="audit-kicker">Arbitragem financeira</p>
@@ -67,17 +76,36 @@
             Âncora: valor estimado do edital (máx. do lote)
           </p>
         </header>
+        <div class="arb-secret-box" id="arb-secret-box" hidden>
+          <p class="arb-secret-title">
+            <span class="sigiloso-badge">Sigiloso (Lei 14.133)</span>
+            Teto do lote oculto no PNCP
+          </p>
+          <p class="muted" id="arb-secret-copy">
+            O agente calcula automaticamente o custo de aquisição (COGS) pelas
+            menores cotações válidas e aplica a margem padrão da plataforma para
+            sugerir o preço-alvo de lance — sem âncora manual.
+          </p>
+        </div>
+        <div class="arb-concession-box" id="arb-concession-box" hidden>
+          <p class="arb-concession-title" id="arb-concession-title">
+            Contrato de Concessão / Imóvel — Sem Custos de Insumos de Revenda.
+            Analisar viabilidade contratual via Auditoria Grok.
+          </p>
+        </div>
+        <p class="arb-coverage muted" id="arb-coverage" hidden></p>
         <div class="arbitration-metrics" id="arbitration-metrics">
           <div class="arb-metric">
-            <span class="label">Valor Total Edital</span>
+            <span class="label" id="arb-max-bid-label">Valor Total Edital</span>
             <strong id="arb-max-bid">—</strong>
           </div>
-          <div class="arb-metric">
-            <span class="label">Custo Total Itens</span>
+          <div class="arb-metric" id="arb-cost-metric">
+            <span class="label">Custo Estimado de Aquisição</span>
             <strong id="arb-cost">—</strong>
+            <span class="arb-metric-hint muted" id="arb-cost-hint" hidden></span>
           </div>
           <div class="arb-metric">
-            <span class="label">Margem do Lote</span>
+            <span class="label" id="arb-margin-label">Margem do Lote</span>
             <strong id="arb-margin">—</strong>
           </div>
           <div class="arb-metric arb-viability-wrap">
@@ -88,36 +116,36 @@
         <p class="margin-note" id="arb-note"></p>
 
         <div class="arb-items-block" id="arb-breakdown" hidden>
-          <h3>Itens oficiais do edital</h3>
+          <div class="arb-items-head">
+            <h3>Itens oficiais do edital</h3>
+            <p class="muted" id="arb-items-sub">Comparativo órgão × mercado por linha.</p>
+          </div>
           <div class="arb-accordion" id="arb-lines" role="list"></div>
 
-          <details class="arb-sources-block">
-            <summary>Fontes de mercado (busca por produto)</summary>
+          <details class="arb-sources-block" id="arb-sources-wrap">
+            <summary>Menor preço encontrado (1 link por item)</summary>
             <ul class="arb-sources" id="arb-sources"></ul>
             <p class="arb-disclaimer">
-              Links de busca derivados da descrição oficial — KaBuM!, Amazon,
-              Mercado Livre. Sem scrape ao vivo.
+              Busca ampliada (Google Shopping / web B2B via SerpAPI quando
+              configurado). Exibe apenas a melhor oferta confiável por SKU —
+              sem listas duplicadas de marketplaces B2C.
             </p>
           </details>
         </div>
       </section>
 
-      <section class="detail-actions" aria-label="Ações do edital">
-        <button type="button" class="row-cta primary gold-interactive" id="favorite-btn">
-          Adicionar às Favoritas
-        </button>
-        <button
-          type="button"
-          class="row-cta secondary"
-          id="pipeline-add-btn"
-          hidden
-          title="Disponível após favoritar"
-        >
-          Enviar ao Pipeline
-        </button>
+      <section class="detail-action-bar glass" aria-label="Ações do edital">
+        <div class="detail-actions-primary">
+          <button type="button" class="row-cta primary gold-interactive" id="audit-btn">
+            Auditar Edital &amp; Margem
+          </button>
+          <button type="button" class="row-cta primary gold-interactive" id="favorite-btn">
+            Favoritar
+          </button>
+        </div>
         <a
           id="pncp-link"
-          class="row-cta secondary"
+          class="row-cta secondary detail-pncp-cta"
           href="#"
           target="_blank"
           rel="noopener noreferrer"
@@ -125,36 +153,16 @@
         >
           Abrir no PNCP
         </a>
-        <button type="button" class="row-cta secondary" id="audit-btn">
-          Auditar Edital &amp; Margem
-        </button>
-        <button type="button" class="row-cta ghost" id="dispatch-btn">
-          Despachar para o Slack
-        </button>
       </section>
       <p id="pipeline-status" class="dispatch-status" hidden aria-live="polite"></p>
+      <!-- Hooks legados (fluxo Radar → Favoritar → Pipeline; Slack via API interna) -->
+      <button type="button" id="pipeline-add-btn" hidden tabindex="-1" aria-hidden="true"></button>
+      <button type="button" id="dispatch-btn" hidden tabindex="-1" aria-hidden="true"></button>
       <p id="dispatch-status" class="dispatch-status" hidden aria-live="polite"></p>
 
       <details class="detail-secondary glass" id="detail-secondary">
-        <summary>Dados complementares do edital</summary>
-        <div class="secondary-grid">
-          <div>
-            <h3>Prazos &amp; modalidade</h3>
-            <dl class="kv">
-              <div>
-                <dt>Abertura</dt>
-                <dd id="detail-open">—</dd>
-              </div>
-              <div>
-                <dt>Modalidade</dt>
-                <dd id="detail-modality">—</dd>
-              </div>
-              <div>
-                <dt>Logística</dt>
-                <dd id="detail-logistics">—</dd>
-              </div>
-            </dl>
-          </div>
+        <summary>Objeto e informações complementares</summary>
+        <div class="secondary-grid secondary-grid-single">
           <div>
             <h3>Objeto completo</h3>
             <p id="detail-object" class="object-full">—</p>
@@ -162,8 +170,10 @@
           </div>
         </div>
       </details>
+      <!-- Kept for JS hooks; logistics HQ bias removed from UI -->
+      <span id="detail-logistics" hidden></span>
 
-      <section class="audit-panel-inline" id="audit-panel" hidden>
+      <section class="audit-panel-inline glass" id="audit-panel" hidden>
         <header>
           <p class="audit-kicker">Auditoria Grok</p>
           <h2>Margem &amp; riscos</h2>

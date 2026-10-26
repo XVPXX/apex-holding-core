@@ -3,6 +3,8 @@
   const FAVORITES_KEY = "apex.dashboard.favorites";
   const FAVORITES_META_KEY = "apex.dashboard.favorites.meta";
   const MARGINS_KEY = "apex.dashboard.margins";
+  const DETAIL_CACHE_KEY = "apex.dashboard.detail_cache";
+  const SIGILOSO_LABEL = "Sigiloso (Lei 14.133)";
   /** @type {Record<string, object>} */
   let pipelineCache = {};
   /** @type {Set<string>} */
@@ -25,7 +27,9 @@
     value: document.getElementById("detail-value"),
     object: document.getElementById("detail-object"),
     complement: document.getElementById("detail-complement"),
+    windowNote: document.getElementById("detail-window-note"),
     countdown: document.getElementById("detail-countdown"),
+    secondary: document.getElementById("detail-secondary"),
     auditBtn: document.getElementById("audit-btn"),
     dispatchBtn: document.getElementById("dispatch-btn"),
     favoriteBtn: document.getElementById("favorite-btn"),
@@ -40,9 +44,21 @@
     arbViability: document.getElementById("arb-viability"),
     arbNote: document.getElementById("arb-note"),
     arbAnchor: document.getElementById("arb-anchor"),
+    arbCoverage: document.getElementById("arb-coverage"),
+    arbCostHint: document.getElementById("arb-cost-hint"),
+    arbItemsSub: document.getElementById("arb-items-sub"),
     arbBreakdown: document.getElementById("arb-breakdown"),
     arbLines: document.getElementById("arb-lines"),
     arbSources: document.getElementById("arb-sources"),
+    arbSourcesWrap: document.getElementById("arb-sources-wrap"),
+    arbSecretBox: document.getElementById("arb-secret-box"),
+    arbConcessionBox: document.getElementById("arb-concession-box"),
+    arbConcessionTitle: document.getElementById("arb-concession-title"),
+    arbCostMetric: document.getElementById("arb-cost-metric"),
+    arbMaxBidLabel: document.getElementById("arb-max-bid-label"),
+    arbMarginLabel: document.getElementById("arb-margin-label"),
+    objectTeaser: document.getElementById("detail-object-teaser"),
+    backLink: document.getElementById("back-link"),
     dispatchStatus: document.getElementById("dispatch-status"),
     error: document.getElementById("error"),
   };
@@ -62,9 +78,25 @@
 
   function money(value) {
     if (value == null || value === "") return "—";
+    if (typeof value === "string" && /sigilos/i.test(value)) return SIGILOSO_LABEL;
     const num = Number(value);
     if (Number.isNaN(num)) return value;
     return num.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+  }
+
+  function isBudgetSecret(item) {
+    if (!item) return false;
+    if (item.budget_secret === true) return true;
+    if (item.arbitration && item.arbitration.budget_secret === true) return true;
+    const raw = item.estimated_value;
+    if (typeof raw === "string" && /sigilos/i.test(raw)) return true;
+    const num = Number(raw);
+    return Number.isFinite(num) && num === 0;
+  }
+
+  function estimatedValueDisplay(item) {
+    if (isBudgetSecret(item)) return SIGILOSO_LABEL;
+    return money(item.estimated_value);
   }
 
   function pct(value) {
@@ -282,29 +314,108 @@
     if (!notice) return;
     const control = notice.control_number;
     const starred = favCache.has(control);
-    const inPipe = !!readPipeline()[control];
     if (els.favoriteBtn) {
-      els.favoriteBtn.textContent = starred
-        ? "Nas Favoritas"
-        : "Adicionar às Favoritas";
+      els.favoriteBtn.textContent = starred ? "Favorita ★" : "Favoritar";
       els.favoriteBtn.classList.toggle("is-on", starred);
     }
+    // Fluxo padrão: Radar → Favoritar → Pipeline (sem botões extras no detalhe).
     if (els.pipelineAddBtn) {
-      // Pipeline only after favorited (or already in pipeline).
-      const show = starred || inPipe;
-      els.pipelineAddBtn.hidden = !show;
-      els.pipelineAddBtn.disabled = inPipe;
-      els.pipelineAddBtn.textContent = inPipe
-        ? "No Pipeline (Oportunidades)"
-        : "Enviar ao Pipeline";
-      els.pipelineAddBtn.classList.toggle("is-on", inPipe);
+      els.pipelineAddBtn.hidden = true;
+    }
+    if (els.dispatchBtn) {
+      els.dispatchBtn.hidden = true;
     }
   }
 
-  function renderItemAccordion(lines) {
+  function readDetailCache(control) {
+    if (!control) return null;
+    try {
+      const raw = JSON.parse(sessionStorage.getItem(DETAIL_CACHE_KEY) || "{}");
+      const hit = raw && raw[control];
+      return hit && typeof hit === "object" ? hit : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function writeDetailCache(control, payload) {
+    if (!control || !payload) return;
+    try {
+      const raw = JSON.parse(sessionStorage.getItem(DETAIL_CACHE_KEY) || "{}");
+      const map = raw && typeof raw === "object" ? raw : {};
+      map[control] = {
+        ...payload,
+        _cached_at: new Date().toISOString(),
+      };
+      // Keep a small LRU of detail shells for instant paint.
+      const keys = Object.keys(map);
+      if (keys.length > 24) {
+        keys.slice(0, keys.length - 24).forEach((k) => delete map[k]);
+      }
+      sessionStorage.setItem(DETAIL_CACHE_KEY, JSON.stringify(map));
+    } catch {
+      /* ignore quota */
+    }
+  }
+
+  function organLineTotal(item) {
+    const raw =
+      item.organ_line_total != null
+        ? item.organ_line_total
+        : item.estimated_line_value;
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  function sumOrganTotals(lines) {
+    let sum = 0;
+    let has = false;
+    lines.forEach((item) => {
+      const n = organLineTotal(item);
+      if (n != null) {
+        sum += n;
+        has = true;
+      }
+    });
+    return has ? sum : null;
+  }
+
+  function cleanMarketQuery(raw) {
+    let text = String(raw || "").replace(/\s+/g, " ").trim();
+    if (!text) return "";
+    text = text
+      .replace(/\[licitanet\]/gi, " ")
+      .replace(/\b(credenciamento|registro de pre[cç]os?|preg[aã]o eletr[oô]nico)\b/gi, " ")
+      .replace(/\b(contrata[cç][aã]o de empresa(s)? especializada(s)?( na| no| em)?)\b/gi, " ")
+      .replace(/\b(aquisi[cç][aã]o de|fornecimento de|compra de)\b/gi, " ")
+      .replace(/[|;]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    // Prefer head before long CATMAT noise / parentheses dump.
+    const head = text.split(/\s[-–:]\s/)[0].trim() || text;
+    return head.length > 72 ? `${head.slice(0, 69)}…` : head;
+  }
+
+  function rebuildMarketSearchUrl(store, query) {
+    const q = cleanMarketQuery(query);
+    if (!q) return "";
+    const enc = encodeURIComponent(q);
+    const name = String(store || "").toLowerCase();
+    // Prefer wide / shopping search — never force Kabum / ML / Amazon.
+    if (name.includes("google") || name.includes("shopping") || name.includes("serpapi")) {
+      return `https://www.google.com/search?tbm=shop&hl=pt-BR&gl=br&q=${enc}`;
+    }
+    if (name.includes("web") || name.includes("busca")) {
+      return `https://www.google.com/search?hl=pt-BR&gl=br&q=${enc}+fornecedor+atacado+B2B`;
+    }
+    return "";
+  }
+
+  function renderItemAccordion(lines, { showMarketKpis = true } = {}) {
     if (!els.arbLines) return;
     if (!lines.length) {
-      els.arbLines.innerHTML = "";
+      els.arbLines.innerHTML =
+        '<p class="empty muted">Nenhum item oficial isolado neste edital.</p>';
       return;
     }
     els.arbLines.innerHTML = lines
@@ -312,34 +423,67 @@
         const name = itemDisplayName(item);
         const short = truncate(name, 110);
         const qty = item.quantity != null ? item.quantity : "—";
-        const organUnit = money(
-          item.organ_unit_estimate != null
-            ? item.organ_unit_estimate
-            : item.estimated_unit_value
-        );
-        const organTotal = money(
-          item.organ_line_total != null
-            ? item.organ_line_total
-            : item.estimated_line_value
-        );
-        const marketUnit = money(item.unit_cost);
-        const marketTotal = money(item.line_total);
-        const mPct = pct(item.margin_pct);
+        const lineSecret = Boolean(item.budget_secret);
+        const organUnit = lineSecret
+          ? SIGILOSO_LABEL
+          : money(
+              item.organ_unit_estimate != null
+                ? item.organ_unit_estimate
+                : item.estimated_unit_value
+            );
+        const organTotal = lineSecret
+          ? SIGILOSO_LABEL
+          : money(
+              item.organ_line_total != null
+                ? item.organ_line_total
+                : item.estimated_line_value
+            );
+        const hasMarket = item.unit_cost != null || item.line_total != null;
+        const mPct =
+          item.margin_pct != null ? pct(item.margin_pct) : null;
         const open = idx === 0 ? " open" : "";
-        return `<details class="arb-item" role="listitem"${open}>
+        const pricedClass = hasMarket ? "" : " is-unpriced";
+        const winner = item.winner_source || item.best_offer || null;
+        const winnerUrl = winner && winner.url ? String(winner.url) : "";
+        const winnerStore =
+          (winner && (winner.store_name || winner.merchant)) || "loja";
+        const winnerLink =
+          winnerUrl
+            ? `<div class="arb-winner-link"><dt>Menor preço</dt><dd>
+                <a class="market-search-link" href="${escapeHtml(winnerUrl)}" target="_blank" rel="noopener noreferrer">
+                  ${escapeHtml(money(item.unit_cost))} · Ver oferta na ${escapeHtml(winnerStore)}
+                </a>
+              </dd></div>`
+            : "";
+        const marketBlock =
+          showMarketKpis && hasMarket
+            ? `<div><dt>Unit. mercado</dt><dd>${escapeHtml(money(item.unit_cost))}</dd></div>
+              <div><dt>Total mercado</dt><dd>${escapeHtml(money(item.line_total))}</dd></div>
+              <div><dt>Margem</dt><dd>${escapeHtml(mPct || "—")}</dd></div>
+              ${winnerLink}`
+            : winnerLink;
+        return `<details class="arb-item${pricedClass}" role="listitem"${open}>
           <summary>
             <span class="arb-item-title" title="${escapeHtml(name)}">${escapeHtml(short)}</span>
-            <span class="arb-item-meta">${escapeHtml(String(qty))} · margem ${escapeHtml(mPct)}</span>
+            <span class="arb-item-meta">${escapeHtml(String(qty))} un.${
+              hasMarket && mPct ? ` · margem ${escapeHtml(mPct)}` : ""
+            }</span>
           </summary>
           <div class="arb-item-body">
             <p class="arb-item-full">${escapeHtml(name)}</p>
             <dl class="arb-item-kpis">
               <div><dt>Qtd</dt><dd>${escapeHtml(String(qty))}</dd></div>
-              <div><dt>Unit. órgão</dt><dd>${escapeHtml(organUnit)}</dd></div>
-              <div><dt>Total órgão</dt><dd>${escapeHtml(organTotal)}</dd></div>
-              <div><dt>Unit. mercado</dt><dd>${escapeHtml(marketUnit)}</dd></div>
-              <div><dt>Total mercado</dt><dd>${escapeHtml(marketTotal)}</dd></div>
-              <div><dt>Margem</dt><dd>${escapeHtml(mPct)}</dd></div>
+              <div><dt>Unit. órgão</dt><dd>${
+                lineSecret
+                  ? `<span class="sigiloso-badge">${SIGILOSO_LABEL}</span>`
+                  : escapeHtml(organUnit)
+              }</dd></div>
+              <div><dt>Total órgão</dt><dd>${
+                lineSecret
+                  ? `<span class="sigiloso-badge">${SIGILOSO_LABEL}</span>`
+                  : escapeHtml(organTotal)
+              }</dd></div>
+              ${marketBlock}
             </dl>
           </div>
         </details>`;
@@ -350,43 +494,233 @@
   function renderArbitration(panel) {
     arbitration = panel || null;
     const data = panel || {};
-    els.arbMargin.textContent = pct(data.estimated_gross_margin_pct);
-    if (notice && notice.control_number && data.estimated_gross_margin_pct != null) {
-      storeMargin(notice.control_number, data.estimated_gross_margin_pct);
-    }
-    els.arbCost.textContent = money(data.estimated_acquisition_cost);
-    if (els.arbMaxBid) {
-      els.arbMaxBid.textContent = money(data.max_bid_value);
-    }
-    if (els.arbAnchor && data.max_bid_value != null) {
-      els.arbAnchor.textContent = `Âncora: valor estimado do edital ${money(data.max_bid_value)}`;
-    }
-    const code = data.viability || "risco";
-    const label = data.viability_label || "Risco";
-    els.arbViability.textContent = label;
-    els.arbViability.className = `viability-pill ${escapeHtml(code)}`;
-    els.arbNote.textContent = data.note || "";
-
     const lines = Array.isArray(data.line_items) ? data.line_items : [];
     const sources = Array.isArray(data.market_sources) ? data.market_sources : [];
+    const pricedCount = lines.filter(
+      (item) => item.unit_cost != null || item.line_total != null
+    ).length;
+    const organSum = sumOrganTotals(lines);
+    const hasCost = data.estimated_acquisition_cost != null && data.estimated_acquisition_cost !== "";
+
+    const secret =
+      Boolean(data.budget_secret) ||
+      (notice && isBudgetSecret(notice));
+    const suggested =
+      data.suggested_bid_value != null && data.suggested_bid_value !== ""
+        ? data.suggested_bid_value
+        : null;
+    const targetMargin =
+      data.target_margin_pct != null && data.target_margin_pct !== ""
+        ? data.target_margin_pct
+        : data.estimated_gross_margin_pct;
+    const displayMax = secret
+      ? suggested
+      : data.max_bid_value != null
+        ? data.max_bid_value
+        : suggested;
+
+    if (els.arbMaxBidLabel) {
+      els.arbMaxBidLabel.textContent = secret
+        ? "Sua Proposta Sugerida"
+        : "Valor Total Edital";
+    }
+    if (els.arbMarginLabel) {
+      els.arbMarginLabel.textContent = secret
+        ? "Margem Aplicada"
+        : "Margem do Lote";
+    }
+
+    if (els.arbMaxBid) {
+      if (secret && suggested == null && !hasCost) {
+        els.arbMaxBid.innerHTML = `<span class="sigiloso-badge">${SIGILOSO_LABEL}</span>`;
+      } else if (secret && suggested == null) {
+        els.arbMaxBid.textContent = "Aguardando cotações";
+      } else {
+        els.arbMaxBid.textContent = money(displayMax);
+      }
+    }
+    if (els.arbAnchor) {
+      if (secret && suggested != null) {
+        els.arbAnchor.textContent = `Proposta sugerida automática: ${money(suggested)} (margem alvo ${pct(targetMargin)})`;
+      } else if (secret) {
+        els.arbAnchor.textContent =
+          "Orçamento sigiloso — proposta calculada via COGS × margem padrão";
+      } else if (displayMax != null) {
+        els.arbAnchor.textContent = `Âncora: valor estimado do edital ${money(displayMax)}`;
+      }
+    }
+    if (els.arbSecretBox) {
+      els.arbSecretBox.hidden = !secret;
+    }
+
+    const skipCogs = Boolean(data.skip_goods_cogs);
+    const CONCESSION_BANNER =
+      "Contrato de Concessão / Imóvel — Sem Custos de Insumos de Revenda. Analisar viabilidade contratual via Auditoria Grok.";
+    const natureLabel = data.viability_label || CONCESSION_BANNER;
+    if (skipCogs) {
+      if (els.arbConcessionBox) {
+        els.arbConcessionBox.hidden = false;
+        if (els.arbConcessionTitle) {
+          els.arbConcessionTitle.textContent = natureLabel;
+        } else {
+          els.arbConcessionBox.innerHTML = `<p class="arb-concession-title">${escapeHtml(
+            natureLabel
+          )}</p>`;
+        }
+      }
+      if (els.arbCostMetric) els.arbCostMetric.hidden = true;
+      if (els.arbBreakdown) els.arbBreakdown.hidden = true;
+      if (els.arbSourcesWrap) els.arbSourcesWrap.hidden = true;
+      if (els.arbCost) {
+        els.arbCost.textContent = "—";
+        els.arbCost.classList.add("is-empty");
+      }
+      if (els.arbCostHint) {
+        els.arbCostHint.hidden = true;
+        els.arbCostHint.textContent = "";
+      }
+      if (els.arbMargin) els.arbMargin.textContent = "—";
+      if (els.arbViability) {
+        els.arbViability.textContent = "Concessão / Imóvel";
+        els.arbViability.className = "viability-pill media";
+      }
+      if (els.arbCoverage) {
+        els.arbCoverage.hidden = true;
+        els.arbCoverage.textContent = "";
+      }
+      if (els.arbNote) {
+        els.arbNote.textContent = data.note || natureLabel;
+      }
+      return;
+    }
+    if (els.arbConcessionBox) els.arbConcessionBox.hidden = true;
+    if (els.arbCostMetric) els.arbCostMetric.hidden = false;
+    if (els.arbSourcesWrap) els.arbSourcesWrap.hidden = false;
+
+    if (els.arbCost) {
+      els.arbCost.classList.toggle("is-empty", !hasCost);
+      if (hasCost) {
+        els.arbCost.textContent = money(data.estimated_acquisition_cost);
+      } else if (lines.length) {
+        els.arbCost.textContent = "Sem cotação";
+      } else {
+        els.arbCost.textContent = "—";
+      }
+    }
+    if (els.arbCostHint) {
+      if (secret && hasCost && targetMargin != null) {
+        els.arbCostHint.hidden = false;
+        els.arbCostHint.textContent = `COGS automático · margem alvo ${pct(targetMargin)}`;
+      } else if (!hasCost && organSum != null && organSum > 0 && !secret) {
+        els.arbCostHint.hidden = false;
+        els.arbCostHint.textContent = `Soma órgão: ${money(organSum)}`;
+      } else if (!hasCost && lines.length) {
+        els.arbCostHint.hidden = false;
+        els.arbCostHint.textContent = "Sem cotação válida — rode Auditar Edital & Margem";
+      } else {
+        els.arbCostHint.hidden = true;
+        els.arbCostHint.textContent = "";
+      }
+    }
+
+    const marginValue = secret
+      ? targetMargin
+      : data.estimated_gross_margin_pct;
+    const noMarketMargin = !hasCost && marginValue == null;
+    els.arbMargin.textContent = noMarketMargin ? "—" : pct(marginValue);
+    if (notice && notice.control_number && marginValue != null) {
+      storeMargin(notice.control_number, marginValue);
+    }
+
+    let code = data.viability || "risco";
+    let label = data.viability_label || "Risco";
+    if (secret && suggested != null) {
+      code = "alta";
+      label = "Proposta sugerida";
+    } else if (noMarketMargin && lines.length) {
+      code = "sem-cotacao";
+      label = "Sem cotação";
+    } else if (!lines.length && marginValue == null) {
+      code = "sem-cotacao";
+      label = "Sem itens";
+    }
+    els.arbViability.textContent = label;
+    els.arbViability.className = `viability-pill ${escapeHtml(code)}`;
+
+    if (els.arbCoverage) {
+      if (lines.length) {
+        els.arbCoverage.hidden = false;
+        els.arbCoverage.textContent = `${pricedCount} de ${lines.length} item(ns) com cotação de mercado`;
+      } else {
+        els.arbCoverage.hidden = false;
+        els.arbCoverage.textContent =
+          "Nenhum item isolado — margem indisponível até haver linhas PNCP ou parse do objeto.";
+      }
+    }
+    if (els.arbItemsSub) {
+      els.arbItemsSub.textContent = lines.length
+        ? pricedCount
+          ? `Menor preço confiável por SKU · ${pricedCount}/${lines.length} cotados`
+          : "Itens do órgão listados — ainda sem preço de mercado"
+        : "Aguardando itens oficiais ou parse do objeto";
+    }
+
+    const noteBits = [];
+    if (data.note) noteBits.push(data.note);
+    els.arbNote.textContent = noteBits.join(" ");
+
     const hasBreakdown = lines.length > 0 || sources.length > 0;
     if (els.arbBreakdown) {
       els.arbBreakdown.hidden = !hasBreakdown;
     }
-    renderItemAccordion(lines);
+
+    const allUnpriced = lines.length > 0 && pricedCount === 0 && !hasCost;
+    let emptyCta = "";
+    if (allUnpriced) {
+      emptyCta = `<div class="arb-empty-quote" role="status">
+        <p class="arb-empty-title">Sem cotação de mercado</p>
+        <p class="muted">Nenhum item tem preço válido. Rode a auditoria de custo para varrer fornecedores.</p>
+        <button type="button" class="row-cta primary gold-interactive" id="arb-audit-cta">
+          Executar Auditoria de Custo
+        </button>
+      </div>`;
+    }
+
+    renderItemAccordion(lines, { showMarketKpis: !allUnpriced && !secret });
+    if (els.arbLines && emptyCta) {
+      els.arbLines.insertAdjacentHTML("afterbegin", emptyCta);
+      const cta = document.getElementById("arb-audit-cta");
+      if (cta && els.auditBtn) {
+        cta.addEventListener("click", () => els.auditBtn.click());
+      }
+    }
+
     if (els.arbSources) {
-      els.arbSources.innerHTML = sources
-        .map((src) => {
-          const store = src.store_name || "Fonte";
-          const price = money(src.unit_price_estimate);
-          const href = src.url || "#";
-          const q = src.query_string || src.product_key || "";
-          return `<li>
-            <a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(store)}</a>
-            <span class="src-meta">${escapeHtml(q)} · est. ${escapeHtml(price)}</span>
+      // One winner link per product — already deduped server-side.
+      els.arbSources.innerHTML = sources.length
+        ? sources
+            .map((src) => {
+              const store = src.store_name || "Loja";
+              const rawQ = src.query_string || src.product_key || "";
+              const q = cleanMarketQuery(rawQ);
+              const href = src.url || rebuildMarketSearchUrl(store, q) || "#";
+              const priced =
+                src.unit_price_estimate != null &&
+                Number(src.unit_price_estimate) > 0;
+              const price = money(src.unit_price_estimate);
+              return `<li>
+            <span class="src-meta">Menor preço encontrado${
+              priced ? `: ${escapeHtml(price)}` : ""
+            }</span>
+            <a class="market-search-link" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">Ver oferta na ${escapeHtml(store)}</a>
+            <span class="src-meta muted">${escapeHtml(q || "SKU")}</span>
           </li>`;
-        })
-        .join("");
+            })
+            .join("")
+        : '<li class="muted">Nenhuma oferta vencedora gerada para este objeto.</li>';
+    }
+    if (els.arbSourcesWrap) {
+      els.arbSourcesWrap.open = sources.length > 0 || allUnpriced;
     }
   }
 
@@ -426,33 +760,101 @@
     if (els.municipality) {
       els.municipality.textContent = item.municipality || "—";
     }
+    // Logistics HQ (Muriaé) bias removed from detail — radius around user city
+    // belongs on Radar prefs later, not as a hard-coded footnote here.
     if (els.logistics) {
-      if (item.low_logistics_cost && item.logistics_badge) {
-        const dist =
-          item.distance_km != null
-            ? ` · ${Number(item.distance_km).toLocaleString("pt-BR")} km de Muriaé/MG`
-            : "";
-        els.logistics.innerHTML = `<span class="badge logistics">${escapeHtml(item.logistics_badge)}</span><span class="muted">${escapeHtml(dist)}</span>`;
-      } else if (item.distance_km != null) {
-        els.logistics.textContent = `${Number(item.distance_km).toLocaleString("pt-BR")} km de Muriaé/MG`;
+      els.logistics.textContent = "";
+      els.logistics.hidden = true;
+    }
+    if (els.modality) {
+      els.modality.textContent = item.modality_name || "—";
+    }
+    if (isBudgetSecret(item)) {
+      els.value.innerHTML = `<span class="sigiloso-badge">${SIGILOSO_LABEL}</span>`;
+    } else {
+      els.value.textContent = estimatedValueDisplay(item);
+    }
+    if (els.arbSecretBox) {
+      els.arbSecretBox.hidden = !isBudgetSecret(item);
+    }
+
+    if (els.windowNote) {
+      const openAt = item.proposal_open_at ? new Date(item.proposal_open_at) : null;
+      const closeAt = item.proposal_close_at
+        ? new Date(item.proposal_close_at)
+        : null;
+      const openOk = openAt && !Number.isNaN(openAt.getTime());
+      const closeOk = closeAt && !Number.isNaN(closeAt.getTime());
+      if (openOk && closeOk) {
+        const sameClock =
+          openAt.getDate() === closeAt.getDate() &&
+          openAt.getMonth() === closeAt.getMonth() &&
+          openAt.getHours() === closeAt.getHours() &&
+          openAt.getMinutes() === closeAt.getMinutes();
+        const yearSpan = closeAt.getFullYear() - openAt.getFullYear();
+        if (sameClock && yearSpan >= 1) {
+          els.windowNote.hidden = false;
+          els.windowNote.textContent = `Janela típica de credenciamento: abertura ${formatDt(
+            item.proposal_open_at
+          )} → encerramento ${formatDt(
+            item.proposal_close_at
+          )} (mesmo dia/hora, anos diferentes no PNCP).`;
+        } else if (openAt.getTime() === closeAt.getTime()) {
+          els.windowNote.hidden = false;
+          els.windowNote.textContent =
+            "Abertura e encerramento vieram iguais no PNCP — confira no portal oficial.";
+        } else {
+          els.windowNote.hidden = true;
+          els.windowNote.textContent = "";
+        }
       } else {
-        els.logistics.textContent = "Sem estimativa logística";
+        els.windowNote.hidden = true;
+        els.windowNote.textContent = "";
       }
     }
-    els.modality.textContent = item.modality_name || "—";
-    els.value.textContent = money(item.estimated_value);
-    els.object.textContent = item.object_text || "—";
-    if (item.complementary_info) {
-      els.complement.hidden = false;
-      els.complement.textContent = item.complementary_info;
-    } else {
-      els.complement.hidden = true;
+
+    const summary = (item.executive_summary || "").trim();
+    const fullObject = (item.object_text || "").trim();
+    const complement = (item.complementary_info || "").trim();
+    // Avoid repeating the hero title/summary as "objeto completo".
+    const objectIsDuplicate =
+      !fullObject ||
+      fullObject === summary ||
+      (summary && fullObject.startsWith(summary) && fullObject.length < summary.length + 8);
+    if (els.object) {
+      els.object.textContent = objectIsDuplicate && !complement ? "—" : fullObject || "—";
+    }
+    if (els.complement) {
+      if (complement) {
+        els.complement.hidden = false;
+        els.complement.textContent = complement;
+      } else {
+        els.complement.hidden = true;
+        els.complement.textContent = "";
+      }
+    }
+    if (els.secondary) {
+      const hasExtra =
+        (fullObject && !objectIsDuplicate) || Boolean(complement);
+      els.secondary.hidden = !hasExtra;
+      if (hasExtra && !els.secondary.open) {
+        // Keep collapsed by default — hero already carries the headline.
+        els.secondary.open = false;
+      }
+    }
+    if (els.objectTeaser) {
+      els.objectTeaser.hidden = true;
+      els.objectTeaser.textContent = "";
     }
     if (item.source_url) {
       els.pncpLink.hidden = false;
       els.pncpLink.href = item.source_url;
     } else {
       els.pncpLink.hidden = true;
+    }
+    if (els.backLink) {
+      els.backLink.href = "/#radar";
+      els.backLink.textContent = "← Voltar ao Radar";
     }
     renderArbitration(item.arbitration || null);
     syncActionButtons();
@@ -543,10 +945,18 @@
     els.dispatchStatus.className = `dispatch-status${kind ? ` ${kind}` : ""}`;
   }
 
-  async function runAudit() {
+  async function runAudit({
+    forceRefresh = false,
+    silent = false,
+    cacheOnly = false,
+  } = {}) {
     if (!notice) return;
     els.auditPanel.hidden = false;
-    els.auditBody.innerHTML = '<p class="empty">Consultando Grok…</p>';
+    if (!silent) {
+      els.auditBody.innerHTML = forceRefresh
+        ? '<p class="empty">Consultando Grok (nova auditoria)…</p>'
+        : '<p class="empty">Carregando auditoria (cache ou Grok)…</p>';
+    }
     try {
       const response = await fetch("/api/audit", {
         method: "POST",
@@ -560,12 +970,25 @@
           modality_name: notice.modality_name,
           status_name: notice.status_name,
           estimated_value: notice.estimated_value,
+          budget_secret: Boolean(notice.budget_secret) || isBudgetSecret(notice),
           source_url: notice.source_url,
           matched_terms: notice.matched_terms || [],
+          force_refresh: Boolean(forceRefresh),
+          cache_only: Boolean(cacheOnly),
         }),
       });
       const payload = await response.json();
+      if (payload.cache_miss) {
+        if (silent) {
+          els.auditPanel.hidden = true;
+          return;
+        }
+      }
       if (response.status === 503 || payload.ok === false) {
+        if (silent && payload.from_cache !== true) {
+          els.auditPanel.hidden = true;
+          return;
+        }
         renderAudit({
           ok: false,
           error: payload.error || "Auditoria indisponível (503).",
@@ -579,7 +1002,18 @@
         throw new Error(payload.error || `HTTP ${response.status}`);
       }
       renderAudit({ ok: true, ...payload });
+      if (payload.from_cache) {
+        const meta = document.createElement("p");
+        meta.className = "audit-meta muted";
+        meta.textContent =
+          "Resultado do cache local (SQLite) — sem novo consumo de créditos Grok.";
+        els.auditBody.appendChild(meta);
+      }
     } catch (err) {
+      if (silent) {
+        els.auditPanel.hidden = true;
+        return;
+      }
       renderAudit({ ok: false, error: err.message || String(err) });
     }
   }
@@ -633,19 +1067,72 @@
     if (!control) {
       els.error.hidden = false;
       els.error.textContent = "Número de controle ausente na URL.";
+      els.summary.textContent = "Edital não encontrado";
       return;
     }
+    // 1) Paint instantâneo a partir do sessionStorage (shell do Radar / visita anterior).
+    const warm = readDetailCache(control);
+    if (warm) {
+      try {
+        renderDetail(warm);
+        if (els.arbNote) {
+          els.arbNote.textContent =
+            "Exibindo cache local — atualizando painel em segundo plano…";
+        }
+      } catch {
+        /* soft */
+      }
+    } else if (els.summary && /carregando/i.test(els.summary.textContent || "")) {
+      els.summary.textContent = `Carregando ${control}…`;
+    }
+    if (els.arbNote && !warm) {
+      els.arbNote.textContent = "Carregando do cache local…";
+    }
+
     try {
+      // 2) Resposta rápida (SQLite/índice, sem consultar_itens PNCP).
       const response = await fetch(`/api/bids/${encodeURIComponent(control)}`);
       const payload = await response.json();
       if (!response.ok) {
         throw new Error(payload.error || `HTTP ${response.status}`);
       }
       renderDetail(payload);
+      writeDetailCache(control, payload);
+      if (els.error) {
+        els.error.hidden = true;
+        els.error.textContent = "";
+      }
+      // 3) Enrich em background (itens oficiais PNCP) sem travar a UI.
+      enrichDetailInBackground(control);
+      // 4) Se já existir auditoria Grok cacheada, mostra sem gastar créditos.
+      runAudit({ silent: true, cacheOnly: true }).catch(() => {});
     } catch (err) {
-      els.summary.textContent = "Edital não encontrado";
-      els.error.hidden = false;
-      els.error.textContent = err.message || String(err);
+      if (!notice) {
+        els.summary.textContent = "Edital não encontrado";
+        els.error.hidden = false;
+        els.error.textContent = err.message || String(err);
+      }
+      if (els.arbNote) {
+        els.arbNote.textContent = notice
+          ? "Mantendo dados em cache — falha ao atualizar o painel."
+          : "Falha ao carregar o painel de arbitragem. Tente recarregar a página.";
+      }
+    }
+  }
+
+  async function enrichDetailInBackground(control) {
+    try {
+      const response = await fetch(
+        `/api/bids/${encodeURIComponent(control)}?enrich=1`
+      );
+      const payload = await response.json();
+      if (!response.ok) return;
+      // Só aplica se ainda estamos no mesmo edital.
+      if (!notice || notice.control_number !== control) return;
+      renderDetail(payload);
+      writeDetailCache(control, payload);
+    } catch {
+      /* soft degrade — shell rápido já está na tela */
     }
   }
 
@@ -690,15 +1177,23 @@
     );
   }
 
-  els.auditBtn.addEventListener("click", runAudit);
-  els.dispatchBtn.addEventListener("click", runDispatch);
+  els.auditBtn.addEventListener("click", () => runAudit({ forceRefresh: false }));
   if (els.favoriteBtn) {
     els.favoriteBtn.addEventListener("click", runFavoriteToggle);
   }
-  if (els.pipelineAddBtn) {
-    els.pipelineAddBtn.addEventListener("click", runPipelineAdd);
+  // Shift+click no Auditar força nova chamada Grok (ignora cache).
+  if (els.auditBtn) {
+    els.auditBtn.addEventListener("contextmenu", (event) => {
+      event.preventDefault();
+      runAudit({ forceRefresh: true });
+    });
   }
-  Promise.all([refreshPipelineCache(), refreshFavoritesCache()]).finally(() => {
-    loadDetail();
-  });
+  // Load the edital immediately — don't block on favorites/pipeline hydrate.
+  loadDetail();
+  refreshPipelineCache().catch(() => {});
+  refreshFavoritesCache()
+    .catch(() => {})
+    .finally(() => {
+      if (notice) syncActionButtons();
+    });
 })();

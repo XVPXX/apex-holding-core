@@ -9,6 +9,8 @@
   const INTERESTS_KEY = "apex.dashboard.interestChips";
   const CAPITAL_KEY = "apex.dashboard.capitalFilter";
   const HOME_UF_KEY = "apex.dashboard.homeUf";
+  const OFFER_KIND_KEY = "apex.dashboard.offerKind";
+  const MODALITY_KEY = "apex.dashboard.modality";
   const MG_STATIC_PATH = "/static/data/mg-municipalities.json";
   const UF_CHUNK_PATH = "/static/data/uf_municipalities";
   const MUNI_SUGGEST_LIMIT = 18;
@@ -78,6 +80,18 @@
     saude: "Saúde & Insumos",
     servicos: "Serviços Gerais",
   };
+  const OFFER_KIND_LABELS = {
+    all: "Ambos",
+    produto: "Só produto",
+    servico: "Só serviço",
+  };
+  const MODALITY_LABELS = {
+    all: "Todas",
+    pregao_eletronico: "Pregão eletrônico",
+    dispensa: "Dispensa",
+    credenciamento: "Credenciamento",
+    concorrencia_eletronica: "Concorrência",
+  };
 
   const DEFAULT_ALERT_RULES = {
     enabled: true,
@@ -99,6 +113,10 @@
     status: document.getElementById("status"),
     minValue: document.getElementById("min_value"),
     maxValue: document.getElementById("max_value"),
+    maxValueVisible: document.getElementById("max_value_visible"),
+    registroPreco: document.getElementById("registro_preco"),
+    moreFiltersBtn: document.getElementById("radar-more-filters-btn"),
+    moreFiltersPanel: document.getElementById("radar-more-filters"),
     sort: document.getElementById("sort"),
     favoritesOnly: document.getElementById("favorites_only"),
     reload: document.getElementById("reload"),
@@ -150,14 +168,24 @@
     homeHighlights: document.getElementById("home-highlights"),
     homeHighlightsSub: document.getElementById("home-highlights-sub"),
     homeRefresh: document.getElementById("home-refresh"),
+    homeFunnelBars: document.getElementById("home-funnel-bars"),
+    homeFavList: document.getElementById("home-fav-list"),
     interestChips: document.getElementById("interest-chips"),
     capitalChips: document.getElementById("capital-chips"),
     capitalCustomWrap: document.getElementById("capital-custom-wrap"),
     capitalCustomMax: document.getElementById("capital-custom-max"),
+    offerKindChips: document.getElementById("offer-kind-chips"),
+    modalityChips: document.getElementById("modality-chips"),
     homeUf: document.getElementById("home-uf"),
     muniStatus: document.getElementById("muni-status"),
     radarStatus: document.getElementById("radar-status"),
     radarError: document.getElementById("radar-error"),
+    radarCards: document.getElementById("radar-cards"),
+    radarFeed: document.getElementById("radar-feed"),
+    radarFeedSub: document.getElementById("radar-feed-sub"),
+    radarFeedTitle: document.getElementById("radar-feed-title"),
+    radarFeedKicker: document.getElementById("radar-feed-kicker"),
+    radarRefreshFeed: document.getElementById("radar-refresh-feed"),
     ufTrigger: document.getElementById("uf-trigger"),
     ufSuggest: document.getElementById("uf-suggest"),
     ufCombo: document.getElementById("uf-combo"),
@@ -199,11 +227,40 @@
     return `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4)}`;
   }
 
+  const SIGILOSO_LABEL = "Sigiloso (Lei 14.133)";
+
+  function isBudgetSecret(item) {
+    if (!item) return false;
+    if (item.budget_secret === true) return true;
+    const raw = item.estimated_value;
+    if (typeof raw === "string" && /sigilos/i.test(raw)) return true;
+    const num = Number(raw);
+    return Number.isFinite(num) && num === 0;
+  }
+
   function money(value) {
     if (value == null || value === "") return "—";
+    if (typeof value === "string" && /sigilos/i.test(value)) return SIGILOSO_LABEL;
     const num = Number(value);
     if (Number.isNaN(num)) return value;
     return num.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+  }
+
+  function estimatedValueHtml(item) {
+    if (isBudgetSecret(item)) {
+      return `<span class="sigiloso-badge" title="Orçamento oculto no PNCP">${SIGILOSO_LABEL}</span>`;
+    }
+    const raw = item && item.estimated_value;
+    if (raw == null || raw === "") return escapeHtml("—");
+    return escapeHtml(money(raw));
+  }
+
+  function sumPublicEstimated(rows) {
+    return (Array.isArray(rows) ? rows : []).reduce((sum, row) => {
+      if (isBudgetSecret(row)) return sum;
+      const n = Number(row && row.estimated_value);
+      return Number.isFinite(n) && n > 0 ? sum + n : sum;
+    }, 0);
   }
 
   function escapeHtml(text) {
@@ -240,6 +297,29 @@
       return when ? `${when} · ${cd}` : cd;
     }
     return when || "—";
+  }
+
+  function isCriticalClose(item) {
+    const secs = Number(item && item.seconds_remaining);
+    if (Number.isFinite(secs) && secs >= 0) return secs > 0 && secs < 86400;
+    // Fallback only when API omits seconds: "1d 6h" must NOT look critical.
+    const label = String((item && item.countdown_label) || "").toLowerCase();
+    if (!label || label === "—" || label === "encerrado") return false;
+    if (/\b\d+\s*d\b/.test(label)) return false;
+    return (
+      /\b\d+\s*h\b/.test(label) ||
+      /\b\d+\s*m\b/.test(label) ||
+      /menos de|hoje|amanh[ãa]|minut/.test(label)
+    );
+  }
+
+  function countdownBadgeHtml(item) {
+    const label = String((item && item.countdown_label) || "").trim();
+    if (!label || label === "—") return "";
+    const critical = isCriticalClose(item);
+    return `<span class="countdown-badge${critical ? " is-critical" : ""}">${escapeHtml(
+      label
+    )}</span>`;
   }
 
   function formatSync(iso) {
@@ -417,13 +497,16 @@
   function readInterests() {
     try {
       const raw = localStorage.getItem(INTERESTS_KEY);
-      if (!raw) return ["tecnologia"];
+      // Sem chave ainda → default Tecnologia. Array vazio explícito = Nenhum.
+      if (raw == null) return ["tecnologia"];
       const parsed = JSON.parse(raw);
       if (!Array.isArray(parsed)) return ["tecnologia"];
-      const keys = parsed
+      if (parsed.some((k) => String(k || "").trim().toLowerCase() === "none")) {
+        return [];
+      }
+      return parsed
         .map((k) => String(k || "").trim().toLowerCase())
         .filter((k) => INTEREST_LABELS[k]);
-      return keys.length ? keys : ["tecnologia"];
     } catch {
       return ["tecnologia"];
     }
@@ -438,10 +521,11 @@
 
   function syncInterestChips() {
     if (!els.interestChips) return;
-    const active = new Set(readInterests());
+    const active = readInterests();
+    const noneOn = active.length === 0;
     els.interestChips.querySelectorAll(".interest-chip").forEach((chip) => {
       const key = chip.getAttribute("data-interest") || "";
-      const on = active.has(key);
+      const on = key === "none" ? noneOn : active.includes(key);
       chip.classList.toggle("is-active", on);
       chip.setAttribute("aria-pressed", on ? "true" : "false");
     });
@@ -449,14 +533,147 @@
 
   function toggleInterest(key) {
     const k = String(key || "").trim().toLowerCase();
+    if (k === "none") {
+      writeInterests([]);
+      syncInterestChips();
+      onStickyPrefsChanged();
+      return;
+    }
     if (!INTEREST_LABELS[k]) return;
     const current = readInterests();
     const next = current.includes(k)
       ? current.filter((item) => item !== k)
       : [...current, k];
-    writeInterests(next.length ? next : [k]);
+    // Permitir lista vazia (= Nenhum); não forçar manter um chip.
+    writeInterests(next);
     syncInterestChips();
-    loadHomeOverview();
+    onStickyPrefsChanged();
+  }
+
+  function readOfferKind() {
+    try {
+      const raw = (localStorage.getItem(OFFER_KIND_KEY) || "all").trim().toLowerCase();
+      return raw in OFFER_KIND_LABELS ? raw : "all";
+    } catch {
+      return "all";
+    }
+  }
+
+  function writeOfferKind(kind) {
+    const next = String(kind || "all").trim().toLowerCase();
+    const clean = next in OFFER_KIND_LABELS ? next : "all";
+    localStorage.setItem(OFFER_KIND_KEY, clean);
+    return clean;
+  }
+
+  function syncOfferKindChips() {
+    if (!els.offerKindChips) return;
+    const active = readOfferKind();
+    els.offerKindChips.querySelectorAll(".offer-kind-chip").forEach((chip) => {
+      const key = chip.getAttribute("data-kind") || "";
+      const on = key === active;
+      chip.classList.toggle("is-active", on);
+      chip.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+  }
+
+  function setOfferKind(kind) {
+    writeOfferKind(kind);
+    syncOfferKindChips();
+    onStickyPrefsChanged();
+  }
+
+  function readModality() {
+    try {
+      const raw = (localStorage.getItem(MODALITY_KEY) || "all").trim().toLowerCase();
+      return raw in MODALITY_LABELS ? raw : "all";
+    } catch {
+      return "all";
+    }
+  }
+
+  function writeModality(modality) {
+    const next = String(modality || "all").trim().toLowerCase();
+    const clean = next in MODALITY_LABELS ? next : "all";
+    localStorage.setItem(MODALITY_KEY, clean);
+    return clean;
+  }
+
+  function syncModalityChips() {
+    if (!els.modalityChips) return;
+    const active = readModality();
+    els.modalityChips.querySelectorAll(".modality-chip").forEach((chip) => {
+      const key = chip.getAttribute("data-modality") || "";
+      const on = key === active;
+      chip.classList.toggle("is-active", on);
+      chip.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+  }
+
+  function setModality(modality) {
+    writeModality(modality);
+    syncModalityChips();
+    onStickyPrefsChanged();
+  }
+
+  function formatPoolCounts(kindCounts, modalityCounts) {
+    const bits = [];
+    if (kindCounts && typeof kindCounts === "object") {
+      const p = Number(kindCounts.produto) || 0;
+      const s = Number(kindCounts.servico) || 0;
+      if (p || s) bits.push(`pool ${p} produto · ${s} serviço`);
+    }
+    if (modalityCounts && typeof modalityCounts === "object") {
+      const entries = Object.entries(modalityCounts)
+        .sort((a, b) => Number(b[1]) - Number(a[1]))
+        .slice(0, 3);
+      if (entries.length) {
+        bits.push(
+          entries.map(([name, n]) => `${name} ${n}`).join(" · ")
+        );
+      }
+    }
+    return bits.join(" · ");
+  }
+
+  function syncCapitalToMaxInput() {
+    // Valor máximo nativo: input visível em Mais Filtros prevalece.
+    if (els.maxValueVisible && els.maxValue) {
+      const typed = (els.maxValueVisible.value || "").trim();
+      els.maxValue.value = typed;
+      if (typed) {
+        writeCapitalFilter({ preset: "custom", max: Number(typed) });
+        return;
+      }
+    }
+    const capital = readCapitalFilter();
+    if (!els.maxValue) return;
+    els.maxValue.value =
+      capital.max != null && Number.isFinite(Number(capital.max))
+        ? String(capital.max)
+        : "";
+    if (els.maxValueVisible && els.maxValue.value && !els.maxValueVisible.value) {
+      els.maxValueVisible.value = els.maxValue.value;
+    }
+  }
+
+  function onStickyPrefsChanged() {
+    syncCapitalToMaxInput();
+    // Sticky prefs drive the cache feed. Interesse/capital/UF mudam o
+    // overview; modalidade PNCP / só-produto escalam para live (loadBids
+    // agora envia `interests` para o filtro estrito no backend).
+    if (activeView === "radar") {
+      const modality = readModality();
+      const offerKind = readOfferKind();
+      if ((modality && modality !== "all") || offerKind === "produto") {
+        loadBids();
+        return;
+      }
+      hasLoaded = false;
+      loadRadarFeed();
+    } else {
+      loadHomeOverview();
+    }
   }
 
   function readCapitalFilter() {
@@ -522,7 +739,7 @@
       writeCapitalFilter({ preset: key, max: Number(CAPITAL_PRESETS[key]) });
     }
     syncCapitalChips();
-    loadHomeOverview();
+    onStickyPrefsChanged();
   }
 
   function foldCity(value) {
@@ -616,8 +833,7 @@
       els.muniStatus.hidden = true;
       els.muniStatus.textContent = "";
       if (els.municipality) {
-        els.municipality.placeholder =
-          "Selecione a UF, depois digite o município…";
+        els.municipality.placeholder = "Cidade…";
       }
       return;
     }
@@ -960,6 +1176,13 @@
           : prev.estimated_value != null
             ? prev.estimated_value
             : null,
+      budget_secret: Boolean(
+        source.budget_secret != null
+          ? source.budget_secret
+          : prev.budget_secret != null
+            ? prev.budget_secret
+            : isBudgetSecret(source) || isBudgetSecret(prev)
+      ),
       proposal_close_at:
         source.proposal_close_at || prev.proposal_close_at || "",
       low_logistics_cost: !!(
@@ -1150,16 +1373,8 @@
 
     let totalValue = m.total_estimated_value;
     if (totalValue == null || totalValue === "") {
-      let sum = 0;
-      let has = false;
-      items.forEach((row) => {
-        const n = Number(row.estimated_value);
-        if (!Number.isNaN(n)) {
-          sum += n;
-          has = true;
-        }
-      });
-      totalValue = has ? sum : null;
+      const sum = sumPublicEstimated(items);
+      totalValue = sum > 0 ? sum : null;
     }
 
     if (els.metricMatched) els.metricMatched.textContent = String(matched);
@@ -1190,12 +1405,15 @@
       activeView === "favorites"
         ? "Favoritos locais"
         : activeView === "home"
-          ? "Visão geral"
-          : "Pronto para buscar"
+          ? "Painel analítico"
+          : "Radar · pronto"
     );
     if (els.error) els.error.hidden = true;
     if (els.body) {
       els.body.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">${idleMessage()}</td></tr>`;
+    }
+    if (els.radarCards && activeView === "radar") {
+      els.radarCards.innerHTML = `<p class="empty">${idleMessage()}</p>`;
     }
     setActiveChip(null);
   }
@@ -1204,7 +1422,7 @@
     if (item.low_logistics_cost && item.logistics_badge) {
       const dist =
         item.distance_km != null
-          ? ` title="${escapeHtml(String(item.distance_km))} km de Muriaé/MG"`
+          ? ` title="${escapeHtml(String(item.distance_km))} km"`
           : "";
       return `<span class="badge logistics"${dist}>${escapeHtml(item.logistics_badge)}</span>`;
     }
@@ -1262,7 +1480,7 @@
       <td class="col-uf">${escapeHtml(item.uf || "—")}</td>
       <td class="col-muni" title="${escapeHtml(muni)}">${escapeHtml(muni)}</td>
       <td class="col-logistics">${logisticsCell(item)}</td>
-      <td class="col-value">${escapeHtml(money(item.estimated_value))}</td>
+      <td class="col-value">${estimatedValueHtml(item)}</td>
       <td class="col-close">${escapeHtml(formatClose(item.proposal_close_at, item.countdown_label))}</td>
       <td class="col-status"><span class="badge ${statusClass}">${statusLabel}</span></td>
       <td class="col-action">
@@ -1271,9 +1489,136 @@
     </tr>`;
   }
 
-  function renderRows(items) {
-    if (!els.body) return;
+  function truncateText(value, max) {
+    const text = String(value || "").trim();
+    if (!text) return "";
+    if (text.length <= max) return text;
+    return `${text.slice(0, Math.max(0, max - 1))}…`;
+  }
+
+  function categoryTagHtml(item) {
+    const tag = String(item.category_tag || "").trim();
+    if (!tag) return "";
+    const isConcession =
+      item.skip_goods_cogs ||
+      /loca[cç][aã]o|im[oó]vel|concess/i.test(tag) ||
+      item.object_nature === "concession" ||
+      item.object_nature === "rental";
+    return `<span class="radar-category-tag${
+      isConcession ? " is-concession" : ""
+    }" title="${escapeHtml(
+      isConcession
+        ? "Locação/concessão — sem cotação de mercadoria"
+        : "Categoria semântica (pós-PNCP)"
+    )}">${escapeHtml(tag)}</span>`;
+  }
+
+  function opportunityCardHtml(item, favs) {
+    const control = item.control_number || "";
+    const path =
+      item.detail_path || `/bidding/${encodeURIComponent(control)}`;
+    const place =
+      [item.municipality, item.uf].filter(Boolean).join(" – ") || "—";
+    const agency = item.agency_name || "Órgão não informado";
+    const preview = truncateText(
+      item.object_preview || item.executive_summary || item.object_text || "",
+      110
+    );
+    const badge = countdownBadgeHtml(item);
+    const cat = categoryTagHtml(item);
+    return `<article class="opp-card glass" data-control="${escapeHtml(control)}">
+      <div class="opp-card-top">
+        <p class="opp-agency" title="${escapeHtml(agency)}">${escapeHtml(agency)}</p>
+        ${badge}
+      </div>
+      <p class="opp-place">${escapeHtml(place)}</p>
+      ${cat}
+      <a class="opp-summary" href="${escapeHtml(path)}" title="${escapeHtml(
+        item.object_preview || item.executive_summary || item.object_text || ""
+      )}">${
+        preview
+          ? escapeHtml(preview)
+          : '<span class="muted">Sem resumo — abrir edital</span>'
+      }</a>
+      <div class="opp-meta">
+        <span class="opp-value">${estimatedValueHtml(item)}</span>
+      </div>
+      <div class="opp-actions row-actions">${rowActionsHtml(item, favs, "radar")}</div>
+    </article>`;
+  }
+
+  function setRadarFeedMode(mode, meta) {
+    const isSearch = mode === "search";
+    if (els.radarFeed) {
+      els.radarFeed.dataset.feedMode = isSearch ? "search" : "cache";
+    }
+    if (els.radarFeedKicker) {
+      els.radarFeedKicker.textContent = isSearch
+        ? "Busca PNCP"
+        : "Cache local";
+    }
+    if (els.radarFeedTitle) {
+      els.radarFeedTitle.textContent =
+        (meta && meta.title) ||
+        (isSearch ? "Resultados da busca PNCP" : "Feed do cache");
+    }
+  }
+
+  function renderRadarCards(items, meta) {
+    if (!els.radarCards) return;
     const favs = readFavorites();
+    const rows = Array.isArray(items) ? items : [];
+    if (els.radarFeedSub) {
+      els.radarFeedSub.textContent =
+        (meta && meta.subtitle) ||
+        (rows.length
+          ? `${rows.length} oportunidade(s)`
+          : "Ajuste filtros sticky ou busque no PNCP");
+    }
+    setRadarFeedMode(
+      (meta && meta.mode) || (hasLoaded ? "search" : "cache"),
+      meta
+    );
+    if (!rows.length) {
+      els.radarCards.innerHTML = `<p class="empty">${
+        hasLoaded
+          ? "Nenhuma oportunidade para os filtros atuais."
+          : "Nenhum edital no cache alinhado aos filtros. Busque no PNCP ou alargue capital/UF."
+      }</p>`;
+      return;
+    }
+    els.radarCards.innerHTML = rows
+      .map((item) => opportunityCardHtml(item, favs))
+      .join("");
+  }
+
+  function renderRows(items) {
+    const favs = readFavorites();
+    renderRadarCards(items, {
+      mode: hasLoaded ? "search" : "cache",
+      title: hasLoaded ? "Resultados da busca PNCP" : "Feed do cache",
+      subtitle: hasLoaded
+        ? `${(items || []).length} resultado(s) da busca — separado do feed do cache`
+        : undefined,
+    });
+    // Stash shells for instant detail paint.
+    (items || []).forEach((item) => {
+      if (!item || !item.control_number) return;
+      try {
+        const key = "apex.dashboard.detail_cache";
+        const raw = JSON.parse(sessionStorage.getItem(key) || "{}");
+        const map = raw && typeof raw === "object" ? raw : {};
+        map[item.control_number] = {
+          ...item,
+          arbitration: item.arbitration || {},
+          _cached_at: new Date().toISOString(),
+        };
+        sessionStorage.setItem(key, JSON.stringify(map));
+      } catch {
+        /* ignore */
+      }
+    });
+    if (!els.body) return;
     if (!items.length) {
       els.body.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">${
         hasLoaded ? "Nenhuma licitação para os filtros atuais." : idleMessage()
@@ -1283,21 +1628,165 @@
     els.body.innerHTML = items.map((item) => rowHtml(item, favs, "radar")).join("");
   }
 
+  async function loadRadarFeed() {
+    syncInterestChips();
+    syncCapitalChips();
+    syncOfferKindChips();
+    syncModalityChips();
+    syncHomeUfSelect();
+    syncCapitalToMaxInput();
+    const interests = readInterests();
+    const capital = readCapitalFilter();
+    const offerKind = readOfferKind();
+    const modality = readModality();
+    const homeUf = readHomeUf();
+    const minVal = els.minValue ? (els.minValue.value || "").trim() : "";
+    if (homeUf) {
+      setSelectedUfs([homeUf]);
+      // Warm municipality typeahead for the sticky UF (placeholder + status).
+      try {
+        const names = await loadMunicipalitiesForUf(homeUf);
+        lastMunicipalities = names;
+        setMunicipalityStatus(homeUf, names.length);
+        await ensureMunicipalityOptions(names);
+      } catch {
+        setMunicipalityStatus(homeUf, 0);
+      }
+    } else if (selectedUfs().length === 0) {
+      setSelectedUfs([]);
+    }
+    const params = new URLSearchParams();
+    if (interests.length) params.set("interests", interests.join(","));
+    if (capital.max != null) params.set("max_value", String(capital.max));
+    if (minVal) params.set("min_value", minVal);
+    if (offerKind && offerKind !== "all") params.set("offer_kind", offerKind);
+    if (modality && modality !== "all") params.set("modality", modality);
+    if (homeUf) params.set("uf", homeUf);
+    const qs = params.toString() ? `?${params.toString()}` : "";
+    if (els.radarCards) {
+      els.radarCards.innerHTML = '<p class="empty">Carregando feed do cache…</p>';
+    }
+    try {
+      const response = await fetch(`/api/cache/overview${qs}`);
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
+      const rows = (payload.highlights || []).map((row) => ({
+        ...row,
+        status: "active",
+        executive_summary: row.executive_summary || row.object_preview || "",
+      }));
+      hasLoaded = false;
+      lastHighlights = rows;
+      const bits = [];
+      if (interests.length) {
+        bits.push(interests.map((k) => INTEREST_LABELS[k] || k).join(" · "));
+      } else {
+        bits.push("sem interesse");
+      }
+      if (modality && modality !== "all") {
+        bits.push(MODALITY_LABELS[modality] || modality);
+      }
+      if (offerKind && offerKind !== "all") {
+        bits.push(OFFER_KIND_LABELS[offerKind] || offerKind);
+      }
+      if (minVal) bits.push(`mín. ${money(minVal)}`);
+      if (capital.max != null) bits.push(capitalFilterLabel(capital));
+      if (homeUf) bits.push(`UF ${homeUf}`);
+      const poolHint = formatPoolCounts(payload.kind_counts, payload.modality_counts);
+      renderRadarCards(rows, {
+        mode: "cache",
+        title: "Feed do cache",
+        subtitle: [
+          bits.length
+            ? `Filtrado: ${bits.join(" · ")} · ${rows.length} destaque(s)`
+            : `${rows.length} destaque(s) do cache — ajuste filtros sticky`,
+          poolHint,
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      });
+      renderMetrics({
+        items: rows,
+        matched: rows.length,
+        metrics: {
+          matched: rows.length,
+          active: rows.filter((row) => row.status !== "closed").length,
+          uf_count: homeUf
+            ? 1
+            : new Set(
+                rows.map((row) => String(row.uf || "").trim().toUpperCase()).filter(Boolean)
+              ).size,
+          total_estimated_value: sumPublicEstimated(rows),
+        },
+      });
+      setSummary(
+        `Radar · feed cache · ${rows.length} destaque(s)${homeUf ? ` · ${homeUf}` : ""}`
+      );
+    } catch (err) {
+      if (els.radarCards) {
+        els.radarCards.innerHTML = `<p class="empty">Falha ao carregar feed: ${escapeHtml(
+          err.message || String(err)
+        )}</p>`;
+      }
+      setSummary("Radar · feed indisponível");
+    }
+  }
+
   function renderFavorites() {
     if (!els.favoritesBody) return;
     const rows = favoriteItemsFromStorage();
     const favs = readFavorites();
+    const emptyEl = document.getElementById("favorites-empty");
+    const tableWrap = document.getElementById("favorites-table-wrap");
     if (!rows.length) {
-      els.favoritesBody.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">
-        Nenhuma favorita ainda. No Radar, use <strong>Favoritar</strong> nos editais.
-      </td></tr>`;
-      setSummary("0 favorito(s) · servidor");
+      els.favoritesBody.innerHTML = "";
+      if (emptyEl) emptyEl.hidden = false;
+      if (tableWrap) tableWrap.hidden = true;
+      setSummary("0 favorito(s)");
       return;
     }
+    if (emptyEl) emptyEl.hidden = true;
+    if (tableWrap) tableWrap.hidden = false;
     els.favoritesBody.innerHTML = rows
-      .map((item) => rowHtml(item, favs, "favorites"))
+      .map((item) => favoritesRowHtml(item, favs))
       .join("");
-    setSummary(`${rows.length} favorito(s) · servidor`);
+    setSummary(`${rows.length} favorito(s)`);
+  }
+
+  function favoritesRowHtml(item, favs) {
+    const control = item.control_number || "";
+    const path =
+      item.detail_path || `/bidding/${encodeURIComponent(control)}`;
+    const summary = truncateText(
+      item.executive_summary || item.object_preview || item.object_text || "",
+      96
+    );
+    const starred = favs.has(control);
+    const place = item.municipality || "—";
+    const badge = countdownBadgeHtml(item);
+    return `<tr data-control="${escapeHtml(control)}">
+      <td class="fav-col">
+        <button type="button" class="fav-btn${starred ? " is-on" : ""}" data-fav="${escapeHtml(control)}" aria-pressed="${starred ? "true" : "false"}">${starred ? "★" : "☆"}</button>
+      </td>
+      <td class="summary col-summary">
+        <a class="control-link" href="${escapeHtml(path)}">${escapeHtml(summary || "—")}</a>
+      </td>
+      <td class="agency-cell col-agency" title="${escapeHtml(item.agency_name || "")}">${escapeHtml(item.agency_name || "—")}</td>
+      <td class="col-uf">${escapeHtml(item.uf || "—")}</td>
+      <td class="col-muni">${escapeHtml(place)}</td>
+      <td class="col-value">${estimatedValueHtml(item)}</td>
+      <td class="col-close">${badge || escapeHtml(formatClose(item.proposal_close_at, item.countdown_label))}</td>
+      <td class="col-action"><div class="row-actions">${rowActionsHtml(item, favs, "favorites")}</div></td>
+    </tr>`;
+  }
+
+  function pipelineStageOptions(current) {
+    return PIPELINE_STAGES.map((stage) => {
+      const selected = stage === current ? " selected" : "";
+      return `<option value="${escapeHtml(stage)}"${selected}>${escapeHtml(
+        PIPELINE_LABELS[stage] || stage
+      )}</option>`;
+    }).join("");
   }
 
   function renderPipeline() {
@@ -1318,57 +1807,41 @@
 
     function cardsHtml(list, stage) {
       if (!list.length) {
-        return '<p class="kanban-empty">Nenhum pregão nesta etapa.</p>';
+        return '<p class="kanban-empty">Vazio</p>';
       }
       return list
         .map((entry) => {
           const control = entry.control_number || "";
           const path =
             entry.detail_path || `/bidding/${encodeURIComponent(control)}`;
-          const stageIdx = PIPELINE_STAGES.indexOf(stage);
-          const forward = PIPELINE_STAGES.slice(stageIdx + 1, stageIdx + 3);
-          const back =
-            stageIdx > 0 ? [PIPELINE_STAGES[stageIdx - 1]] : [];
-          const moveTargets = [...forward, ...back].filter(
-            (s, i, arr) => arr.indexOf(s) === i
-          );
-          const moves = moveTargets
-            .map(
-              (s) =>
-                `<button type="button" class="ghost gold-interactive" data-pipe-move="${escapeHtml(control)}" data-stage="${s}">→ ${escapeHtml(PIPELINE_LABELS[s] || s)}</button>`
-            )
-            .join("");
-          const markProposta =
-            stage !== "proposta_enviada" && stage !== "vencidas_ganhas"
-              ? `<button type="button" class="ghost gold-interactive" data-pipe-proposta="${escapeHtml(control)}">Proposta Enviada</button>`
-              : "";
-          const badge =
-            entry.low_logistics_cost && entry.logistics_badge
-              ? `<span class="badge logistics">${escapeHtml(entry.logistics_badge)}</span>`
-              : "";
-          const place = [entry.municipality, entry.uf].filter(Boolean).join(" / ") || "—";
-          const resumo =
+          const place =
+            [entry.municipality, entry.uf].filter(Boolean).join(" – ") || "—";
+          const resumo = truncateText(
             entry.executive_summary ||
-            entry.object_preview ||
-            control ||
-            "—";
-          const agency = entry.agency_name || "Órgão não informado";
-          const closeLabel = formatClose(
-            entry.proposal_close_at,
-            entry.countdown_label
+              entry.object_preview ||
+              entry.agency_name ||
+              control ||
+              "—",
+            72
           );
+          const agency = entry.agency_name || "Órgão";
+          const badge = countdownBadgeHtml(entry);
           return `<article class="kanban-card" draggable="true" data-control="${escapeHtml(control)}">
-            <p class="kc-title">${escapeHtml(resumo)}</p>
+            <a class="kc-title" href="${escapeHtml(path)}">${escapeHtml(resumo)}</a>
             <p class="kc-agency">${escapeHtml(agency)}</p>
-            <p class="kc-meta">${escapeHtml(place)} · ${escapeHtml(money(entry.estimated_value))}</p>
-            <p class="kc-close">Encerramento: ${escapeHtml(closeLabel)}</p>
-            <p class="kc-meta muted">${escapeHtml(control)}</p>
-            ${badge}
+            <p class="kc-meta">${escapeHtml(place)} · <strong>${estimatedValueHtml(
+              entry
+            )}</strong></p>
+            ${badge ? `<div class="kc-badge-row">${badge}</div>` : ""}
             <div class="kc-actions">
-              <a class="ghost-link" href="${escapeHtml(path)}">Abrir</a>
-              ${markProposta}
-              ${moves}
-              <button type="button" class="ghost" data-pipe-remove="${escapeHtml(control)}">Remover</button>
+              <a class="row-cta secondary" href="${escapeHtml(path)}">Abrir</a>
+              <label class="kc-stage-label">
+                <span class="sr-only">Estágio</span>
+                <select class="kc-stage-select" data-pipe-stage="${escapeHtml(control)}" aria-label="Mover estágio">
+                  ${pipelineStageOptions(stage)}
+                </select>
+              </label>
+              <button type="button" class="ghost kc-remove" data-pipe-remove="${escapeHtml(control)}" title="Remover">✕</button>
             </div>
           </article>`;
         })
@@ -1379,7 +1852,7 @@
       const node = document.getElementById(KANBAN_DOM_IDS[stage]);
       if (node) node.innerHTML = cardsHtml(byStage[stage] || [], stage);
     });
-    setSummary(`${Object.keys(map).length} no pipeline · servidor`);
+    setSummary(`${Object.keys(map).length} no pipeline`);
   }
 
   function countGrokAudits() {
@@ -1402,6 +1875,23 @@
       els.homeValue.textContent = money(
         (payload && (payload.active_pipeline_value || payload.estimated_pipeline_value)) || 0
       );
+    }
+    if (els.homeCacheMeta || document.getElementById("home-cache-meta")) {
+      const secretN = Number(
+        (payload &&
+          (payload.budget_secret_active_count != null
+            ? payload.budget_secret_active_count
+            : payload.budget_secret_count)) ||
+          0
+      );
+      const metaEl = document.getElementById("home-value-secret-hint");
+      if (metaEl) {
+        metaEl.hidden = !(secretN > 0);
+        metaEl.textContent =
+          secretN > 0
+            ? `${secretN} edital(is) com valor sigiloso excluído(s) da soma`
+            : "";
+      }
     }
 
     const todayCount = Number((payload && payload.closing_today_count) || 0);
@@ -1472,39 +1962,69 @@
     els.homeUf.value = readHomeUf();
   }
 
+  function renderHomeAnalytics(payload) {
+    const map = readPipeline();
+    const counts = {
+      oportunidades: 0,
+      analise_edital: 0,
+      em_cotacao: 0,
+      proposta_enviada: 0,
+      vencidas_ganhas: 0,
+    };
+    Object.values(map).forEach((entry) => {
+      const stage = normalizePipelineStage(entry.stage);
+      if (counts[stage] != null) counts[stage] += 1;
+    });
+    if (els.homeFunnelBars) {
+      els.homeFunnelBars.querySelectorAll("[data-stage-count]").forEach((node) => {
+        const stage = node.getAttribute("data-stage-count") || "";
+        node.textContent = String(counts[stage] || 0);
+      });
+    }
+    if (els.homeFavList) {
+      const favs = favoriteItemsFromStorage().slice(0, 4);
+      if (!favs.length) {
+        els.homeFavList.innerHTML =
+          '<p class="empty muted">Nenhuma favorita ainda — marque no Radar.</p>';
+      } else {
+        els.homeFavList.innerHTML = `<ul class="home-fav-mini">${favs
+          .map((row) => {
+            const place =
+              [row.municipality, row.uf].filter(Boolean).join(" · ") || "—";
+            const path =
+              row.detail_path ||
+              `/bidding/${encodeURIComponent(row.control_number || "")}`;
+            return `<li>
+              <a href="${escapeHtml(path)}">${escapeHtml(place)}</a>
+              <span class="muted">${estimatedValueHtml(row)}</span>
+            </li>`;
+          })
+          .join("")}</ul>`;
+      }
+    }
+    const pipeTotal = Object.values(counts).reduce((a, b) => a + b, 0);
+    const favCount =
+      payload && payload.favorites_count != null
+        ? payload.favorites_count
+        : readFavorites().size;
+    setSummary(
+      `Carteira · ${favCount} favorita(s) · ${pipeTotal} no funil · cache ${
+        (payload && payload.total_count) || 0
+      }`
+    );
+  }
+
   async function loadHomeOverview() {
-    syncInterestChips();
-    syncCapitalChips();
-    syncHomeUfSelect();
-    const interests = readInterests();
-    const capital = readCapitalFilter();
-    const homeUf = readHomeUf();
-    const params = new URLSearchParams();
-    if (interests.length) params.set("interests", interests.join(","));
-    if (capital.max != null) params.set("max_value", String(capital.max));
-    if (homeUf) params.set("uf", homeUf);
-    const qs = params.toString() ? `?${params.toString()}` : "";
     try {
-      const response = await fetch(`/api/cache/overview${qs}`);
+      const response = await fetch("/api/cache/overview");
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
       renderHomeExecutiveCards(payload);
       if (els.homeSync) els.homeSync.textContent = formatSync(payload.last_sync);
-      // Do not seed Radar município pool from home overview — UF prefs differ.
-      renderHomeHighlights(payload.highlights || [], interests, capital, homeUf);
-      const relevant =
-        payload.relevant_active_count != null
-          ? payload.relevant_active_count
-          : payload.active_count;
-      const ufBit = homeUf ? ` · UF ${homeUf}` : "";
-      setSummary(
-        `${payload.total_count || 0} no cache · ${relevant || 0} relevantes${ufBit}`
-      );
+      renderHomeAnalytics(payload);
     } catch (err) {
       renderHomeExecutiveCards({});
-      if (els.homeHighlights) {
-        els.homeHighlights.innerHTML = `<p class="empty">Falha ao carregar cache: ${escapeHtml(err.message || String(err))}</p>`;
-      }
+      renderHomeAnalytics({});
       setSummary("Dashboard · cache indisponível");
     }
   }
@@ -1556,7 +2076,7 @@
                 <p class="top-meta">${escapeHtml(place)}${
                   shortPreview ? ` · ${escapeHtml(shortPreview)}` : ""
                 }</p>
-                <p class="top-value">${escapeHtml(money(row.estimated_value))}</p>
+                <p class="top-value">${estimatedValueHtml(row)}</p>
               </div>
               <div class="top-actions">
                 <a href="${escapeHtml(path)}" class="row-cta primary gold-interactive" title="Abrir edital"><span class="cta-label">Abrir edital</span></a>
@@ -1634,7 +2154,7 @@
   function setDocumentTitle(view) {
     const titles = {
       home: "Dashboard · Apex Holding",
-      radar: "Radar de Licitações · Apex Holding",
+      radar: "Radar de Oportunidades · Apex Holding",
       favorites: "Favoritas · Apex Holding",
       pipeline: "Pipeline · Apex Holding",
       settings: "Configurações · Apex Holding",
@@ -1660,6 +2180,15 @@
       panel.classList.toggle("is-active", on);
     });
     setDocumentTitle(activeView);
+    // Keep URL hash aligned (detail "Voltar ao Radar" uses /#radar).
+    try {
+      const nextHash = `#${activeView}`;
+      if (window.location.hash !== nextHash) {
+        history.replaceState(null, "", nextHash);
+      }
+    } catch {
+      /* ignore */
+    }
 
     if (activeView === "home") {
       loadHomeOverview();
@@ -1669,21 +2198,45 @@
       renderPipeline();
     } else if (activeView === "settings") {
       loadIntegrations();
-    } else if (hasLoaded) {
-      renderRows(lastItems);
-      setSummary("Radar · resultados em memória");
-    } else {
-      showIdleState();
+    } else if (activeView === "radar") {
+      syncInterestChips();
+      syncCapitalChips();
+      syncOfferKindChips();
+      syncModalityChips();
+      syncHomeUfSelect();
+      syncCapitalToMaxInput();
+      if (hasLoaded) {
+        renderRows(lastItems);
+        setSummary("Radar · resultados em memória");
+      } else {
+        loadRadarFeed();
+      }
     }
   }
 
   const LIVE_PNCP_MSG =
     "Consultando Portal do Governo Federal em Tempo Real...";
+  /** Hard abort do fetch — varredura portal páginas 1–3 (tam_pagina=50). */
+  const LIVE_FETCH_CLIENT_TIMEOUT_MS = 25000;
 
   function mayHitLivePncp() {
     const q = (els.search && els.search.value ? els.search.value : "").trim();
     const ufs = selectedUfs();
-    return Boolean(q || ufs.length);
+    const stickyUf = readHomeUf();
+    const muni = (els.municipality && els.municipality.value
+      ? els.municipality.value
+      : ""
+    ).trim();
+    // Município sozinho não força live — só termo/UF (evita hang sem critério PNCP).
+    return Boolean(q || ufs.length || stickyUf);
+  }
+
+  function stopLiveLoading() {
+    if (els.radarStatus) {
+      els.radarStatus.hidden = true;
+      els.radarStatus.className = "radar-status";
+      els.radarStatus.innerHTML = "";
+    }
   }
 
   function clearRadarMessages() {
@@ -1726,7 +2279,14 @@
       els.radarStatus.hidden = false;
       els.radarStatus.className = "radar-status is-loading";
       els.radarStatus.innerHTML = `<span class="live-fetch-spinner" aria-hidden="true"></span>
-        <span>${LIVE_PNCP_MSG}</span>`;
+        <span>${LIVE_PNCP_MSG} — o feed do cache permanece abaixo até a busca concluir.</span>`;
+    }
+    // Não limpa o feed do cache: evita sobrepor/apagar o espaço principal.
+    if (els.radarFeed) {
+      els.radarFeed.dataset.feedMode = "cache";
+    }
+    if (els.radarFeedKicker) {
+      els.radarFeedKicker.textContent = "Cache local (aguardando PNCP)";
     }
     if (!els.body) return;
     els.body.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">
@@ -1735,6 +2295,51 @@
         <span class="live-fetch-label">${LIVE_PNCP_MSG}</span>
       </div>
     </td></tr>`;
+  }
+
+  async function paintPartialCacheResults(signal) {
+    /** Resultados parciais instantâneos do SQLite enquanto o PNCP live corre. */
+    try {
+      const interests = readInterests();
+      const capital = readCapitalFilter();
+      const offerKind = readOfferKind();
+      const modality = readModality();
+      const homeUf = readHomeUf();
+      const minVal = els.minValue ? (els.minValue.value || "").trim() : "";
+      const params = new URLSearchParams();
+      if (interests.length) params.set("interests", interests.join(","));
+      if (capital.max != null) params.set("max_value", String(capital.max));
+      if (minVal) params.set("min_value", minVal);
+      if (offerKind && offerKind !== "all") params.set("offer_kind", offerKind);
+      if (modality && modality !== "all") params.set("modality", modality);
+      if (homeUf) params.set("uf", homeUf);
+      const qs = params.toString() ? `?${params.toString()}` : "";
+      const response = await fetch(`/api/cache/overview${qs}`, { signal });
+      if (!response.ok || signal.aborted) return;
+      const payload = await response.json();
+      if (signal.aborted) return;
+      const rows = (payload.highlights || []).map((row) => ({
+        ...row,
+        status: "active",
+        executive_summary: row.executive_summary || row.object_preview || "",
+        agency_name: row.agency_name || "",
+        modality_name: row.modality_name || "",
+        countdown_label: row.countdown_label || "",
+        detail_path: row.detail_path || `/bidding/${row.control_number}`,
+      }));
+      if (!rows.length) return;
+      lastHighlights = rows;
+      // Tabela parcial: não marca hasLoaded (ainda aguarda /api/bids).
+      renderRows(rows);
+      setSummary(
+        `${rows.length} resultado(s) parciais do cache · consultando PNCP…`
+      );
+      if (els.radarFeedKicker) {
+        els.radarFeedKicker.textContent = "Parcial (cache) · PNCP em curso";
+      }
+    } catch {
+      /* ignore — live segue */
+    }
   }
 
   async function loadBids() {
@@ -1751,10 +2356,21 @@
     }
     bidsAbort = new AbortController();
     const signal = bidsAbort.signal;
+    let timedOutByClient = false;
+    const clientTimeout = setTimeout(() => {
+      timedOutByClient = true;
+      try {
+        bidsAbort.abort();
+      } catch {
+        /* ignore */
+      }
+    }, LIVE_FETCH_CLIENT_TIMEOUT_MS);
 
     const expectLive = mayHitLivePncp();
     if (expectLive) {
       showLiveLoadingState();
+      // Pintura imediata do cache (não bloqueia o fetch live).
+      void paintPartialCacheResults(signal);
     } else {
       setSummary("Consultando cache local…");
       if (els.radarStatus) {
@@ -1768,6 +2384,10 @@
       }
     }
 
+    // Sticky UF is canonical; keep hidden multi-select aligned.
+    const stickyUf = readHomeUf();
+    if (stickyUf) setSelectedUfs([stickyUf]);
+    else if (!selectedUfs().length) setSelectedUfs([]);
     const ufs = selectedUfs();
     const params = new URLSearchParams({
       data_inicial: inputToYmd(els.dataInicial ? els.dataInicial.value : ""),
@@ -1782,11 +2402,21 @@
     } else if (ufs.length > 1) {
       params.set("ufs", ufs.join(","));
       params.set("uf", ufs.join(","));
+    } else if (stickyUf) {
+      params.set("uf", stickyUf);
     }
     const minVal = els.minValue ? (els.minValue.value || "").trim() : "";
+    syncCapitalToMaxInput();
     const maxVal = els.maxValue ? (els.maxValue.value || "").trim() : "";
     if (minVal) params.set("min_value", minVal);
     if (maxVal) params.set("max_value", maxVal);
+    const modality = readModality();
+    if (modality && modality !== "all") params.set("modality", modality);
+    if (els.registroPreco && els.registroPreco.checked) {
+      params.set("registro_preco", "1");
+    }
+    // Busca agnóstica: `q` = termo digitado; filtros nativos; live forçado.
+    params.set("live", "1");
 
     try {
       const response = await fetch(`/api/bids?${params.toString()}`, { signal });
@@ -1814,7 +2444,7 @@
       }
       renderMetrics(payload);
       renderRows(lastItems);
-      if (els.radarStatus) els.radarStatus.hidden = true;
+      stopLiveLoading();
       const truncated = payload.truncated ? " · truncado" : "";
       const live =
         payload.live_fetch || payload.hydrated_from_live
@@ -1822,10 +2452,35 @@
           : payload.source
             ? ` · ${payload.source}`
             : "";
-      setSummary(`${payload.matched || lastItems.length} resultado(s)${live}${truncated}`);
-      if (payload.fallback_reason) {
+      const modalityHint =
+        payload.live_modality_code != null
+          ? ` · modalidade PNCP ${payload.live_modality_code}`
+          : modality && modality !== "all"
+            ? ` · ${MODALITY_LABELS[modality] || modality}`
+            : "";
+      const poolHint = formatPoolCounts(payload.kind_counts, payload.modality_counts);
+      const poolSuffix = poolHint ? ` · ${poolHint}` : "";
+      const emptyFilter = payload.filter_empty_reason
+        ? ` · ${payload.filter_empty_reason}`
+        : "";
+      setSummary(
+        `${payload.matched || lastItems.length} resultado(s)${live}${modalityHint}${truncated}${poolSuffix}${emptyFilter}`
+      );
+      if (!(lastItems && lastItems.length)) {
+        const emptyMsg =
+          payload.filter_empty_reason ||
+          "Nenhum edital encontrado no PNCP para os filtros selecionados";
+        if (els.body) {
+          els.body.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">${escapeHtml(
+            emptyMsg
+          )}</td></tr>`;
+        }
+        if (payload.filter_empty_reason || payload.live_fetch) {
+          showRadarSoft(emptyMsg);
+        }
+      } else if (payload.fallback_reason) {
         const soft =
-          /timeout|indispon|sqlite|cache local/i.test(
+          /timeout|indispon|sqlite|cache|PNCP/i.test(
             String(payload.fallback_reason)
           )
             ? payload.fallback_reason
@@ -1833,10 +2488,38 @@
         showRadarSoft(soft);
       }
     } catch (err) {
-      if (err && err.name === "AbortError") return;
+      if (err && err.name === "AbortError") {
+        stopLiveLoading();
+        if (!timedOutByClient) return; // abort por nova busca — silencioso
+        hasLoaded = false;
+        // Timeout do cliente: tenta cache parcial já pintado; senão aviso claro.
+        if (lastHighlights && lastHighlights.length) {
+          renderRows(lastHighlights);
+          setSummary(
+            `${lastHighlights.length} resultado(s) do cache · API do PNCP indisponível ou lenta`
+          );
+          showRadarSoft(
+            "API do PNCP indisponível no momento — exibindo dados salvos no cache."
+          );
+        } else {
+          if (els.body) {
+            els.body.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">
+              <div class="radar-empty-error">
+                <p>API do PNCP indisponível no momento — nenhum resultado no cache.</p>
+                <button type="button" class="row-cta primary gold-interactive" data-radar-retry>Tentar novamente</button>
+              </div>
+            </td></tr>`;
+          }
+          showRadarSoft(
+            "API do PNCP indisponível no momento — exibindo dados salvos no cache."
+          );
+          setSummary("PNCP indisponível");
+        }
+        return;
+      }
       hasLoaded = false;
       zeroMetrics();
-      if (els.radarStatus) els.radarStatus.hidden = true;
+      stopLiveLoading();
       if (els.body) {
         els.body.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">
           <div class="radar-empty-error">
@@ -1849,12 +2532,15 @@
       const softTimeout = /timeout|timed out|504|503|indispon/i.test(msg);
       if (softTimeout) {
         showRadarSoft(
-          `${msg} · tente de novo ou use o cache SQLite com filtros mais estreitos.`
+          "API do PNCP indisponível no momento — exibindo dados salvos no cache."
         );
       } else {
         showRadarHard(msg);
       }
       setSummary("Erro na busca");
+    } finally {
+      clearTimeout(clientTimeout);
+      stopLiveLoading();
     }
   }
 
@@ -2017,6 +2703,20 @@
       toggleInterest(chip.getAttribute("data-interest") || "");
     });
   }
+  if (els.offerKindChips) {
+    els.offerKindChips.addEventListener("click", (event) => {
+      const chip = event.target.closest(".offer-kind-chip");
+      if (!chip || !els.offerKindChips.contains(chip)) return;
+      setOfferKind(chip.getAttribute("data-kind") || "all");
+    });
+  }
+  if (els.modalityChips) {
+    els.modalityChips.addEventListener("click", (event) => {
+      const chip = event.target.closest(".modality-chip");
+      if (!chip || !els.modalityChips.contains(chip)) return;
+      setModality(chip.getAttribute("data-modality") || "all");
+    });
+  }
   if (els.capitalChips) {
     els.capitalChips.addEventListener("click", (event) => {
       const chip = event.target.closest(".capital-chip");
@@ -2032,13 +2732,55 @@
         max: Number.isFinite(typed) && typed > 0 ? typed : null,
       });
       syncCapitalChips();
-      loadHomeOverview();
+      onStickyPrefsChanged();
     });
   }
   if (els.homeUf) {
-    els.homeUf.addEventListener("change", () => {
+    els.homeUf.addEventListener("change", async () => {
       writeHomeUf(els.homeUf.value || "");
-      loadHomeOverview();
+      const uf = readHomeUf();
+      // Sticky UF is the single geo source of truth — keep multi-UF in sync
+      // for /api/bids without exposing a second picker.
+      if (uf) setSelectedUfs([uf]);
+      else setSelectedUfs([]);
+      if (els.municipality) els.municipality.value = "";
+      hideMunicipalitySuggest();
+      if (uf) {
+        if (uf === "MG") mgMunicipalities = null;
+        else if (ufCitiesCache[uf]) delete ufCitiesCache[uf];
+        const names = await loadMunicipalitiesForUf(uf);
+        lastMunicipalities = names;
+        setMunicipalityStatus(uf, names.length);
+        await ensureMunicipalityOptions(names);
+      } else {
+        lastMunicipalities = [];
+        setMunicipalityStatus("", 0);
+        await ensureMunicipalityOptions([]);
+      }
+      onStickyPrefsChanged();
+    });
+  }
+  if (els.radarRefreshFeed) {
+    els.radarRefreshFeed.addEventListener("click", () => {
+      hasLoaded = false;
+      loadRadarFeed();
+    });
+  }
+  if (els.moreFiltersBtn && els.moreFiltersPanel) {
+    els.moreFiltersBtn.addEventListener("click", () => {
+      const open = !els.moreFiltersPanel.open;
+      els.moreFiltersPanel.open = open;
+      els.moreFiltersBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    });
+  }
+  if (els.maxValueVisible) {
+    els.maxValueVisible.addEventListener("change", () => {
+      syncCapitalToMaxInput();
+    });
+  }
+  if (els.radarCards) {
+    els.radarCards.addEventListener("click", (event) => {
+      onFavClick(event, els.radarCards);
     });
   }
   if (els.municipality) {
@@ -2101,7 +2843,8 @@
   });
   if (els.minValue) {
     els.minValue.addEventListener("change", () => {
-      if (hasLoaded) loadBids();
+      // Mínimo mora no bloco Capital — afeta feed sticky e busca.
+      onStickyPrefsChanged();
     });
   }
   if (els.maxValue) {
@@ -2228,7 +2971,20 @@
       }
     });
 
+    kanbanBoard.addEventListener("change", (event) => {
+      const select = event.target.closest("[data-pipe-stage]");
+      if (!select || !kanbanBoard.contains(select)) return;
+      setPipelineStage(
+        select.getAttribute("data-pipe-stage") || "",
+        select.value || "oportunidades"
+      );
+    });
+
     kanbanBoard.addEventListener("dragstart", (event) => {
+      if (event.target.closest("select, button, a, label")) {
+        event.preventDefault();
+        return;
+      }
       const card = event.target.closest(".kanban-card");
       if (!card || !kanbanBoard.contains(card)) return;
       dragControl = card.getAttribute("data-control") || "";
@@ -2288,7 +3044,20 @@
   ensureUfSelect();
   syncHomeUfSelect();
   ensureMunicipalityOptions([]);
+  function viewFromHash() {
+    const hash = (window.location.hash || "").replace(/^#/, "").toLowerCase();
+    const allowed = ["home", "radar", "favorites", "pipeline", "settings"];
+    return allowed.includes(hash) ? hash : "home";
+  }
+
+  window.addEventListener("hashchange", () => {
+    const next = viewFromHash();
+    if (next !== activeView) setView(next);
+  });
+
   bootstrapServerState().finally(() => {
-    setView("home");
+    const initial = viewFromHash();
+    if (initial === "home") setView("home");
+    else setView(initial);
   });
 })();

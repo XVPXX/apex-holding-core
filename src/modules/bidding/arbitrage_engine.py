@@ -20,14 +20,70 @@ from src.modules.bidding.filters import fold_text
 from src.modules.bidding.market_pricing import (
     ProductAttributes,
     StoreSearchLink,
+    default_target_margin_pct,
     extract_product_attributes,
     product_search_query,
     resolve_market_quote,
+    suggested_bid_from_cogs,
     unit_cost_for_family,
 )
 from src.modules.bidding.pncp_client import BiddingNotice, PncpLotItem
 
 ViabilityCode = Literal["alta", "media", "risco"]
+ObjectNature = Literal["goods", "concession", "rental", "license", "intangible_service"]
+
+# Concessão / locação / permissão / intangíveis — sem COGS de mercadoria.
+# Hints já em forma folded (sem acento) para casar com fold_text().
+_CONCESSION_HINTS = (
+    "concessao onerosa",
+    "concessao de uso",
+    "concessao de espaco",
+    "concessao de espaco publico",
+    "concessao de espaco fisico",
+    "permissao de uso",
+    "cessao de uso",
+    "exploracao comercial",
+    "espaco para cafeteria",
+    "espaco fisico",
+    "espaco comercial",
+    "cantina",
+    "lanchonete",
+    "cafeteria",
+    "box comercial",
+    "ponto comercial",
+    "metros quadrados",
+    "metro quadrado",
+    "area construida",
+    "imovel comercial",
+)
+_RENTAL_HINTS = (
+    "locacao de imovel",
+    "locacao de espaco",
+    "locacao de sala",
+    "aluguel de imovel",
+    "aluguel de espaco",
+    "arrendamento",
+    "locacao onerosa",
+)
+
+# Banner canônico no Resumo do Lote (concessão / imóvel / permissão).
+CONCESSION_NO_COGS_BANNER = (
+    "Contrato de Concessão / Imóvel — Sem Custos de Insumos de Revenda. "
+    "Analisar viabilidade contratual via Auditoria Grok."
+)
+_LICENSE_HINTS = (
+    "licenca de uso de software",
+    "licenciamento de software",
+    "assinatura de software",
+    "saas",
+    "software as a service",
+)
+_INTANGIBLE_HINTS = (
+    "credenciamento",
+    "chamamento publico",
+    "permissionario",
+    "outorga",
+)
 
 VIABILITY_HIGH_PCT = Decimal("20")
 VIABILITY_MEDIUM_PCT = Decimal("10")
@@ -100,6 +156,7 @@ class ArbitrageLineItem(BaseModel):
     sources: tuple[StoreSearchLink, ...] = Field(default_factory=tuple)
     note: str = ""
     item_number: int = 0
+    budget_secret: bool = False
 
 
 class ArbitrageResult(BaseModel):
@@ -116,6 +173,71 @@ class ArbitrageResult(BaseModel):
     viability_label: str = VIABILITY_LABELS["risco"]
     note: str = ""
     market_sources: tuple[StoreSearchLink, ...] = Field(default_factory=tuple)
+    budget_secret: bool = False
+    target_margin_pct: Decimal | None = None
+    suggested_bid_value: Decimal | None = None
+    object_nature: ObjectNature = "goods"
+    skip_goods_cogs: bool = False
+
+
+def classify_object_nature(
+    object_text: str,
+    *,
+    modality_name: str = "",
+    complementary_info: str = "",
+) -> ObjectNature:
+    """Classifica a natureza do objeto antes de cotar mercadorias.
+
+    Concessão / locação / permissão / intangíveis → sem busca B2C nem COGS.
+    """
+    blob = fold_text(
+        " ".join(
+            part
+            for part in (object_text or "", complementary_info or "", modality_name or "")
+            if part
+        )
+    )
+    if not blob:
+        return "goods"
+    if any(hint in blob for hint in _CONCESSION_HINTS):
+        return "concession"
+    if any(hint in blob for hint in _RENTAL_HINTS):
+        return "rental"
+    if any(hint in blob for hint in _LICENSE_HINTS):
+        return "license"
+    if any(hint in blob for hint in _INTANGIBLE_HINTS) and not any(
+        token in blob
+        for token in (
+            "aquisicao",
+            "fornecimento",
+            "compra de",
+            "equipamento",
+            "material",
+        )
+    ):
+        return "intangible_service"
+    # Locação genérica de espaço (sem "de serviço")
+    if ("locacao" in blob or "aluguel" in blob) and any(
+        tok in blob for tok in ("espaco", "imovel", "sala", "area")
+    ):
+        return "rental"
+    if "concessao" in blob or "permissao de uso" in blob:
+        return "concession"
+    return "goods"
+
+
+def nature_skips_goods_cogs(nature: ObjectNature) -> bool:
+    return nature != "goods"
+
+
+def nature_viability_label(nature: ObjectNature) -> str:
+    if nature in ("concession", "rental"):
+        return CONCESSION_NO_COGS_BANNER
+    if nature == "license":
+        return "Licença / Sem COGS de mercadoria"
+    if nature == "intangible_service":
+        return "Serviço intangível / Sem COGS de mercadoria"
+    return VIABILITY_LABELS["risco"]
 
 
 def compute_item_margin_pct(
@@ -158,8 +280,8 @@ def isolate_official_items(
 ) -> list[ArbitrageLineItem]:
     """Arbitragem a partir dos itens oficiais PNCP (qty, unitário, total).
 
-    Cada linha usa a **descrição oficial** para cotação KaBuM!/ML/Amazon
-    (query de produto específica — nunca URL de categoria).
+    Cada linha usa a **descrição oficial** para cotação ampliada
+    (1 oferta vencedora por SKU — nunca URL de categoria genérica).
     """
     lines: list[ArbitrageLineItem] = []
     for item in official_items:
@@ -203,6 +325,16 @@ def isolate_official_items(
                 f"Margem item = ((R$ {_fmt(est_line)} − R$ {_fmt(market_line)})"
                 f" / R$ {_fmt(est_line)}) × 100"
             )
+        secret = bool(getattr(item, "budget_secret", False))
+        if secret:
+            est_unit = None
+            est_line = None
+            margin = None
+            note = (
+                "Valor unitário/total do órgão sigiloso (Lei 14.133) — "
+                "COGS automático via menor cotação válida; proposta sugerida "
+                "com margem padrão da plataforma."
+            )
         lines.append(
             ArbitrageLineItem(
                 product_key=key or f"item-{item.item_number}",
@@ -219,6 +351,7 @@ def isolate_official_items(
                 sources=tuple(quote.sources if quote else ()),
                 note=note,
                 item_number=int(item.item_number or 0),
+                budget_secret=secret,
             )
         )
     return lines
@@ -373,6 +506,35 @@ def evaluate_lot_arbitrage(
     Sem itens oficiais, a agregada é a média ponderada das margens das
     linhas cotadas (pelo valor estimado de cada linha).
     """
+    nature = classify_object_nature(
+        notice.object_text,
+        modality_name=getattr(notice, "modality_name", "") or "",
+        complementary_info=getattr(notice, "complementary_info", "") or "",
+    )
+    if nature_skips_goods_cogs(nature):
+        label = nature_viability_label(nature)
+        edital = notice.estimated_value
+        if edital is not None and edital <= 0:
+            edital = None
+        return ArbitrageResult(
+            line_items=(),
+            estimated_gross_margin_pct=None,
+            estimated_acquisition_cost=None,
+            max_bid_value=edital,
+            priced_estimated_total=None,
+            viability="media",
+            viability_label=label,
+            note=(
+                f"{CONCESSION_NO_COGS_BANNER} Natureza={nature}: o motor "
+                "não consulta e-commerce (KaBuM/ML/Amazon) nem calcula "
+                "margem de revenda de mercadorias."
+            ),
+            market_sources=(),
+            budget_secret=bool(getattr(notice, "budget_secret", False)),
+            object_nature=nature,
+            skip_goods_cogs=True,
+        )
+
     lines = isolate_lot_items(
         notice.object_text,
         lot_estimated_value=notice.estimated_value,
@@ -409,14 +571,20 @@ def evaluate_lot_arbitrage(
         ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
     # Valor total do edital para margem ponderada do lote.
-    edital_total = notice.estimated_value
-    if edital_total is None or edital_total <= 0:
+    notice_secret = bool(getattr(notice, "budget_secret", False)) or any(
+        getattr(line, "budget_secret", False) for line in lines
+    )
+    edital_total = None if notice_secret else notice.estimated_value
+    if edital_total is not None and edital_total <= 0:
+        edital_total = None
+    if edital_total is None and not notice_secret:
         # Fallback: soma dos totais oficiais / estimados das linhas.
         line_sum = sum(
             (
                 line.estimated_line_value
                 for line in lines
                 if line.estimated_line_value is not None
+                and not getattr(line, "budget_secret", False)
             ),
             Decimal("0"),
         )
@@ -448,7 +616,32 @@ def evaluate_lot_arbitrage(
     sources = _dedupe_sources(lines)
 
     note_bits: list[str] = []
-    if margin is not None and used_lot_formula:
+    target_margin = default_target_margin_pct()
+    suggested_bid: Decimal | None = None
+    if notice_secret:
+        # Edital sigiloso: COGS automático + margem padrão → proposta sugerida.
+        suggested_bid = suggested_bid_from_cogs(
+            acquisition, target_margin_pct=target_margin
+        )
+        if suggested_bid is not None and acquisition is not None:
+            margin = target_margin
+            code, label = classify_viability(margin)
+            label = "Proposta sugerida"
+            note_bits.append(
+                "Orçamento sigiloso (Lei 14.133) — teto oculto no PNCP. "
+                f"Custo estimado de aquisição R$ {_fmt(acquisition)}; "
+                f"margem aplicada {target_margin}%; "
+                f"proposta sugerida R$ {_fmt(suggested_bid)} "
+                "(automático, sem âncora manual)."
+            )
+        else:
+            margin = None
+            code, label = "risco", "Sigiloso (Lei 14.133)"
+            note_bits.append(
+                "Orçamento sigiloso (Lei 14.133) — teto oculto no PNCP. "
+                "Aguardando cotações válidas para calcular COGS e proposta sugerida."
+            )
+    elif margin is not None and used_lot_formula:
         note_bits.append(
             f"Margem % lote = ((Valor Total Edital R$ {_fmt(edital_total)} − "
             f"Custo Total R$ {_fmt(acquisition)}) / Valor Total Edital) × 100 = {margin}%."
@@ -480,12 +673,17 @@ def evaluate_lot_arbitrage(
         line_items=tuple(lines),
         estimated_gross_margin_pct=margin,
         estimated_acquisition_cost=acquisition,
-        max_bid_value=notice.estimated_value if notice.estimated_value is not None else edital_total,
+        max_bid_value=None if notice_secret else edital_total,
         priced_estimated_total=priced_est,
         viability=code,
         viability_label=label,
         note=" ".join(note_bits).strip(),
         market_sources=sources,
+        budget_secret=notice_secret,
+        target_margin_pct=target_margin if notice_secret else None,
+        suggested_bid_value=suggested_bid,
+        object_nature=nature,
+        skip_goods_cogs=False,
     )
 
 
@@ -584,15 +782,28 @@ def _parse_near_value(window: str) -> Decimal | None:
 
 
 def _dedupe_sources(lines: list[ArbitrageLineItem]) -> tuple[StoreSearchLink, ...]:
+    """Uma oferta vencedora por linha/SKU (menor preço quando houver várias)."""
     out: list[StoreSearchLink] = []
-    seen: set[str] = set()
+    seen_lines: set[str] = set()
     for line in lines:
+        line_key = fold_text(line.query_string or line.product_key or "") or str(
+            line.item_number
+        )
+        if line_key in seen_lines:
+            continue
+        winner: StoreSearchLink | None = None
         for src in line.sources:
-            key = f"{src.store_name}:{src.url}"
-            if key in seen:
+            if winner is None:
+                winner = src
                 continue
-            seen.add(key)
-            out.append(src)
+            wp = winner.unit_price_estimate
+            sp = src.unit_price_estimate
+            if sp is not None and (wp is None or sp < wp):
+                winner = src
+        if winner is None:
+            continue
+        seen_lines.add(line_key)
+        out.append(winner)
     return tuple(out)
 
 

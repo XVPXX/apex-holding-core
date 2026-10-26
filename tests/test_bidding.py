@@ -203,10 +203,10 @@ class PncpClientTests(unittest.TestCase):
         self.assertIn("SP", BRAZIL_UFS)
         self.assertIn("DF", BRAZIL_UFS)
 
-    def test_default_http_timeout_is_thirty_seconds(self) -> None:
-        self.assertEqual(DEFAULT_HTTP_TIMEOUT, 30.0)
+    def test_default_http_timeout_is_aggressive(self) -> None:
+        self.assertEqual(DEFAULT_HTTP_TIMEOUT, 8.0)
         client = PncpClient(use_cache=False)
-        self.assertEqual(client._timeout, 30.0)
+        self.assertEqual(client._timeout, 8.0)
 
     def test_uf_only_proposta_pagination_builds_sequential_pages(self) -> None:
         """UF sem keyword: pagina `/contratacoes/proposta` 1..N até PROPOSTA_MAX_PAGES."""
@@ -280,11 +280,13 @@ class PncpClientTests(unittest.TestCase):
         )
         page = PncpClient(session, use_cache=False).consultar_propostas(
             "20261022",
-            q="notebook",
+            q="notebook",  # ignorado no OpenAPI de /proposta
             uf="RJ",
             pagina=2,
             tamanho_pagina=10,
             codigo_modalidade=8,
+            codigo_municipio_ibge=3304557,
+            valor_maximo=20000,
         )
 
         self.assertEqual(session.calls[0]["url"], PROPOSTA_URL)
@@ -293,13 +295,15 @@ class PncpClientTests(unittest.TestCase):
             params,
             {
                 "dataFinal": "20261022",
-                "q": "notebook",
                 "uf": "RJ",
                 "pagina": 2,
                 "tamanhoPagina": 10,
                 "codigoModalidadeContratacao": 8,
+                "codigoMunicipioIbge": 3304557,
+                "valorMaximo": "20000.00",
             },
         )
+        self.assertNotIn("q", params)
         self.assertNotIn("dataInicial", params)
         self.assertEqual(page.items[0].control_number, "123")
         self.assertEqual(page.items[0].estimated_value, Decimal("10.5"))
@@ -315,7 +319,7 @@ class PncpClientTests(unittest.TestCase):
         with self.assertRaises(PncpError):
             client.consultar_propostas("20261022", pagina=0)
         with self.assertRaises(PncpError):
-            client.consultar_propostas("20261022", tamanho_pagina=51)
+            client.consultar_propostas("20261022", tamanho_pagina=101)
         with self.assertRaises(PncpError):
             client.consultar_propostas("20261022", uf="XX")
         self.assertEqual(session.calls, [])
@@ -342,8 +346,8 @@ class PncpClientTests(unittest.TestCase):
     def test_walks_pages_and_marks_truncation(self) -> None:
         def handler(params):
             page = params["pagina"]
-            self.assertNotIn("dataInicial", params)
             self.assertEqual(params["dataFinal"], "20261022")
+            self.assertEqual(params["dataInicial"], "20261001")
             return _Response(
                 200,
                 {
@@ -468,6 +472,57 @@ class PncpClientTests(unittest.TestCase):
         self.assertEqual(sanitize_search_term("NoteBook"), "notebook")
         self.assertEqual(sanitize_search_term("  impressora   laser "), "impressora laser")
         self.assertEqual(sanitize_search_term(""), "")
+        # Acentos removidos antes do HTTP — "memória" no site = q=memoria na API.
+        self.assertEqual(sanitize_search_term("memória"), "memoria")
+        self.assertEqual(sanitize_search_term("  Memória RAM "), "memoria ram")
+        self.assertEqual(sanitize_search_term("AÇÃO"), "acao")
+
+    def test_buscar_periodo_parallel_fetches_pages_and_logs_url(self) -> None:
+        """Radar live: páginas 1..3 em paralelo, tam_pagina=50, q sem acento."""
+        from src.modules.bidding.pncp_client import (
+            LIVE_SEARCH_MAX_PAGES,
+            LIVE_SEARCH_PAGE_SIZE,
+            SEARCH_URL,
+            format_pncp_request_url,
+        )
+
+        def handler(params):
+            self.assertEqual(params["q"], "memoria")
+            self.assertEqual(params["tam_pagina"], LIVE_SEARCH_PAGE_SIZE)
+            page = int(params["pagina"])
+            return _Response(
+                200,
+                {
+                    "items": [
+                        {
+                            "numero_controle_pncp": f"MEM-{page}-{i}",
+                            "description": f"Memória DDR4 página {page} item {i}",
+                            "uf": "MG",
+                            "data_fim_vigencia": "2026-12-15T18:00:00",
+                        }
+                        for i in range(1, 3)
+                    ],
+                    "total": 1345,
+                },
+            )
+
+        session = _Session(handler)
+        scan = PncpClient(session, use_cache=False).buscar_periodo(
+            "memória",
+            tamanho_pagina=LIVE_SEARCH_PAGE_SIZE,
+            max_pages=LIVE_SEARCH_MAX_PAGES,
+            parallel=True,
+            today=datetime(2026, 10, 22).date(),
+        )
+        self.assertEqual(len(session.calls), LIVE_SEARCH_MAX_PAGES)
+        pages = sorted(call["params"]["pagina"] for call in session.calls)
+        self.assertEqual(pages, [1, 2, 3])
+        self.assertEqual(len(scan.items), 6)
+        self.assertEqual(scan.total_records, 1345)
+        sample = format_pncp_request_url(SEARCH_URL, session.calls[0]["params"])
+        self.assertIn("q=memoria", sample)
+        self.assertIn(f"tam_pagina={LIVE_SEARCH_PAGE_SIZE}", sample)
+        self.assertTrue(sample.startswith(SEARCH_URL))
 
     def test_native_search_requires_query_or_uf(self) -> None:
         session = _Session(lambda params: _Response(200, {"items": [], "total": 0}))
@@ -816,11 +871,19 @@ class ArbitrationPanelTests(unittest.TestCase):
         self.assertEqual(panel.viability, "media")
         payload = panel_to_dict(panel)
         self.assertTrue(payload["market_sources"])
+        # 1 winner link per SKU — no Kabum/ML/Amazon spam.
+        self.assertLessEqual(len(payload["market_sources"]), len(panel.line_items))
         stores = {src["store_name"] for src in payload["market_sources"]}
-        self.assertTrue(stores & {"Kabum", "Mercado Livre", "Amazon Brasil"})
+        self.assertFalse(stores & {"Kabum", "Mercado Livre", "Amazon Brasil"})
         for src in payload["market_sources"]:
             self.assertTrue(str(src["url"]).startswith("https://"))
-            self.assertIn("referência", src["note"].casefold())
+            note = src["note"].casefold()
+            self.assertTrue(
+                "menor preço" in note
+                or "shopping" in note
+                or "ampliada" in note
+                or "serpapi" in note
+            )
 
     def test_build_arbitration_panel_margin_and_viability_bands(self) -> None:
         notice = _notice(
@@ -951,16 +1014,22 @@ class ArbitrationPanelTests(unittest.TestCase):
         # Prova: margem agregada bem abaixo do erro lote÷SKU único.
         self.assertGreater(inflated, Decimal("90.00"))
         self.assertLess(panel.estimated_gross_margin_pct, Decimal("70.00"))
-        # Queries específicas, sem URL de categoria.
+        # Queries específicas, sem URL de categoria — 1 link ampliado por SKU.
         payload = panel_to_dict(panel)
+        self.assertGreaterEqual(len(payload["market_sources"]), 1)
+        self.assertLessEqual(len(payload["market_sources"]), len(panel.line_items))
         for src in payload["market_sources"]:
             self.assertFalse(is_category_url(src["url"]))
             self.assertNotIn("/hardware/ssd-2-5", src["url"])
+            url = src["url"].casefold()
             self.assertTrue(
-                "busca" in src["url"]
-                or "mercadolivre" in src["url"]
-                or "amazon.com.br/s?k=" in src["url"]
+                "tbm=shop" in url
+                or "google.com/search" in url
+                or "shopping" in url
             )
+            self.assertNotIn("kabum.com.br", url)
+            self.assertNotIn("mercadolivre", url)
+            self.assertNotIn("amazon.com.br/s?k=", url)
 
 
 class MarketPricingTests(unittest.TestCase):
@@ -981,15 +1050,19 @@ class MarketPricingTests(unittest.TestCase):
         self.assertEqual(sata.capacity, "1TB")
         self.assertEqual(sata.interface, "SATA III")
         links = build_product_search_links(sata, unit_price=Decimal("520.00"))
-        self.assertEqual(len(links), 3)
+        self.assertEqual(len(links), 1)
+        self.assertEqual(links[0].store_name, "Google Shopping")
         for link in links:
             self.assertFalse(is_category_url(link.url))
             self.assertNotIn("/hardware/ssd-2-5", link.url)
+            self.assertIn("tbm=shop", link.url)
+            self.assertNotIn("kabum.com.br", link.url.casefold())
         quote = resolve_market_quote("SSD 500GB NVMe M.2")
         self.assertIsNotNone(quote)
         assert quote is not None
         self.assertFalse(quote.live_scrape)
         self.assertIsNotNone(quote.unit_price)
+        self.assertEqual(len(quote.sources), 1)
 
 
 class SlackDispatchTests(unittest.TestCase):
@@ -1032,14 +1105,20 @@ class SlackDispatchTests(unittest.TestCase):
 
     def test_dispatch_graceful_without_webhook(self) -> None:
         import os
+        from unittest.mock import patch
 
-        from config.settings import get_settings
+        from config.settings import Settings, get_settings
 
         notice = _notice("SLK-3", "Aquisição de notebooks", value="10000")
         previous = os.environ.pop("SLACK_WEBHOOK_URL", None)
         get_settings.cache_clear()
+        empty = Settings(xai_api_key=None, slack_webhook_url=None)
         try:
-            result = dispatch_opportunity_to_slack(notice)
+            with patch(
+                "src.modules.bidding.slack_notifier.get_settings",
+                return_value=empty,
+            ):
+                result = dispatch_opportunity_to_slack(notice)
             self.assertFalse(result.ok)
             self.assertFalse(result.notified)
             self.assertIn("SLACK_WEBHOOK_URL", result.error or "")
@@ -1339,15 +1418,19 @@ class PncpOfficialItemsTests(unittest.TestCase):
             self.assertEqual(line.estimated_unit_value, official.unit_estimate)
             self.assertEqual(line.estimated_line_value, official.line_total)
             self.assertIsNotNone(line.market_line_cost)
-            # Query específica do produto — não categoria genérica.
+            # Query específica do produto — 1 oferta ampliada, sem B2C hardcode.
             self.assertTrue(line.query_string)
+            self.assertLessEqual(len(line.sources), 1)
             for src in line.sources:
                 self.assertFalse(is_category_url(src.url))
+                url = src.url.casefold()
                 self.assertTrue(
-                    "busca" in src.url
-                    or "mercadolivre" in src.url
-                    or "amazon.com.br/s?k=" in src.url
+                    "tbm=shop" in url
+                    or "google.com/search" in url
+                    or "shopping" in url
                 )
+                self.assertNotIn("kabum.com.br", url)
+                self.assertNotIn("mercadolivre", url)
         # Cartão: busca por descrição exata (128GB + velocidade).
         card_line = result.line_items[4]
         self.assertIn("128", card_line.query_string)
