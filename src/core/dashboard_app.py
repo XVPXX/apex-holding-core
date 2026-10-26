@@ -586,6 +586,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             or _first(query, "codigo_modalidade", "")
             or "all",
             interests=interests_raw,
+            registro_preco=_first(query, "registro_preco", "")
+            or _first(query, "srp", "")
+            or "0",
         )
         mode_param = _first(query, "mode", "")
         mode = self.dashboard_mode

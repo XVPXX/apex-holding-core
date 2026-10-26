@@ -3412,6 +3412,71 @@ body.view-detail {
   margin-bottom: 0.65rem;
 }
 
+.radar-primary-bar {
+  display: grid;
+  grid-template-columns: minmax(12rem, 1.6fr) minmax(5.5rem, 0.45fr) minmax(8rem, 0.9fr) auto;
+  gap: 0.65rem 0.75rem;
+  align-items: end;
+  margin-bottom: 0.55rem;
+}
+
+.radar-primary-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  align-items: center;
+}
+
+.radar-value-row,
+.radar-filters-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  grid-column: 1 / -1;
+}
+
+.radar-srp-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.85rem;
+  color: var(--text);
+  grid-column: 1 / -1;
+}
+
+.radar-category-tag {
+  display: inline-block;
+  margin: 0 0.35rem 0.35rem 0;
+  padding: 0.15rem 0.45rem;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  background: rgba(212, 175, 55, 0.14);
+  color: var(--gold, #d4af37);
+  border: 1px solid rgba(212, 175, 55, 0.28);
+}
+
+.radar-category-tag.is-concession {
+  background: rgba(200, 80, 60, 0.16);
+  color: #e8a090;
+  border-color: rgba(200, 80, 60, 0.35);
+}
+
+@media (max-width: 900px) {
+  .radar-primary-bar {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .radar-primary-bar .radar-search-q {
+    grid-column: 1 / -1;
+  }
+
+  .radar-primary-actions {
+    grid-column: 1 / -1;
+  }
+}
+
 .radar-prefs-compact .field-label {
   display: block;
   margin-bottom: 0.3rem;

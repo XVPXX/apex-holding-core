@@ -113,6 +113,10 @@
     status: document.getElementById("status"),
     minValue: document.getElementById("min_value"),
     maxValue: document.getElementById("max_value"),
+    maxValueVisible: document.getElementById("max_value_visible"),
+    registroPreco: document.getElementById("registro_preco"),
+    moreFiltersBtn: document.getElementById("radar-more-filters-btn"),
+    moreFiltersPanel: document.getElementById("radar-more-filters"),
     sort: document.getElementById("sort"),
     favoritesOnly: document.getElementById("favorites_only"),
     reload: document.getElementById("reload"),
@@ -633,12 +637,24 @@
   }
 
   function syncCapitalToMaxInput() {
+    // Valor máximo nativo: input visível em Mais Filtros prevalece.
+    if (els.maxValueVisible && els.maxValue) {
+      const typed = (els.maxValueVisible.value || "").trim();
+      els.maxValue.value = typed;
+      if (typed) {
+        writeCapitalFilter({ preset: "custom", max: Number(typed) });
+        return;
+      }
+    }
     const capital = readCapitalFilter();
     if (!els.maxValue) return;
     els.maxValue.value =
       capital.max != null && Number.isFinite(Number(capital.max))
         ? String(capital.max)
         : "";
+    if (els.maxValueVisible && els.maxValue.value && !els.maxValueVisible.value) {
+      els.maxValueVisible.value = els.maxValue.value;
+    }
   }
 
   function onStickyPrefsChanged() {
@@ -1480,6 +1496,23 @@
     return `${text.slice(0, Math.max(0, max - 1))}…`;
   }
 
+  function categoryTagHtml(item) {
+    const tag = String(item.category_tag || "").trim();
+    if (!tag) return "";
+    const isConcession =
+      item.skip_goods_cogs ||
+      /loca[cç][aã]o|im[oó]vel|concess/i.test(tag) ||
+      item.object_nature === "concession" ||
+      item.object_nature === "rental";
+    return `<span class="radar-category-tag${
+      isConcession ? " is-concession" : ""
+    }" title="${escapeHtml(
+      isConcession
+        ? "Locação/concessão — sem cotação de mercadoria"
+        : "Categoria semântica (pós-PNCP)"
+    )}">${escapeHtml(tag)}</span>`;
+  }
+
   function opportunityCardHtml(item, favs) {
     const control = item.control_number || "";
     const path =
@@ -1492,12 +1525,14 @@
       110
     );
     const badge = countdownBadgeHtml(item);
+    const cat = categoryTagHtml(item);
     return `<article class="opp-card glass" data-control="${escapeHtml(control)}">
       <div class="opp-card-top">
         <p class="opp-agency" title="${escapeHtml(agency)}">${escapeHtml(agency)}</p>
         ${badge}
       </div>
       <p class="opp-place">${escapeHtml(place)}</p>
+      ${cat}
       <a class="opp-summary" href="${escapeHtml(path)}" title="${escapeHtml(
         item.object_preview || item.executive_summary || item.object_text || ""
       )}">${
@@ -2372,22 +2407,15 @@
     }
     const minVal = els.minValue ? (els.minValue.value || "").trim() : "";
     syncCapitalToMaxInput();
-    const capital = readCapitalFilter();
-    const maxVal =
-      capital.max != null
-        ? String(capital.max)
-        : els.maxValue
-          ? (els.maxValue.value || "").trim()
-          : "";
+    const maxVal = els.maxValue ? (els.maxValue.value || "").trim() : "";
     if (minVal) params.set("min_value", minVal);
     if (maxVal) params.set("max_value", maxVal);
-    const offerKind = readOfferKind();
-    if (offerKind && offerKind !== "all") params.set("offer_kind", offerKind);
     const modality = readModality();
     if (modality && modality !== "all") params.set("modality", modality);
-    const interests = readInterests();
-    if (interests.length) params.set("interests", interests.join(","));
-    // Botão "Buscar no PNCP" → sempre live nativo (macros q + filtros oficiais).
+    if (els.registroPreco && els.registroPreco.checked) {
+      params.set("registro_preco", "1");
+    }
+    // Busca agnóstica: `q` = termo digitado; filtros nativos; live forçado.
     params.set("live", "1");
 
     try {
@@ -2736,6 +2764,18 @@
     els.radarRefreshFeed.addEventListener("click", () => {
       hasLoaded = false;
       loadRadarFeed();
+    });
+  }
+  if (els.moreFiltersBtn && els.moreFiltersPanel) {
+    els.moreFiltersBtn.addEventListener("click", () => {
+      const open = !els.moreFiltersPanel.open;
+      els.moreFiltersPanel.open = open;
+      els.moreFiltersBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    });
+  }
+  if (els.maxValueVisible) {
+    els.maxValueVisible.addEventListener("change", () => {
+      syncCapitalToMaxInput();
     });
   }
   if (els.radarCards) {

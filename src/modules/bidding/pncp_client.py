@@ -582,13 +582,15 @@ class PncpClient:
         codigo_municipio_ibge: int | None = None,
         valor_minimo: float | int | str | None = None,
         valor_maximo: float | int | str | None = None,
+        data_inicial: str | None = None,
+        registro_preco: bool | None = None,
     ) -> BiddingPage:
         """Busca uma página em `/v1/contratacoes/proposta`.
 
-        OpenAPI oficial: `dataFinal`, `uf`, `codigoModalidadeContratacao`,
-        `codigoMunicipioIbge`, paginação. `q` textual **não** existe nesta rota
-        (vai para `/api/search/`). `valorMinimo`/`valorMaximo` são enviados quando
-        informados (UI nativa); a consulta ainda refiltra localmente.
+        Params nativos: `dataFinal`, `dataInicial` (opcional), `uf`,
+        `codigoModalidadeContratacao`, `codigoMunicipioIbge`, `valorMinimo`/
+        `valorMaximo`, `registroPreco`. `q` textual **não** existe nesta rota
+        (vai para `/api/search/`).
         """
         params = self._proposta_params(
             data_final,
@@ -600,6 +602,8 @@ class PncpClient:
             codigo_municipio_ibge=codigo_municipio_ibge,
             valor_minimo=valor_minimo,
             valor_maximo=valor_maximo,
+            data_inicial=data_inicial,
+            registro_preco=registro_preco,
         )
         payload, source = self._get(PROPOSTA_URL, params)
         if payload is None:
@@ -624,16 +628,15 @@ class PncpClient:
         codigo_municipio_ibge: int | None = None,
         valor_minimo: float | int | str | None = None,
         valor_maximo: float | int | str | None = None,
-        # Compat: data_inicial é ignorada no HTTP (mantida só para call sites legados).
         data_inicial: str | None = None,
+        registro_preco: bool | None = None,
         max_pages: int | None = None,
     ) -> BiddingScan:
-        """Percorre as páginas de `/contratacoes/proposta` (sem `dataInicial` no HTTP).
+        """Percorre páginas de `/contratacoes/proposta` com filtros nativos.
 
-        Cap padrão: `self._max_pages` (default `PROPOSTA_MAX_PAGES`=10) — agrega
-        avisos ativos por UF/termo sem loop infinito na API pública.
+        Cap padrão: `self._max_pages` (default `PROPOSTA_MAX_PAGES`=10).
+        `q` textual não existe nesta rota — use `/api/search/`.
         """
-        _ = data_inicial  # legado / filtro local no orquestrador — não vai ao PNCP
         _ = q  # `q` não existe no OpenAPI de /proposta — busca textual via /api/search/
         page_cap = self._max_pages if max_pages is None else max(1, int(max_pages))
         # Radar live (cap ≤ LIVE): orçamento curto; sync worker (cap alto): sem budget.
@@ -651,6 +654,8 @@ class PncpClient:
             codigo_municipio_ibge=codigo_municipio_ibge,
             valor_minimo=valor_minimo,
             valor_maximo=valor_maximo,
+            data_inicial=data_inicial,
+            registro_preco=registro_preco,
         )
         return self._walk_pages(
             first,
@@ -663,6 +668,8 @@ class PncpClient:
                 codigo_municipio_ibge=codigo_municipio_ibge,
                 valor_minimo=valor_minimo,
                 valor_maximo=valor_maximo,
+                data_inicial=data_inicial,
+                registro_preco=registro_preco,
             ),
             max_pages=page_cap,
             budget_seconds=walk_budget,
@@ -989,12 +996,14 @@ class PncpClient:
         codigo_municipio_ibge: int | None = None,
         valor_minimo: float | int | str | None = None,
         valor_maximo: float | int | str | None = None,
+        data_inicial: str | None = None,
+        registro_preco: bool | None = None,
     ) -> dict[str, str | int]:
-        """Params HTTP alinhados ao OpenAPI de `/contratacoes/proposta`.
+        """Params HTTP alinhados à UI/OpenAPI de `/contratacoes/proposta`.
 
-        Nativos efetivos: `dataFinal`, `uf`, `codigoModalidadeContratacao`,
-        `codigoMunicipioIbge`, paginação. `valorMinimo`/`valorMaximo` seguem a
-        UI do portal quando informados. `q` não é enviado (rota sem suporte).
+        Nativos: `dataFinal`, `dataInicial`, `uf`, `codigoModalidadeContratacao`,
+        `codigoMunicipioIbge`, `valorMinimo`/`valorMaximo`, `registroPreco`.
+        `q` não é enviado (rota sem suporte — use `/api/search/`).
         """
         _ = q
         final = format_pncp_date(data_final)
@@ -1004,6 +1013,11 @@ class PncpClient:
             "pagina": pagina,
             "tamanhoPagina": tamanho_pagina,
         }
+        start_raw = (data_inicial or "").strip()
+        if start_raw:
+            params["dataInicial"] = format_pncp_date(start_raw)
+            if params["dataInicial"] > params["dataFinal"]:
+                raise PncpError("dataInicial não pode ser posterior a dataFinal.")
         cleaned_uf = normalize_uf(uf)
         if cleaned_uf:
             params["uf"] = cleaned_uf
@@ -1015,6 +1029,8 @@ class PncpClient:
             params["valorMinimo"] = _pncp_money_param(valor_minimo)
         if valor_maximo is not None and str(valor_maximo).strip() != "":
             params["valorMaximo"] = _pncp_money_param(valor_maximo)
+        if registro_preco is True:
+            params["registroPreco"] = "true"
         return params
 
     def _search_params(

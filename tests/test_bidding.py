@@ -346,8 +346,8 @@ class PncpClientTests(unittest.TestCase):
     def test_walks_pages_and_marks_truncation(self) -> None:
         def handler(params):
             page = params["pagina"]
-            self.assertNotIn("dataInicial", params)
             self.assertEqual(params["dataFinal"], "20261022")
+            self.assertEqual(params["dataInicial"], "20261001")
             return _Response(
                 200,
                 {

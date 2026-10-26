@@ -107,6 +107,7 @@ class _Pncp:
         codigo_municipio_ibge: int | None = None,
         valor_minimo=None,
         valor_maximo=None,
+        registro_preco=None,
         **_kwargs,
     ):
         self.calls.append(
@@ -128,6 +129,8 @@ class _Pncp:
                 "codigo_municipio_ibge": codigo_municipio_ibge,
                 "valor_minimo": valor_minimo,
                 "valor_maximo": valor_maximo,
+                "registro_preco": registro_preco,
+                "data_inicial": data_inicial,
                 "max_pages": max_pages,
             }
         )
@@ -346,39 +349,25 @@ class DashboardFilterTests(unittest.TestCase):
         )
         self.assertEqual(filters.uf, "MG")
 
-    def test_interest_tags_map_to_pncp_q_macros(self) -> None:
-        """Tags do topo → `q` textual OR (API PNCP sem filtro nativo de categoria)."""
+    def test_agnostic_q_is_user_term_only(self) -> None:
+        """Busca agnóstica: `q` = termo digitado; interesses NÃO expandem macros."""
         q_ti, terms_ti = build_pncp_text_query(("tecnologia",), "")
-        self.assertEqual(terms_ti, INTEREST_Q_MACROS["tecnologia"])
-        self.assertEqual(q_ti, " OR ".join(INTEREST_Q_MACROS["tecnologia"]))
-        self.assertIn("informatica", q_ti)
-        self.assertIn("notebook", q_ti)
+        self.assertEqual(q_ti, "")
+        self.assertEqual(terms_ti, ())
+        self.assertEqual(INTEREST_Q_MACROS, {})
 
-        q_saude, _ = build_pncp_text_query(("saude",), "")
-        self.assertEqual(q_saude, " OR ".join(INTEREST_Q_MACROS["saude"]))
-        self.assertIn("medicamento", q_saude)
-
-        q_vei, _ = build_pncp_text_query(("veiculo",), "")
-        self.assertIn("automovel", q_vei)
-        q_obra, _ = build_pncp_text_query(("obra",), "")
-        self.assertIn("construcao", q_obra)
-        q_serv, _ = build_pncp_text_query(("servicos",), "")
-        self.assertIn("prestacao de servicos", q_serv)
-
-        q_user, terms_user = build_pncp_text_query((), "ssd nvme")
-        self.assertEqual(q_user, "ssd nvme")
-        self.assertEqual(terms_user, ("ssd nvme",))
-        self.assertEqual(PNCP_EMPTY_FILTERS_MSG, (
-            "Nenhum edital encontrado no PNCP para os filtros selecionados"
-        ))
-
-    def test_parse_and_apply_strict_interest_filter(self) -> None:
-        filters = parse_dashboard_filters(
-            data_inicial="",
-            data_final="",
-            interests="ti,saude",
+        q_user, terms_user = build_pncp_text_query(("tecnologia",), "memória")
+        self.assertEqual(q_user, "memoria")
+        self.assertEqual(terms_user, ("memoria",))
+        self.assertEqual(
+            PNCP_EMPTY_FILTERS_MSG,
+            "Nenhum edital encontrado no PNCP para os filtros selecionados",
         )
-        self.assertEqual(filters.interests, ("tecnologia", "saude"))
+
+    def test_semantic_category_tags_post_fetch(self) -> None:
+        """Tags dinâmicas após o retorno — não filtram a busca nativa."""
+        from src.modules.bidding.semantic_tags import classify_notice_semantics
+
         ti = BiddingNotice(
             control_number="TI",
             object_text="Aquisição de notebooks e monitores",
@@ -387,28 +376,37 @@ class DashboardFilterTests(unittest.TestCase):
         )
         conc = BiddingNotice(
             control_number="CONC",
-            object_text="Concessão onerosa de espaço para lanchonete",
+            object_text="Concessão onerosa de espaço físico para lanchonete",
             uf="MG",
             status_name="Recebendo proposta",
         )
+        filters = parse_dashboard_filters(data_inicial="", data_final="")
         selected = apply_dashboard_filters(
             [ti, conc],
             filters,
             today=datetime(2026, 10, 22).date(),
         )
-        self.assertEqual([item.control_number for item in selected], ["TI"])
+        self.assertEqual(
+            {item.control_number for item in selected},
+            {"TI", "CONC"},
+        )
+        self.assertEqual(classify_notice_semantics(ti)["category_tag"], "Tecnologia")
+        self.assertEqual(
+            classify_notice_semantics(conc)["category_tag"], "Locação/Imóvel"
+        )
+        self.assertTrue(classify_notice_semantics(conc)["skip_goods_cogs"])
 
-    def test_interest_filter_empty_reason_after_regional_pool(self) -> None:
-        """Tags → portal `q` macro; concessão sob TI → 0 match + aviso."""
-        from src.modules.bidding.dashboard import INTEREST_Q_MACROS
+    def test_uf_only_lists_without_interest_macros(self) -> None:
+        """Sem termo: /proposta nativo; interesses não injetam `q`."""
+        from src.modules.bidding.pncp_client import LIVE_PROPOSTA_MAX_PAGES
 
-        # Contém "informatica" (passa o q=) mas é concessão → tag TI rejeita.
         notices = [
             _notice(
                 "CONC-1",
                 "Concessão onerosa de espaço físico para loja de informática",
                 uf="MG",
             ),
+            _notice("NB-1", "Aquisição de notebooks", uf="MG"),
         ]
         pncp = _Pncp(BiddingScan(items=notices, pages_read=1))
         result = load_dashboard(
@@ -424,17 +422,14 @@ class DashboardFilterTests(unittest.TestCase):
             mode="live",
             prefer_sqlite=False,
         )
-        self.assertEqual(result.matched, 0)
-        self.assertEqual(result.interest_matched_count, 0)
-        self.assertIn("Nenhum edital encontrado", result.filter_empty_reason or "")
-        # Sem termo livre + interesse TI → portal `/api/search/?q=` com macro OR.
-        self.assertTrue(pncp.buscar_calls)
-        q_sent = pncp.buscar_calls[0][0]
-        self.assertIn("informatica", q_sent)
-        self.assertIn(" OR ", q_sent)
-        for syn in INTEREST_Q_MACROS["tecnologia"][:3]:
-            self.assertIn(syn, q_sent)
-        self.assertEqual(pncp.buscar_calls[0][4], "MG")
+        # Agnóstico: interesses não descartam concessão na listagem.
+        self.assertEqual(result.matched, 2)
+        self.assertEqual(pncp.buscar_calls, [])
+        self.assertEqual(pncp.calls[0][4], "MG")
+        self.assertEqual(pncp.calls[0][5], LIVE_PROPOSTA_MAX_PAGES)
+        tags = {row.control_number: row.category_tag for row in result.items}
+        self.assertEqual(tags["CONC-1"], "Locação/Imóvel")
+        self.assertEqual(tags["NB-1"], "Tecnologia")
 
     def test_capital_cap_sends_valor_maximo_to_pncp(self) -> None:
         """Teto de capital → `valorMaximo` nativo no PNCP (não short-circuit SQLite)."""
@@ -471,7 +466,6 @@ class DashboardFilterTests(unittest.TestCase):
                     data_final="",
                     status="active",
                     uf="MG",
-                    interests=("tecnologia",),
                     max_value=Decimal("20000"),
                 ),
                 pncp_client=pncp,  # type: ignore[arg-type]
@@ -484,8 +478,8 @@ class DashboardFilterTests(unittest.TestCase):
             self.assertTrue(result.live_fetch)
             self.assertIn("Nenhum edital encontrado no PNCP", result.filter_empty_reason or "")
             self.assertIsNone(result.fallback_reason)
-            # Portal tenta `q` macro; proposta envia valorMaximo nativo.
-            self.assertTrue(pncp.buscar_calls)
+            # Sem termo → /proposta com valorMaximo nativo (não portal).
+            self.assertEqual(pncp.buscar_calls, [])
             self.assertTrue(pncp.calls)
             self.assertEqual(pncp.calls[0][4], "MG")
             self.assertEqual(pncp.calls[0][5], LIVE_PROPOSTA_MAX_PAGES)
@@ -1300,7 +1294,9 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertNotIn("municipality-datalist", html)
         self.assertIn("home-uf", html)
         self.assertIn("radar-prefs-compact", html)
-        self.assertIn("radar-search-row", html)
+        self.assertIn("radar-primary-bar", html)
+        self.assertIn("radar-more-filters", html)
+        self.assertIn("registro_preco", html)
         self.assertIn("radar-filters-more", html)
         self.assertIn('id="max_value" type="hidden"', html)
         self.assertIn('id="hero-search"', html)
@@ -1325,7 +1321,8 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("opp-card", open("/workspace/src/core/static/dashboard.css").read())
         self.assertIn('placeholder="Cidade', html)
         self.assertIn("muni-status", html)
-        self.assertIn("home-pref-capital", html)
+        self.assertIn("max_value_visible", html)
+        self.assertIn("radar-value-row", html)
         self.assertIn("uf-suggest", html)
         self.assertIn("interest-chips", html)
         self.assertNotIn("Município (ex.: Muriaé)", html)
@@ -1333,7 +1330,7 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("col-logistics", html)
         self.assertNotIn("Identificada", html)
         self.assertIn("min_value", html)
-        self.assertIn("capital-range-row", html)
+        self.assertIn("data_inicial", html)
         self.assertIn('data-interest="none"', html)
         self.assertIn("offer-kind-chips", html)
         self.assertIn('data-kind="produto"', html)
@@ -1344,19 +1341,14 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertNotIn("Somente TI", html)
         self.assertNotIn('id="it_only"', html)
         self.assertNotIn("debug-logs", html)
-        # Chips compactos no Radar (rótulos curtos); data-interest preserva as chaves.
-        self.assertIn(">TI</button>", html)
-        self.assertIn(">Obras</button>", html)
-        self.assertIn(">Veículos</button>", html)
-        self.assertIn(">Saúde</button>", html)
-        self.assertIn(">Serviços</button>", html)
-        # Chips de interesse sticky no Radar (data-interest), não data-q de busca.
-        for label, query in CATEGORY_CHIP_QUERIES.items():
-            self.assertIn(f'data-interest="{query}"', html)
-            self.assertEqual(
-                CATEGORY_CHIP_QUERIES[label],
-                query,
-            )
+        # Busca agnóstica: filtros nativos no drawer; interesses estáticos fora do header.
+        self.assertIn("Mais Filtros", html)
+        self.assertIn("modality-chips", html)
+        self.assertIn('data-modality="pregao_eletronico"', html)
+        self.assertIn("max_value_visible", html)
+        self.assertNotIn(">TI</button>", html)
+        self.assertNotIn('data-interest="tecnologia"', html)
+        # Chaves legadas ainda existem no backend (cache), sem macros de `q`.
         self.assertEqual(CATEGORY_CHIP_QUERIES["Tecnologia & TI"], "tecnologia")
         self.assertEqual(CATEGORY_CHIP_QUERIES["Obras & Engenharia"], "obra")
         self.assertEqual(CATEGORY_CHIP_QUERIES["Veículos & Autopeças"], "veiculo")

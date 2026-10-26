@@ -89,8 +89,7 @@ PNCP_MODALITY_NAME_HINTS: dict[str, tuple[str, ...]] = {
 _PRODUTO_LIVE_MODALITY_CODE = 6
 _PRODUTO_CACHE_THIN_FLOOR = 10
 
-# Tokens curtos dos atalhos do Radar — evita timeout PNCP em queries longas.
-# Mantidos em sync com `data-q` em `src/core/static/dashboard.html`.
+# Legado (atalhos antigos) — a busca agnóstica NÃO injeta estes termos em `q`.
 CATEGORY_CHIP_QUERIES: dict[str, str] = {
     "Tecnologia & TI": "tecnologia",
     "Obras & Engenharia": "obra",
@@ -99,44 +98,9 @@ CATEGORY_CHIP_QUERIES: dict[str, str] = {
     "Serviços Gerais": "servicos",
 }
 
-# Macros de interesse → termos do `q` textual (API /api/search/; /proposta não tem q).
-# A UI do Radar trata as tags como atalho para estes sinônimos OR.
-INTEREST_Q_MACROS: dict[str, tuple[str, ...]] = {
-    "tecnologia": (
-        "informatica",
-        "computador",
-        "notebook",
-        "software",
-        "licenca",
-        "impressora",
-        "nobreak",
-        "servidor",
-    ),
-    "saude": (
-        "medicamento",
-        "hospitalar",
-        "insumo medico",
-        "correlato",
-    ),
-    "veiculo": (
-        "veiculo",
-        "automovel",
-        "pecas automotivas",
-        "pneu",
-        "manutencao frota",
-    ),
-    "obra": (
-        "reforma",
-        "construcao",
-        "engenharia",
-        "obra civil",
-    ),
-    "servicos": (
-        "prestacao de servicos",
-        "manutencao",
-        "conservacao",
-    ),
-}
+# Removido do motor de busca: macros estáticas de interesse → `q`.
+# Tags dinâmicas vêm de `semantic_tags.classify_notice_semantics` pós-fetch.
+INTEREST_Q_MACROS: dict[str, tuple[str, ...]] = {}
 
 PNCP_EMPTY_FILTERS_MSG = (
     "Nenhum edital encontrado no PNCP para os filtros selecionados"
@@ -166,7 +130,8 @@ class DashboardFilters(BaseModel):
     sort: SortMode = "close_asc"
     offer_kind: OfferKind = "all"
     modality: ModalityFilter = "all"
-    # Chips de interesse (TI/Obras/Saúde/…) — filtro estrito no objeto.
+    registro_preco: bool = False
+    # Chips de interesse legados — não alimentam `q`; filtro local opcional.
     interests: tuple[str, ...] = Field(default_factory=tuple)
 
 
@@ -196,6 +161,9 @@ class DashboardRow(BaseModel):
     distance_km: float | None = None
     low_logistics_cost: bool = False
     logistics_badge: str = ""
+    category_tag: str = ""
+    object_nature: str = ""
+    skip_goods_cogs: bool = False
 
 
 class DashboardMetrics(BaseModel):
@@ -270,6 +238,9 @@ class NoticeDetail(BaseModel):
     distance_km: float | None = None
     low_logistics_cost: bool = False
     logistics_badge: str = ""
+    category_tag: str = ""
+    object_nature: str = ""
+    skip_goods_cogs: bool = False
 
 
 def notice_status(notice: BiddingNotice, *, today: date | None = None) -> StatusFilter:
@@ -497,38 +468,17 @@ def build_pncp_text_query(
     interests: Sequence[str] | None,
     user_search: str = "",
 ) -> tuple[str, tuple[str, ...]]:
-    """Monta `q` HTTP + termos locais a partir das tags de interesse.
+    """Monta `q` HTTP agnóstico: exatamente o termo digitado (sanitizado).
 
-    Retorna ``(http_q, local_terms)``:
-    - Sem interesse: só o termo digitado.
-    - Com interesse: macro OR (ex.: ``informatica OR notebook OR …``); se houver
-      termo digitado, ele entra na macro e também é o preferencial no fallback.
+    Tags de interesse **não** expandem macros — a plataforma é universal.
+    ``interests`` é ignorado aqui (mantido na assinatura por compat).
+    Retorna ``(http_q, local_terms)``; `q` vazio → omitir na API (listar por filtros).
     """
+    _ = interests
     user = sanitize_search_term(user_search or "")
-    terms: list[str] = []
-    for key in interests or ():
-        cleaned = str(key or "").strip().casefold()
-        if cleaned in ("ti", "tic"):
-            cleaned = "tecnologia"
-        elif cleaned in ("obras",):
-            cleaned = "obra"
-        elif cleaned in ("veiculos", "veículos"):
-            cleaned = "veiculo"
-        elif cleaned in ("saúde",):
-            cleaned = "saude"
-        elif cleaned in ("serviços", "servico", "serviço"):
-            cleaned = "servicos"
-        for syn in INTEREST_Q_MACROS.get(cleaned) or ():
-            if syn not in terms:
-                terms.append(syn)
-    if user and user not in terms:
-        terms.append(user)
-    if not terms:
+    if not user:
         return "", ()
-    if not (interests or ()) and user:
-        return user, (user,)
-    http_q = " OR ".join(terms)
-    return http_q, tuple(terms)
+    return user, (user,)
 
 
 def resolve_municipio_ibge(uf: str, municipality: str) -> int | None:
@@ -556,29 +506,10 @@ def matches_interest_macro(
     *,
     extra_terms: Sequence[str] | None = None,
 ) -> bool:
-    """Match OR dos termos da macro de interesse no objeto (pós-filtro local)."""
-    keys = [str(k).strip().casefold() for k in (interests or ()) if str(k).strip()]
-    terms: list[str] = list(extra_terms or ())
-    for key in keys:
-        if key in ("ti", "tic"):
-            key = "tecnologia"
-        terms.extend(INTEREST_Q_MACROS.get(key) or ())
-    if not terms:
-        return True
-    hay = fold_text(
-        " ".join(
-            part
-            for part in (notice.object_text or "", notice.complementary_info or "")
-            if part
-        )
-    )
-    if not hay:
-        return False
-    for term in terms:
-        needle = fold_text(term).strip()
-        if needle and needle in hay:
-            return True
-    return False
+    """Compat: interesses não restringem mais a busca (motor agnóstico)."""
+    _ = notice, interests, extra_terms
+    return True
+
 
 
 def matches_modality(
@@ -692,6 +623,8 @@ def serialize_notice(
     grok_client: GrokClient | None = None,
     include_object: bool = False,
 ) -> DashboardRow:
+    from src.modules.bidding.semantic_tags import classify_notice_semantics
+
     status = notice_status(notice, today=today)
     value, budget_secret = _serialize_estimated_value(notice)
     summary = summarize_object(notice.object_text, grok_client=grok_client)
@@ -703,6 +636,7 @@ def serialize_notice(
         uf=notice.uf,
     )
     countdown = countdown_fields(notice.proposal_close_at)
+    semantics = classify_notice_semantics(notice)
     return DashboardRow(
         control_number=notice.control_number,
         executive_summary=summary.text,
@@ -725,6 +659,9 @@ def serialize_notice(
         distance_km=logistics["distance_km"],  # type: ignore[arg-type]
         low_logistics_cost=bool(logistics["low_logistics_cost"]),
         logistics_badge=str(logistics["logistics_badge"] or ""),
+        category_tag=str(semantics["category_tag"] or ""),
+        object_nature=str(semantics["object_nature"] or ""),
+        skip_goods_cogs=bool(semantics["skip_goods_cogs"]),
     )
 
 
@@ -764,6 +701,9 @@ def serialize_notice_detail(
         uf=notice.uf,
     )
     countdown = countdown_fields(notice.proposal_close_at)
+    from src.modules.bidding.semantic_tags import classify_notice_semantics
+
+    semantics = classify_notice_semantics(notice)
     source_url = (notice.source_url or "").strip()
     # Sempre preferir /app/editais/{cnpj}/{ano}/{sequencial} quando o controle parseia.
     edital_url = edital_public_url_for_control(notice.control_number)
@@ -773,6 +713,10 @@ def serialize_notice_detail(
     if budget_secret:
         arb["budget_secret"] = True
         arb["max_bid_value"] = None
+    if semantics.get("skip_goods_cogs"):
+        arb["skip_goods_cogs"] = True
+        arb["object_nature"] = semantics.get("object_nature")
+        arb["category_tag"] = semantics.get("category_tag")
     return NoticeDetail(
         control_number=notice.control_number,
         executive_summary=summary.text,
@@ -799,6 +743,9 @@ def serialize_notice_detail(
         distance_km=logistics["distance_km"],  # type: ignore[arg-type]
         low_logistics_cost=bool(logistics["low_logistics_cost"]),
         logistics_badge=str(logistics["logistics_badge"] or ""),
+        category_tag=str(semantics["category_tag"] or ""),
+        object_nature=str(semantics["object_nature"] or ""),
+        skip_goods_cogs=bool(semantics["skip_goods_cogs"]),
     )
 
 
@@ -896,10 +843,12 @@ def apply_dashboard_filters(
             continue
         if not matches_modality(notice, filters.modality):
             continue
-        if getattr(filters, "interests", None) and not _matches_interests(
-            notice, filters.interests
-        ):
-            continue
+        if getattr(filters, "registro_preco", False):
+            from src.modules.bidding.semantic_tags import matches_registro_preco
+
+            if not matches_registro_preco(notice):
+                continue
+        # Interesses legados não restringem a listagem (busca agnóstica).
         selected.append(notice)
     return selected
 
@@ -907,12 +856,9 @@ def apply_dashboard_filters(
 def _matches_interests(
     notice: BiddingNotice, interests: tuple[str, ...] | list[str] | None
 ) -> bool:
-    """Match por macro OR das tags + exclusão de concessão/imóvel (TI/obra/…)."""
-    if not interests:
-        return True
-    from src.modules.bidding.db_cache import notice_matches_interests
-
-    return notice_matches_interests(notice, interests)
+    """Compat no-op: interesses não filtram mais a busca (motor agnóstico)."""
+    _ = notice, interests
+    return True
 
 
 def _filter_it_without_date_window(
@@ -1486,6 +1432,8 @@ def _fetch_scan(
         list(filters.interests or ()),
     )
 
+    registro_preco = bool(getattr(filters, "registro_preco", False))
+
     def _proposta_kwargs(target_uf: str | None) -> dict:
         return {
             "uf": target_uf or None,
@@ -1496,92 +1444,67 @@ def _fetch_scan(
             "codigo_municipio_ibge": municipio_ibge,
             "valor_minimo": valor_min,
             "valor_maximo": valor_max,
+            "registro_preco": True if registro_preco else None,
         }
 
-    # 1) Texto/interesse → portal /api/search/ (única rota oficial com `q`).
-    if http_q or macro_terms:
-        # Termo aberto primeiro; macros individuais só se o OR composto vier vazio.
-        portal_terms: list[str] = []
-        if http_q:
-            portal_terms.append(http_q)
-        if filters.interests:
-            for term in macro_terms[:4]:
-                if term and term not in portal_terms:
-                    portal_terms.append(term)
-        merged: list[BiddingNotice] = []
-        pages = 0
-        sources: set[str] = set()
-        seen: set[str] = set()
-        last_error: BaseException | None = None
-        declared_total = 0
+    # 1) Termo digitado → portal /api/search/?q= (exato; sem macros de interesse).
+    if http_q:
         target_uf = uf or (uf_parts[0] if len(uf_parts) == 1 else None)
-        for term in portal_terms[:4]:
-            try:
-                portal = _portal_term_deep(
-                    client,
-                    query=term,
-                    uf=target_uf,
-                    tamanho_pagina=page_size,
-                    status=filters.status,
-                    today=today,
-                    max_pages=LIVE_SEARCH_MAX_PAGES,
-                )
-            except (PncpRateLimitError, PncpConnectionError, PncpError) as exc:
-                last_error = exc
-                LOGGER.warning(
-                    "dashboard.portal_term_failed q=%s uf=%s error=%s",
-                    term,
-                    uf or "BR",
-                    exc,
-                )
-                continue
-            pages += portal.pages_read
-            sources.add(portal.source)
-            declared_total = max(declared_total, int(portal.total_records or 0))
-            for notice in portal.items:
-                if notice.control_number in seen:
-                    continue
-                # Tags de interesse: pós-filtro local (ban concessão/imóvel).
-                # Termo digitado: confiar no ranking do PNCP — sem matches_search.
-                if filters.interests and not _matches_interests(
-                    notice, filters.interests
-                ):
-                    continue
-                seen.add(notice.control_number)
-                merged.append(notice)
-            if merged:
-                break
-        if merged:
+        try:
+            portal = _portal_term_deep(
+                client,
+                query=http_q,
+                uf=target_uf,
+                tamanho_pagina=page_size,
+                status=filters.status,
+                today=today,
+                max_pages=LIVE_SEARCH_MAX_PAGES,
+            )
+        except (PncpRateLimitError, PncpConnectionError, PncpError) as exc:
+            LOGGER.warning(
+                "dashboard.portal_term_failed q=%s uf=%s error=%s",
+                http_q,
+                uf or "BR",
+                exc,
+            )
+            portal = None
+            last_portal_error: BaseException | None = exc
+        else:
+            last_portal_error = None
+        if portal and portal.items:
+            merged = list(portal.items)
+            if registro_preco:
+                from src.modules.bidding.semantic_tags import matches_registro_preco
+
+                merged = [n for n in merged if matches_registro_preco(n)]
             LOGGER.info(
-                "dashboard.portal_macro_hit q=%r api_items=%s declared_total=%s "
+                "dashboard.portal_q_hit q=%r api_items=%s declared_total=%s "
                 "pages=%s elapsed_ms=%.0f",
                 http_q[:80],
                 len(merged),
-                declared_total,
-                pages,
+                portal.total_records,
+                portal.pages_read,
                 (_time.monotonic() - started) * 1000.0,
             )
             print(
                 f"[Radar] portal q={http_q!r} uf={uf or 'BR'} "
-                f"raw_items={len(merged)} declared_total={declared_total} "
-                f"pages={pages}",
+                f"raw_items={len(merged)} declared_total={portal.total_records} "
+                f"pages={portal.pages_read}",
                 flush=True,
             )
             return BiddingScan(
                 items=merged,
-                truncated=bool(declared_total and declared_total > len(merged)),
-                pages_read=max(1, pages),
-                source=(
-                    "cache"
-                    if sources == {"cache"}
-                    else ("mixed" if len(sources) > 1 else next(iter(sources), "live"))
+                truncated=bool(
+                    portal.total_records and portal.total_records > len(merged)
                 ),
-                total_records=declared_total or len(merged),
+                pages_read=max(1, portal.pages_read),
+                source=portal.source,
+                total_records=portal.total_records or len(merged),
             )
         LOGGER.info(
-            "dashboard.portal_macro_empty fallback_proposta q=%r error=%s",
+            "dashboard.portal_q_empty fallback_proposta q=%r error=%s",
             http_q[:80],
-            last_error,
+            last_portal_error,
         )
 
     # 2) /contratacoes/proposta com filtros nativos (sem q).
@@ -1627,14 +1550,16 @@ def _fetch_scan(
         )
 
     scan = _one_uf(targets[0] if targets else None)
-    # Se veio de macro textual, restringe localmente (com ban concessão/imóvel).
-    if filters.interests:
+    if registro_preco:
+        from src.modules.bidding.semantic_tags import matches_registro_preco
+
+        filtered = [n for n in scan.items if matches_registro_preco(n)]
         scan = BiddingScan(
-            items=[n for n in scan.items if _matches_interests(n, filters.interests)],
+            items=filtered,
             truncated=scan.truncated,
             pages_read=scan.pages_read,
             source=scan.source,
-            total_records=len(scan.items),
+            total_records=len(filtered),
         )
     LOGGER.info(
         "dashboard.proposta_native_scan uf=%s ibge=%s api_items=%s pages=%s elapsed_ms=%.0f",
@@ -1979,6 +1904,7 @@ def parse_dashboard_filters(
     offer_kind: str = "all",
     modality: str = "all",
     interests: str | list[str] | tuple[str, ...] | None = None,
+    registro_preco: bool | str = False,
 ) -> DashboardFilters:
     """Normaliza query params HTTP em DashboardFilters."""
     cleaned_status = (status or "active").strip().casefold()
@@ -2012,6 +1938,10 @@ def parse_dashboard_filters(
             it_flag = False
     else:
         it_flag = bool(it_only)
+    if isinstance(registro_preco, str):
+        srp_flag = registro_preco.strip().casefold() in ("1", "true", "yes", "on", "srp")
+    else:
+        srp_flag = bool(registro_preco)
     try:
         page_size = int(tamanho_pagina)
     except (TypeError, ValueError) as exc:
@@ -2065,6 +1995,7 @@ def parse_dashboard_filters(
         offer_kind=cleaned_kind,  # type: ignore[arg-type]
         modality=cleaned_modality,
         interests=tuple(interest_keys),
+        registro_preco=srp_flag,
     )
 
 

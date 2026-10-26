@@ -212,155 +212,90 @@
           </header>
 
           <form class="radar-prefs home-prefs glass radar-prefs-compact" id="hero-search" autocomplete="off" aria-label="Filtros do Radar">
-            <div class="radar-sticky-primary">
-              <div class="home-pref-block" aria-label="Interesses">
-                <span class="field-label">Interesses</span>
-                <div class="chips interest-chips" id="interest-chips">
-                  <button type="button" class="chip interest-chip" data-interest="none" aria-pressed="false">Nenhum</button>
-                  <button type="button" class="chip interest-chip" data-interest="tecnologia" aria-pressed="false">TI</button>
-                  <button type="button" class="chip interest-chip" data-interest="obra" aria-pressed="false">Obras</button>
-                  <button type="button" class="chip interest-chip" data-interest="veiculo" aria-pressed="false">Veículos</button>
-                  <button type="button" class="chip interest-chip" data-interest="saude" aria-pressed="false">Saúde</button>
-                  <button type="button" class="chip interest-chip" data-interest="servicos" aria-pressed="false">Serviços</button>
-                </div>
-              </div>
-
-              <div class="home-pref-block home-pref-geo" aria-label="Geografia">
-                <div class="radar-geo-row">
-                  <label class="home-uf-label" for="home-uf">
-                    <span class="field-label">UF</span>
-                    <select id="home-uf" aria-label="UF sticky do Radar">
-                      <option value="">Brasil</option>
-                      <option value="AC">AC</option>
-                      <option value="AL">AL</option>
-                      <option value="AP">AP</option>
-                      <option value="AM">AM</option>
-                      <option value="BA">BA</option>
-                      <option value="CE">CE</option>
-                      <option value="DF">DF</option>
-                      <option value="ES">ES</option>
-                      <option value="GO">GO</option>
-                      <option value="MA">MA</option>
-                      <option value="MT">MT</option>
-                      <option value="MS">MS</option>
-                      <option value="MG">MG</option>
-                      <option value="PA">PA</option>
-                      <option value="PB">PB</option>
-                      <option value="PR">PR</option>
-                      <option value="PE">PE</option>
-                      <option value="PI">PI</option>
-                      <option value="RJ">RJ</option>
-                      <option value="RN">RN</option>
-                      <option value="RS">RS</option>
-                      <option value="RO">RO</option>
-                      <option value="RR">RR</option>
-                      <option value="SC">SC</option>
-                      <option value="SP">SP</option>
-                      <option value="SE">SE</option>
-                      <option value="TO">TO</option>
-                    </select>
-                  </label>
-                  <div class="muni-combo" id="muni-combo">
-                    <label class="field-label" for="municipality">Município</label>
-                    <input
-                      id="municipality"
-                      type="text"
-                      placeholder="Cidade…"
-                      autocomplete="off"
-                      spellcheck="false"
-                      role="combobox"
-                      aria-autocomplete="list"
-                      aria-controls="municipality-suggest"
-                      aria-expanded="false"
-                      aria-haspopup="listbox"
-                    />
-                    <p class="muni-status muted" id="muni-status" aria-live="polite" hidden></p>
-                    <ul class="muni-suggest popover-menu" id="municipality-suggest" role="listbox" hidden></ul>
-                  </div>
-                </div>
-                <div class="uf-combo" id="uf-combo" hidden aria-hidden="true">
-                  <button type="button" class="uf-trigger" id="uf-trigger" hidden tabindex="-1" aria-hidden="true">Brasil</button>
-                  <select id="uf" aria-label="UFs" multiple hidden tabindex="-1">
-                    <option value="AC">AC</option><option value="AL">AL</option><option value="AP">AP</option>
-                    <option value="AM">AM</option><option value="BA">BA</option><option value="CE">CE</option>
-                    <option value="DF">DF</option><option value="ES">ES</option><option value="GO">GO</option>
-                    <option value="MA">MA</option><option value="MT">MT</option><option value="MS">MS</option>
-                    <option value="MG">MG</option><option value="PA">PA</option><option value="PB">PB</option>
-                    <option value="PR">PR</option><option value="PE">PE</option><option value="PI">PI</option>
-                    <option value="RJ">RJ</option><option value="RN">RN</option><option value="RS">RS</option>
-                    <option value="RO">RO</option><option value="RR">RR</option><option value="SC">SC</option>
-                    <option value="SP">SP</option><option value="SE">SE</option><option value="TO">TO</option>
-                  </select>
-                  <ul class="uf-suggest popover-menu" id="uf-suggest" role="listbox" aria-multiselectable="true" hidden></ul>
-                </div>
-              </div>
-
-              <div class="home-pref-block home-pref-capital" aria-label="Capital">
-                <span class="field-label">Capital</span>
-                <div class="chips capital-chips" id="capital-chips" role="group" aria-label="Teto de capital">
-                  <button type="button" class="chip capital-chip" data-capital="all" aria-pressed="true">Sem teto</button>
-                  <button type="button" class="chip capital-chip" data-capital="100000" aria-pressed="false">≤&nbsp;100k</button>
-                  <button type="button" class="chip capital-chip" data-capital="500000" aria-pressed="false">≤&nbsp;500k</button>
-                  <button type="button" class="chip capital-chip" data-capital="1000000" aria-pressed="false">≤&nbsp;1&nbsp;mi</button>
-                  <button type="button" class="chip capital-chip" data-capital="custom" aria-pressed="false">Outro</button>
-                </div>
-                <div class="capital-range-row">
-                  <label class="capital-min-field" for="min_value">
-                    <span class="sr-only">Mínimo</span>
-                    <input id="min_value" type="number" min="0" step="0.01" placeholder="Mín. R$" inputmode="decimal" />
-                  </label>
-                  <label class="capital-custom" id="capital-custom-wrap" hidden for="capital-custom-max">
-                    <span class="sr-only">Máximo personalizado</span>
-                    <input id="capital-custom-max" type="number" min="1" step="1000" placeholder="Máx. R$" inputmode="decimal" />
-                  </label>
-                </div>
-                <input id="max_value" type="hidden" value="" />
-              </div>
-            </div>
-
-            <div class="radar-search-row" aria-label="Busca">
+            <!-- Linha superior: q + UF + Município + ações -->
+            <div class="radar-primary-bar" aria-label="Busca nativa PNCP">
               <label class="radar-search-field radar-search-q">
-                <span class="field-label">Busca</span>
-                <input id="search" type="search" placeholder="termo, órgão, objeto…" autocomplete="off" />
+                <span class="field-label">Busca livre</span>
+                <input id="search" type="search" placeholder="Digite o termo exatamente como no PNCP…" autocomplete="off" />
               </label>
-              <label class="radar-search-field radar-search-status">
-                <span class="field-label">Status</span>
-                <select id="status">
-                  <option value="all">Todos</option>
-                  <option value="active" selected>Ativas</option>
-                  <option value="closed">Encerradas</option>
+              <label class="home-uf-label" for="home-uf">
+                <span class="field-label">UF</span>
+                <select id="home-uf" aria-label="UF">
+                  <option value="">Brasil</option>
+                  <option value="AC">AC</option><option value="AL">AL</option><option value="AP">AP</option>
+                  <option value="AM">AM</option><option value="BA">BA</option><option value="CE">CE</option>
+                  <option value="DF">DF</option><option value="ES">ES</option><option value="GO">GO</option>
+                  <option value="MA">MA</option><option value="MT">MT</option><option value="MS">MS</option>
+                  <option value="MG">MG</option><option value="PA">PA</option><option value="PB">PB</option>
+                  <option value="PR">PR</option><option value="PE">PE</option><option value="PI">PI</option>
+                  <option value="RJ">RJ</option><option value="RN">RN</option><option value="RS">RS</option>
+                  <option value="RO">RO</option><option value="RR">RR</option><option value="SC">SC</option>
+                  <option value="SP">SP</option><option value="SE">SE</option><option value="TO">TO</option>
                 </select>
               </label>
-              <label class="radar-search-field radar-search-sort">
-                <span class="field-label">Ordenar</span>
-                <select id="sort">
-                  <option value="close_asc" selected>Urgentes</option>
-                  <option value="close_desc">Mais longe</option>
-                  <option value="value_desc">Maior valor</option>
-                  <option value="value_asc">Menor valor</option>
-                </select>
-              </label>
+              <div class="muni-combo" id="muni-combo">
+                <label class="field-label" for="municipality">Município</label>
+                <input
+                  id="municipality"
+                  type="text"
+                  placeholder="Cidade…"
+                  autocomplete="off"
+                  spellcheck="false"
+                  role="combobox"
+                  aria-autocomplete="list"
+                  aria-controls="municipality-suggest"
+                  aria-expanded="false"
+                  aria-haspopup="listbox"
+                />
+                <p class="muni-status muted" id="muni-status" aria-live="polite" hidden></p>
+                <ul class="muni-suggest popover-menu" id="municipality-suggest" role="listbox" hidden></ul>
+              </div>
+              <div class="radar-primary-actions">
+                <button type="submit" id="reload" class="row-cta primary gold-interactive">Buscar no PNCP</button>
+                <button type="button" class="row-cta secondary" id="radar-more-filters-btn" aria-expanded="false" aria-controls="radar-more-filters">
+                  Mais Filtros ⚙
+                </button>
+              </div>
             </div>
 
-            <details class="radar-filters-more">
-              <summary>Mais filtros · modalidade, tipo, datas</summary>
+            <!-- Hooks legados (UF multi / interesses / capital chips) — ocultos -->
+            <div class="uf-combo" id="uf-combo" hidden aria-hidden="true">
+              <button type="button" class="uf-trigger" id="uf-trigger" hidden tabindex="-1" aria-hidden="true">Brasil</button>
+              <select id="uf" aria-label="UFs" multiple hidden tabindex="-1">
+                <option value="AC">AC</option><option value="AL">AL</option><option value="AP">AP</option>
+                <option value="AM">AM</option><option value="BA">BA</option><option value="CE">CE</option>
+                <option value="DF">DF</option><option value="ES">ES</option><option value="GO">GO</option>
+                <option value="MA">MA</option><option value="MT">MT</option><option value="MS">MS</option>
+                <option value="MG">MG</option><option value="PA">PA</option><option value="PB">PB</option>
+                <option value="PR">PR</option><option value="PE">PE</option><option value="PI">PI</option>
+                <option value="RJ">RJ</option><option value="RN">RN</option><option value="RS">RS</option>
+                <option value="RO">RO</option><option value="RR">RR</option><option value="SC">SC</option>
+                <option value="SP">SP</option><option value="SE">SE</option><option value="TO">TO</option>
+              </select>
+              <ul class="uf-suggest popover-menu" id="uf-suggest" role="listbox" aria-multiselectable="true" hidden></ul>
+            </div>
+            <div class="chips interest-chips" id="interest-chips" hidden aria-hidden="true">
+              <button type="button" class="chip interest-chip" data-interest="none" aria-pressed="true">Nenhum</button>
+            </div>
+            <div class="chips capital-chips" id="capital-chips" hidden aria-hidden="true" role="group">
+              <button type="button" class="chip capital-chip" data-capital="all" aria-pressed="true">Sem teto</button>
+              <button type="button" class="chip capital-chip" data-capital="custom" aria-pressed="false">Outro</button>
+            </div>
+            <div id="capital-custom-wrap" hidden></div>
+            <input id="capital-custom-max" type="hidden" value="" />
+            <input id="max_value" type="hidden" value="" />
+
+            <details class="radar-filters-more" id="radar-more-filters">
+              <summary class="sr-only">Mais filtros nativos do PNCP</summary>
               <div class="radar-filters-more-body">
                 <div class="home-pref-block home-pref-modality" aria-label="Modalidade PNCP">
-                  <span class="field-label">Modalidade</span>
+                  <span class="field-label">Modalidade de contratação</span>
                   <div class="chips modality-chips" id="modality-chips" role="group" aria-label="Modalidade">
                     <button type="button" class="chip modality-chip" data-modality="all" aria-pressed="true">Todas</button>
                     <button type="button" class="chip modality-chip" data-modality="pregao_eletronico" aria-pressed="false">Pregão el.</button>
                     <button type="button" class="chip modality-chip" data-modality="dispensa" aria-pressed="false">Dispensa</button>
                     <button type="button" class="chip modality-chip" data-modality="credenciamento" aria-pressed="false">Credenc.</button>
                     <button type="button" class="chip modality-chip" data-modality="concorrencia_eletronica" aria-pressed="false">Concorr.</button>
-                  </div>
-                </div>
-                <div class="home-pref-block home-pref-kind" aria-label="Tipo de oferta">
-                  <span class="field-label">Produto / serviço</span>
-                  <div class="chips offer-kind-chips" id="offer-kind-chips" role="group" aria-label="Tipo">
-                    <button type="button" class="chip offer-kind-chip" data-kind="all" aria-pressed="true">Ambos</button>
-                    <button type="button" class="chip offer-kind-chip" data-kind="produto" aria-pressed="false">Produto</button>
-                    <button type="button" class="chip offer-kind-chip" data-kind="servico" aria-pressed="false">Serviço</button>
                   </div>
                 </div>
                 <div class="radar-dates-row">
@@ -373,11 +308,50 @@
                     <input id="data_final" type="text" inputmode="numeric" placeholder="DD/MM/AAAA" maxlength="10" autocomplete="off" />
                   </label>
                 </div>
+                <div class="radar-value-row">
+                  <label class="radar-search-field">
+                    <span class="field-label">Valor mínimo</span>
+                    <input id="min_value" type="number" min="0" step="0.01" placeholder="R$" inputmode="decimal" />
+                  </label>
+                  <label class="radar-search-field">
+                    <span class="field-label">Valor máximo</span>
+                    <input id="max_value_visible" type="number" min="0" step="0.01" placeholder="R$" inputmode="decimal" />
+                  </label>
+                </div>
+                <label class="radar-srp-check">
+                  <input id="registro_preco" type="checkbox" />
+                  <span>Registro de Preço (SRP)</span>
+                </label>
+                <div class="radar-filters-meta-row">
+                  <label class="radar-search-field radar-search-status">
+                    <span class="field-label">Status</span>
+                    <select id="status">
+                      <option value="all">Todos</option>
+                      <option value="active" selected>Ativas</option>
+                      <option value="closed">Encerradas</option>
+                    </select>
+                  </label>
+                  <label class="radar-search-field radar-search-sort">
+                    <span class="field-label">Ordenar</span>
+                    <select id="sort">
+                      <option value="close_asc" selected>Urgentes</option>
+                      <option value="close_desc">Mais longe</option>
+                      <option value="value_desc">Maior valor</option>
+                      <option value="value_asc">Menor valor</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="home-pref-block home-pref-kind" aria-label="Tipo de oferta" hidden>
+                  <div class="chips offer-kind-chips" id="offer-kind-chips" role="group">
+                    <button type="button" class="chip offer-kind-chip" data-kind="all" aria-pressed="true">Ambos</button>
+                    <button type="button" class="chip offer-kind-chip" data-kind="produto" aria-pressed="false">Produto</button>
+                    <button type="button" class="chip offer-kind-chip" data-kind="servico" aria-pressed="false">Serviço</button>
+                  </div>
+                </div>
               </div>
             </details>
 
-            <div class="radar-search-actions" aria-label="Ações de busca">
-              <button type="submit" id="reload" class="row-cta primary gold-interactive">Buscar no PNCP</button>
+            <div class="radar-search-actions" aria-label="Ações secundárias">
               <button type="button" class="row-cta secondary" id="radar-refresh-feed" title="Recarregar oportunidades do cache local">
                 Atualizar feed do cache
               </button>
