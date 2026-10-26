@@ -21,6 +21,7 @@ from src.modules.bidding.dashboard import (
     decode_control_path_segment,
     load_dashboard,
     load_notice_detail,
+    load_notice_quotes,
     parse_dashboard_filters,
     resolve_dashboard_mode,
 )
@@ -113,8 +114,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._handle_bids(parse_qs(parsed.query))
                 return
             if path.startswith("/api/bids/"):
-                control = decode_control_path_segment(path[len("/api/bids/") :])
-                self._handle_bid_detail(control, parse_qs(parsed.query))
+                rest = path[len("/api/bids/") :].rstrip("/")
+                query = parse_qs(parsed.query)
+                # Fetch parcial: cotações de mercado em background.
+                if rest.endswith("/quotes"):
+                    control_raw = rest[: -len("/quotes")].rstrip("/")
+                    control = decode_control_path_segment(control_raw)
+                    self._handle_bid_quotes(control, query)
+                    return
+                control = decode_control_path_segment(rest)
+                self._handle_bid_detail(control, query)
                 return
             if path.startswith("/static/"):
                 self._serve_static(path[len("/static/") :])
@@ -580,8 +589,46 @@ class DashboardHandler(BaseHTTPRequestHandler):
         mode = self.dashboard_mode
         if mode_param:
             mode = resolve_dashboard_mode(mode_param)
+        # Pintura rápida: metadados + margem preliminar (quotes em /quotes).
+        quotes_param = (_first(query, "quotes", "") or "").strip().casefold()
+        skip_quotes = quotes_param not in {"1", "true", "full", "yes", "on"}
         try:
             detail = load_notice_detail(
+                control,
+                pncp_client=self.pncp_client,
+                mode=mode,
+                data_inicial=_first(query, "data_inicial", "") or None,
+                data_final=_first(query, "data_final", "") or None,
+                grok_client=self._optional_grok(),
+                skip_market_quotes=skip_quotes,
+            )
+        except (PncpRateLimitError, PncpConnectionError) as exc:
+            self._send_json(
+                {"error": str(exc), "source": "live", "ok": False},
+                status=_pncp_failure_status(exc),
+            )
+            return
+        except PncpError as exc:
+            message = str(exc)
+            if "não encontrado" in message.casefold():
+                status = 404
+            else:
+                status = _pncp_failure_status(exc)
+            self._send_json({"error": message, "ok": False}, status=status)
+            return
+        self._send_json(detail.model_dump(mode="json"))
+
+    def _handle_bid_quotes(self, control: str, query: dict[str, list[str]]) -> None:
+        """Fetch parcial: cotações de mercado + margem recalculada."""
+        if not control:
+            self._send_json({"error": "control_number ausente"}, status=400)
+            return
+        mode_param = _first(query, "mode", "")
+        mode = self.dashboard_mode
+        if mode_param:
+            mode = resolve_dashboard_mode(mode_param)
+        try:
+            payload = load_notice_quotes(
                 control,
                 pncp_client=self.pncp_client,
                 mode=mode,
@@ -603,7 +650,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 status = _pncp_failure_status(exc)
             self._send_json({"error": message, "ok": False}, status=status)
             return
-        self._send_json(detail.model_dump(mode="json"))
+        self._send_json(payload)
 
     def _handle_analise_process(self) -> None:
         """Copiloto Tático: link/ID PNCP → compra + anexos + arbitragem + Grok."""

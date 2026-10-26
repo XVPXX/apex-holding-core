@@ -27,7 +27,6 @@
     complement: document.getElementById("detail-complement"),
     countdown: document.getElementById("detail-countdown"),
     auditBtn: document.getElementById("audit-btn"),
-    dispatchBtn: document.getElementById("dispatch-btn"),
     favoriteBtn: document.getElementById("favorite-btn"),
     pipelineAddBtn: document.getElementById("pipeline-add-btn"),
     pipelineStatus: document.getElementById("pipeline-status"),
@@ -44,7 +43,7 @@
     arbLines: document.getElementById("arb-lines"),
     arbSources: document.getElementById("arb-sources"),
     backLink: document.getElementById("back-link"),
-    dispatchStatus: document.getElementById("dispatch-status"),
+    quotesStatus: document.getElementById("quotes-status"),
     error: document.getElementById("error"),
   };
 
@@ -101,6 +100,14 @@
       .slice(prefix.length)
       .replace(/\/$/, "")
       .replaceAll("@", "/");
+  }
+
+  function apiBidsPath(control, suffix) {
+    const cleaned = String(control || "")
+      .trim()
+      .replaceAll("/", "@");
+    const base = `/api/bids/${cleaned}`;
+    return suffix ? `${base}/${suffix}` : base;
   }
 
   function itemDisplayName(item) {
@@ -330,14 +337,21 @@
         const marketUnit = money(item.unit_cost);
         const marketTotal = money(item.line_total);
         const mPct = pct(item.margin_pct);
+        const proportional = item.cost_basis === "proportional";
+        const estimateBadge = proportional
+          ? `<p class="arb-cost-estimate-flag">[Custo Estimado por Proporção de Mercado]</p>`
+          : "";
         const open = idx === 0 ? " open" : "";
-        return `<details class="arb-item" role="listitem"${open}>
+        return `<details class="arb-item${proportional ? " is-estimated" : ""}" role="listitem"${open}>
           <summary>
             <span class="arb-item-title" title="${escapeHtml(name)}">${escapeHtml(short)}</span>
-            <span class="arb-item-meta">${escapeHtml(String(qty))} · margem ${escapeHtml(mPct)}</span>
+            <span class="arb-item-meta">${escapeHtml(String(qty))} · margem ${escapeHtml(mPct)}${
+              proportional ? " · estimado" : ""
+            }</span>
           </summary>
           <div class="arb-item-body">
             <p class="arb-item-full">${escapeHtml(name)}</p>
+            ${estimateBadge}
             <dl class="arb-item-kpis">
               <div><dt>Qtd</dt><dd>${escapeHtml(String(qty))}</dd></div>
               <div><dt>Unit. órgão</dt><dd>${escapeHtml(organUnit)}</dd></div>
@@ -350,6 +364,13 @@
         </details>`;
       })
       .join("");
+  }
+
+  function setQuotesStatus(message, kind) {
+    if (!els.quotesStatus) return;
+    els.quotesStatus.hidden = !message;
+    els.quotesStatus.textContent = message || "";
+    els.quotesStatus.className = `dispatch-status${kind ? ` ${kind}` : ""}`;
   }
 
   function renderArbitration(panel) {
@@ -370,7 +391,12 @@
     const label = data.viability_label || "Risco";
     els.arbViability.textContent = label;
     els.arbViability.className = `viability-pill ${escapeHtml(code)}`;
-    els.arbNote.textContent = data.note || "";
+    const noteBits = [];
+    if (data.note) noteBits.push(data.note);
+    if (data.has_proportional_estimates) {
+      noteBits.push("[Custo Estimado por Proporção de Mercado] em um ou mais itens.");
+    }
+    els.arbNote.textContent = noteBits.join(" ");
 
     const lines = Array.isArray(data.line_items) ? data.line_items : [];
     const sources = Array.isArray(data.market_sources) ? data.market_sources : [];
@@ -556,12 +582,6 @@
     }
   }
 
-  function setDispatchStatus(message, kind) {
-    els.dispatchStatus.hidden = !message;
-    els.dispatchStatus.textContent = message || "";
-    els.dispatchStatus.className = `dispatch-status${kind ? ` ${kind}` : ""}`;
-  }
-
   async function runAudit() {
     if (!notice) return;
     els.auditPanel.hidden = false;
@@ -603,47 +623,32 @@
     }
   }
 
-  async function runDispatch() {
-    if (!notice) return;
-    els.dispatchBtn.disabled = true;
-    setDispatchStatus("Enviando para o Slack…", "pending");
+  async function refreshQuotes(control) {
+    if (!control) return;
+    setQuotesStatus("Atualizando cotações de mercado…", "pending");
     try {
-      const body = {
-        control_number: notice.control_number,
-        object_text: notice.object_text,
-        complementary_info: notice.complementary_info,
-        agency_name: notice.agency_name,
-        uf: notice.uf,
-        modality_name: notice.modality_name,
-        status_name: notice.status_name,
-        estimated_value: notice.estimated_value,
-        proposal_open_at: notice.proposal_open_at,
-        proposal_close_at: notice.proposal_close_at,
-        source_url: notice.source_url,
-        matched_terms: notice.matched_terms || [],
-        public_base_url: window.location.origin,
-      };
-      if (arbitration && arbitration.estimated_acquisition_cost != null) {
-        body.estimated_acquisition_cost = arbitration.estimated_acquisition_cost;
-      }
-      const response = await fetch("/api/dispatch", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
+      const response = await fetch(apiBidsPath(control, "quotes"));
       const payload = await response.json();
       if (!response.ok || payload.ok === false) {
-        setDispatchStatus(
-          payload.error || "Não foi possível despachar para o Slack.",
+        setQuotesStatus(
+          payload.error || "Não foi possível atualizar as cotações.",
           "error"
         );
         return;
       }
-      setDispatchStatus("Oportunidade despachada para o Slack.", "ok");
+      if (payload.arbitration) {
+        renderArbitration(payload.arbitration);
+      }
+      if (payload.has_proportional_estimates) {
+        setQuotesStatus(
+          "Cotações prontas — alguns itens usam [Custo Estimado por Proporção de Mercado].",
+          "ok"
+        );
+      } else {
+        setQuotesStatus("Cotações de mercado atualizadas.", "ok");
+      }
     } catch (err) {
-      setDispatchStatus(err.message || String(err), "error");
-    } finally {
-      els.dispatchBtn.disabled = false;
+      setQuotesStatus(err.message || String(err), "error");
     }
   }
 
@@ -692,13 +697,15 @@
     const fromAnalise = /(?:\?|&)from=analise(?:&|$)/.test(location.search || "");
     const stash = consumeCopilotStash(control);
     try {
-      const response = await fetch(`/api/bids/${encodeURIComponent(control)}`);
+      // Metadados + margem preliminar (rápido); cotações em background.
+      const response = await fetch(apiBidsPath(control));
       const payload = await response.json();
       if (!response.ok) {
         // Fallback: dossiê já processado pelo Copiloto (ainda não no cache de bids).
         if (stash && stash.detail) {
           renderDetail(stash.detail);
           applyCopilotStash(stash);
+          refreshQuotes(control);
           return;
         }
         throw new Error(payload.error || `HTTP ${response.status}`);
@@ -709,10 +716,13 @@
         els.backLink.href = "/analise";
         els.backLink.textContent = "← Voltar à Análise de Edital";
       }
+      // Assíncrono: não bloqueia a pintura inicial do dossiê.
+      refreshQuotes(control);
     } catch (err) {
       if (stash && stash.detail) {
         renderDetail(stash.detail);
         applyCopilotStash(stash);
+        refreshQuotes(control);
         return;
       }
       els.summary.textContent = "Edital não encontrado";
@@ -762,8 +772,9 @@
     );
   }
 
-  els.auditBtn.addEventListener("click", runAudit);
-  els.dispatchBtn.addEventListener("click", runDispatch);
+  if (els.auditBtn) {
+    els.auditBtn.addEventListener("click", runAudit);
+  }
   if (els.favoriteBtn) {
     els.favoriteBtn.addEventListener("click", runFavoriteToggle);
   }

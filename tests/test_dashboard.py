@@ -1213,7 +1213,8 @@ class DashboardHttpTests(unittest.TestCase):
         html = body.decode("utf-8")
         self.assertIn("Auditar Edital", html)
         self.assertIn("Resumo do lote", html)
-        self.assertIn("Despachar para o Slack", html)
+        self.assertNotIn("Despachar para o Slack", html)
+        self.assertNotIn("dispatch-btn", html)
         self.assertIn("Adicionar às Favoritas", html)
         self.assertIn("Enviar ao Pipeline", html)
         self.assertIn("favorite-btn", html)
@@ -1230,6 +1231,10 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("addNoticeToPipeline", detail_js)
         self.assertIn("runFavoriteToggle", detail_js)
         self.assertIn("apex.dashboard.pipeline", detail_js)
+        self.assertIn("refreshQuotes", detail_js)
+        self.assertIn('apiBidsPath(control, "quotes")', detail_js)
+        self.assertIn("Custo Estimado por Proporção de Mercado", detail_js)
+        self.assertNotIn("runDispatch", detail_js)
         ctype = dict(headers).get("Content-Type", "")
         self.assertIn("text/html", ctype)
 
@@ -1605,6 +1610,26 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("estimated_acquisition_cost", arb)
         self.assertIn("viability_label", arb)
         self.assertIn(arb["viability"], ("alta", "media", "risco"))
+        # Pintura rápida: cotações de fornecedor adiadas (quotes_pending).
+        self.assertTrue(arb.get("quotes_pending"))
+        self.assertIsNotNone(arb.get("estimated_acquisition_cost"))
+        self.assertIsNotNone(arb.get("estimated_gross_margin_pct"))
+
+    def test_bid_quotes_partial_fetch(self) -> None:
+        """Fetch parcial assíncrono recalcula arbitragem com cotações de mercado."""
+        status, payload, _ = self._request(
+            f"/api/bids/{quote('SIM-PNCP-002')}/quotes",
+            mode="sim",
+        )
+        self.assertEqual(status, 200)
+        assert isinstance(payload, dict)
+        self.assertTrue(payload.get("ok"))
+        self.assertTrue(payload.get("quotes_ready"))
+        self.assertEqual(payload["control_number"], "SIM-PNCP-002")
+        arb = payload["arbitration"]
+        self.assertFalse(arb.get("quotes_pending"))
+        self.assertIsNotNone(arb.get("estimated_acquisition_cost"))
+        self.assertIsNotNone(arb.get("estimated_gross_margin_pct"))
 
     def test_bid_detail_api_not_found(self) -> None:
         status, payload, _ = self._request("/api/bids/MISSING-ID", mode="sim")

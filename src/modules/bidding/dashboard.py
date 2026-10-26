@@ -385,7 +385,14 @@ def serialize_notice_detail(
     arbitration: ArbitrationPanel | None = None,
     official_items: list[PncpLotItem] | tuple[PncpLotItem, ...] | None = None,
     pncp_client: PncpClient | None = None,
+    skip_market_quotes: bool = True,
 ) -> NoticeDetail:
+    """Serializa o dossiê.
+
+    Por padrão ``skip_market_quotes=True``: metadados + margem preliminar
+    (fallback 70%) pintam na hora; o cliente busca cotações em
+    ``/api/bids/<id>/quotes``.
+    """
     status = notice_status(notice, today=today)
     value: str | None = None
     if notice.estimated_value is not None:
@@ -397,6 +404,7 @@ def serialize_notice_detail(
     panel = arbitration or build_arbitration_panel(
         notice,
         official_items=items,
+        skip_market_quotes=skip_market_quotes,
     )
     logistics = logistics_fields_for_notice(
         municipality=notice.municipality,
@@ -835,8 +843,12 @@ def load_notice_detail(
     data_final: str | None = None,
     grok_client: GrokClient | None = None,
     db_cache: BiddingDbCache | None = None,
+    skip_market_quotes: bool = True,
 ) -> NoticeDetail:
-    """Resolve um edital pelo número de controle para a página de detalhe."""
+    """Resolve um edital pelo número de controle para a página de detalhe.
+
+    ``skip_market_quotes`` default True — pintura rápida com margem preliminar.
+    """
     key = unquote((control_number or "").strip())
     if not key:
         raise PncpError("control_number é obrigatório.")
@@ -851,6 +863,7 @@ def load_notice_detail(
             source="cache",
             grok_client=grok_client,
             pncp_client=client,
+            skip_market_quotes=skip_market_quotes,
         )
 
     cache = db_cache if db_cache is not None else _default_db_cache()
@@ -867,6 +880,7 @@ def load_notice_detail(
                 source="sqlite",
                 grok_client=grok_client,
                 pncp_client=client,
+                skip_market_quotes=skip_market_quotes,
             )
 
     filters = DashboardFilters(
@@ -892,6 +906,7 @@ def load_notice_detail(
                     grok_client=grok_client,
                     pncp_client=client,
                     official_items=None,
+                    skip_market_quotes=skip_market_quotes,
                 )
         if resolved == "sim":
             raise PncpError(f"Edital não encontrado: {key}")
@@ -908,6 +923,7 @@ def load_notice_detail(
                     source="live",
                     grok_client=grok_client,
                     pncp_client=client,
+                    skip_market_quotes=skip_market_quotes,
                 )
             except PncpError as exc:
                 LOGGER.info(
@@ -932,6 +948,7 @@ def load_notice_detail(
                     source=_map_scan_source(scan.source),
                     grok_client=grok_client,
                     pncp_client=client,
+                    skip_market_quotes=skip_market_quotes,
                 )
         # Fallback: consulta proposta (somente dataFinal no HTTP; sem dataInicial).
         # Horizonte sintético só no HTTP quando o usuário não informou data.
@@ -950,6 +967,7 @@ def load_notice_detail(
                     source=_map_scan_source(scan.source),
                     grok_client=grok_client,
                     pncp_client=client,
+                    skip_market_quotes=skip_market_quotes,
                 )
     except (PncpRateLimitError, PncpConnectionError, PncpError) as exc:
         # live/auto/cache: sem swap para sim. Só mode=sim ou chave SIM-* acima.
@@ -962,6 +980,47 @@ def load_notice_detail(
         raise
 
     raise PncpError(f"Edital não encontrado: {key}")
+
+
+def load_notice_quotes(
+    control_number: str,
+    *,
+    pncp_client: PncpClient | None = None,
+    today: date | None = None,
+    mode: DashboardMode | str | None = None,
+    data_inicial: str | None = None,
+    data_final: str | None = None,
+    grok_client: GrokClient | None = None,
+    db_cache: BiddingDbCache | None = None,
+) -> dict:
+    """Cotações de mercado completas (fetch parcial assíncrono do dossiê).
+
+    Reusa a resolução de edital do detalhe, mas com ``skip_market_quotes=False``
+    e devolve só o painel de arbitragem — para o front atualizar custo/margem
+    sem recarregar metadados.
+    """
+    detail = load_notice_detail(
+        control_number,
+        pncp_client=pncp_client,
+        today=today,
+        mode=mode,
+        data_inicial=data_inicial,
+        data_final=data_final,
+        grok_client=grok_client,
+        db_cache=db_cache,
+        skip_market_quotes=False,
+    )
+    arbitration = detail.arbitration or {}
+    return {
+        "ok": True,
+        "control_number": detail.control_number,
+        "quotes_ready": True,
+        "quotes_pending": bool(arbitration.get("quotes_pending")),
+        "has_proportional_estimates": bool(
+            arbitration.get("has_proportional_estimates")
+        ),
+        "arbitration": arbitration,
+    }
 
 
 def _pncp_search_status(status: StatusFilter) -> str:

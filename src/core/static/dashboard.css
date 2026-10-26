@@ -2918,6 +2918,18 @@ body.view-detail {
   color: var(--muted);
 }
 
+.arb-cost-estimate-flag {
+  margin: 0 0 0.65rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--ink-muted, #6b645c);
+}
+
+.arb-item.is-estimated summary .arb-item-meta {
+  color: var(--ink-muted, #6b645c);
+}
+
 .arb-item-kpis dd {
   margin: 0.15rem 0 0;
   font-size: 0.86rem;
