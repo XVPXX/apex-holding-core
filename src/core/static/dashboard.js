@@ -2442,9 +2442,9 @@
             payload.filter_empty_reason
           )}</td></tr>`;
         }
+        // Preferir explicação de filtro (capital/interesse) ao aviso de PNCP.
         showRadarSoft(payload.filter_empty_reason);
-      }
-      if (payload.fallback_reason) {
+      } else if (payload.fallback_reason) {
         const soft =
           /timeout|indispon|sqlite|cache|PNCP/i.test(
             String(payload.fallback_reason)

@@ -352,10 +352,11 @@ class DashboardFilterTests(unittest.TestCase):
         """Tags aplicadas após região: pool API >0 e match=0 → aviso explícito."""
         from src.modules.bidding.pncp_client import LIVE_PROPOSTA_MAX_PAGES
 
+        # Contém "informatica" (passa o q= injetado) mas é concessão → tag TI rejeita.
         notices = [
             _notice(
                 "CONC-1",
-                "Concessão onerosa de espaço para cafeteria",
+                "Concessão onerosa de espaço físico para loja de informática",
                 uf="MG",
             ),
         ]
@@ -377,10 +378,62 @@ class DashboardFilterTests(unittest.TestCase):
         self.assertEqual(result.api_item_count, 1)
         self.assertEqual(result.interest_matched_count, 0)
         self.assertIn("Nenhum edital encontrado", result.filter_empty_reason or "")
+        # Sem termo livre + interesse TI → live injeta q=informatica.
+        self.assertEqual(pncp.calls[0][3], "informatica")
         self.assertEqual(
             pncp.calls[0][5],
             LIVE_PROPOSTA_MAX_PAGES,
         )
+
+    def test_capital_cap_blocks_interest_without_pncp_error(self) -> None:
+        """TI existe acima do teto → aviso de capital, sem escalar ao PNCP."""
+        import tempfile
+        from pathlib import Path
+
+        from src.modules.bidding.db_cache import BiddingDbCache, reset_engines
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "cap.sqlite3"
+            reset_engines()
+            cache = BiddingDbCache(db_path=db_path)
+            cache.upsert_notices(
+                [
+                    _notice(
+                        "TI-HIGH",
+                        "Aquisição de notebooks e equipamentos de informática",
+                        uf="MG",
+                        value="145000.00",
+                    ),
+                    _notice(
+                        "LED-LOW",
+                        "Luminária pública LED 100W",
+                        uf="MG",
+                        value="14693.00",
+                    ),
+                ]
+            )
+            pncp = _Pncp(BiddingScan(items=[], pages_read=0))
+            result = load_dashboard(
+                DashboardFilters(
+                    data_inicial="",
+                    data_final="",
+                    status="active",
+                    uf="MG",
+                    interests=("tecnologia",),
+                    max_value=Decimal("20000"),
+                ),
+                pncp_client=pncp,  # type: ignore[arg-type]
+                db_cache=cache,
+                today=datetime(2026, 10, 22).date(),
+                mode="live",
+            )
+            self.assertEqual(result.matched, 0)
+            self.assertFalse(result.live_fetch)
+            self.assertEqual(pncp.calls, [])
+            self.assertIn("teto de capital", result.filter_empty_reason or "")
+            self.assertIn("20.000", result.filter_empty_reason or "")
+            self.assertIsNone(result.fallback_reason)
+            reset_engines()
 
     def test_parse_dashboard_date_accepts_br_and_ymd(self) -> None:
         self.assertEqual(parse_dashboard_date(""), "")

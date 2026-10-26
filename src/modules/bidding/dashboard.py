@@ -96,6 +96,16 @@ CATEGORY_CHIP_QUERIES: dict[str, str] = {
     "Serviços Gerais": "servicos",
 }
 
+# Quando o usuário só marca interesse (sem termo livre), o live PNCP usa este `q=`
+# em vez de browse UF-only (mais lento e sem foco no chip).
+INTEREST_LIVE_QUERIES: dict[str, str] = {
+    "tecnologia": "informatica",
+    "obra": "pavimentacao",
+    "veiculo": "veiculo",
+    "saude": "medicamento",
+    "servicos": "limpeza",
+}
+
 _SQLITE_BEST_EFFORT_LIMIT = 500
 
 _NOTICE_LOCK = threading.Lock()
@@ -958,12 +968,64 @@ def load_dashboard(
                 not (filters.search or "").strip()
                 or local_result.matched < _PRODUTO_CACHE_THIN_FLOOR
             )
-            # Tags zeraram o pool regional do cache → sobe ao PNCP live.
+            # Tags zeraram o pool regional do cache → sobe ao PNCP live,
+            # EXCETO quando o teto de capital é o único bloqueio (há matches
+            # do interesse acima do teto): aí devolvemos aviso claro, sem
+            # queimar timeout no PNCP UF-only.
             interests_blocked = (
                 bool(filters.interests)
                 and local_result.matched == 0
                 and (local_result.api_item_count or 0) > 0
             )
+            capital_blocks_interest = False
+            interest_above_cap = 0
+            if (
+                interests_blocked
+                and (filters.max_value is not None or filters.min_value is not None)
+            ):
+                uncapped = _result_from_notices(
+                    notices,
+                    filters.model_copy(update={"max_value": None, "min_value": None}),
+                    today=today,
+                    source="sqlite",
+                    mode=resolved,
+                    pages_read=0,
+                    truncated=False,
+                    local_search=True,
+                    grok_client=grok_client,
+                    live_fetch=False,
+                    hydrated_from_live=False,
+                )
+                interest_above_cap = int(uncapped.matched or 0)
+                capital_blocks_interest = interest_above_cap > 0
+            if capital_blocks_interest:
+                cap_label = (
+                    f"R$ {filters.max_value:,.2f}".replace(",", "X")
+                    .replace(".", ",")
+                    .replace("X", ".")
+                    if filters.max_value is not None
+                    else "faixa de capital"
+                )
+                reason = (
+                    f"Nenhum edital para o interesse selecionado até {cap_label}. "
+                    f"Há {interest_above_cap} edital(is) compatível(is) acima do "
+                    "teto de capital — aumente ou remova o limite para ver."
+                )
+                LOGGER.info(
+                    "dashboard.capital_blocks_interest matched_above=%s "
+                    "max_value=%s interests=%s elapsed_ms=%.0f",
+                    interest_above_cap,
+                    filters.max_value,
+                    list(filters.interests or ()),
+                    (_time.monotonic() - wall_start) * 1000.0,
+                )
+                return local_result.model_copy(
+                    update={
+                        "filter_empty_reason": reason,
+                        "fallback_reason": None,
+                        "live_fetch": False,
+                    }
+                )
             if not produto_needs_live and not interests_blocked:
                 LOGGER.info(
                     "dashboard.sqlite_hit matched=%s api_pool=%s interests=%s "
@@ -983,9 +1045,20 @@ def load_dashboard(
         # 0 itens no SQLite / produto fino / tags vazias → live imediato.
 
     client = pncp_client or PncpClient(use_cache=True)
+    # Sem termo livre + interesse: injeta q= do chip (evita browse UF-only lento).
+    live_filters = filters
+    if not (filters.search or "").strip() and filters.interests:
+        chip_q = INTEREST_LIVE_QUERIES.get(filters.interests[0])
+        if chip_q:
+            live_filters = filters.model_copy(update={"search": chip_q})
+            LOGGER.info(
+                "dashboard.interest_live_query interests=%s q=%s",
+                list(filters.interests),
+                chip_q,
+            )
     # live / auto / cache: falha PNCP → SQLite soft (nunca SIM).
     try:
-        scan = _fetch_scan(client, filters, today=today)
+        scan = _fetch_scan(client, live_filters, today=today)
     except (PncpRateLimitError, PncpConnectionError, PncpError) as exc:
         LOGGER.warning(
             "dashboard.pncp_failure mode=%s soft_sqlite_fallback error=%s "
