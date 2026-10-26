@@ -92,7 +92,8 @@ def resolve_control_from_input(raw: str) -> str:
     if parts is None:
         raise PncpError(
             "Não reconheci o link/ID do PNCP. "
-            "Cole a URL /app/editais/... ou o número de controle completo."
+            "Cole a URL (ex.: https://pncp.gov.br/editais/CNPJ/ANO/SEQ) "
+            "ou o número de controle completo."
         )
     if parts.modality is not None:
         return (
@@ -108,29 +109,35 @@ def fetch_notice_for_copilot(
     *,
     pncp_client: PncpClient | None = None,
 ) -> tuple[BiddingNotice, list[PncpAttachment], str]:
-    """Consulta a API pública do PNCP e devolve notice + anexos."""
+    """Consulta a API pública do PNCP e devolve notice + anexos.
+
+    Aceita URL ``pncp.gov.br/editais/...`` (com ou sem ``/app``) e o ID
+    ``cnpj-modalidade-sequencial/ano``. Usa ``resolver_contratacao`` (compra
+    com fallback para `/api/search`) porque a API de compra costuma timeout.
+    """
     text = normalize_pncp_input(raw_input)
     parts = parse_pncp_reference(text)
     if parts is None:
         raise PncpError(
             "Não reconheci o link/ID do PNCP. "
-            "Cole a URL /app/editais/... ou o número de controle completo."
+            "Cole a URL (ex.: https://pncp.gov.br/editais/CNPJ/ANO/SEQ) "
+            "ou o número de controle (ex.: 00161847000158-1-000005/2026)."
         )
     client = pncp_client or PncpClient(use_cache=True)
-    notice = client.consultar_compra(
+    notice = client.resolver_contratacao(
         cnpj=parts.cnpj,
         ano=parts.ano,
         sequencial=parts.sequencial,
     )
+    attachments: list[PncpAttachment] = []
     try:
         attachments = client.consultar_arquivos(
             cnpj=parts.cnpj,
             ano=parts.ano,
             sequencial=parts.sequencial,
         )
-    except PncpError as exc:
+    except Exception as exc:  # pragma: no cover - soft (timeout comum)
         LOGGER.info("copilot.attachments_skip error=%s", exc)
-        attachments = []
     remember_notices([notice])
     return notice, attachments, "live"
 

@@ -19,7 +19,9 @@ from src.modules.bidding.edital_copilot import (
 )
 from src.modules.bidding.pncp_client import (
     PncpClient,
+    PncpConnectionError,
     PncpError,
+    parse_control_number,
     parse_pncp_reference,
 )
 from src.modules.grok_client import GrokCompletion
@@ -145,6 +147,17 @@ class ParsePncpReferenceTests(unittest.TestCase):
         self.assertEqual(parts.sequencial, 5)
         self.assertIsNone(parts.modality)
 
+    def test_edital_url_without_app_prefix(self) -> None:
+        """Portal público usa /editais/... (sem /app) — caso real do usuário."""
+        url = "https://pncp.gov.br/editais/03389126000198/2026/119"
+        parts = parse_pncp_reference(url)
+        assert parts is not None
+        self.assertEqual(parts.cnpj, "03389126000198")
+        self.assertEqual(parts.ano, 2026)
+        self.assertEqual(parts.sequencial, 119)
+        control = "03389126000198-1-000119/2026"
+        self.assertEqual(parse_pncp_reference(control), parse_control_number(control))
+
     def test_resolve_control_from_input(self) -> None:
         self.assertEqual(resolve_control_from_input(f"  {CONTROL}  "), CONTROL)
         with self.assertRaises(PncpError):
@@ -182,6 +195,43 @@ class CopilotPipelineTests(unittest.TestCase):
         self.assertEqual(result.audit.condicoes_pagamento, "30 dias após empenho")
         self.assertEqual(result.audit.local_execucao, "Belo Horizonte/MG")
         self.assertIn("arbitration", result.to_api_dict())
+
+    def test_fallback_to_search_when_compra_fails(self) -> None:
+        """API de compra instável → resolve via /api/search (caso 03389126…)."""
+        control = "03389126000198-1-000119/2026"
+        search_hit = {
+            "numero_controle_pncp": control,
+            "description": "PERIFÉRICOS DE INFORMÁTICA PARA O 3º COB",
+            "title": "Aviso de Contratação Direta nº 26/2026",
+            "item_url": "/compras/03389126000198/2026/119",
+            "orgao_nome": "COMANDO DA AERONAUTICA",
+            "uf": "RJ",
+            "municipio_nome": "Rio de Janeiro",
+            "modalidade_nome": "Dispensa",
+            "situacao_nome": "Divulgada no PNCP",
+            "valor_total_estimado": 45000,
+        }
+
+        def handler(params, url=None):
+            u = url or ""
+            if "/api/search" in u:
+                return _Response(200, {"items": [search_hit], "total": 1})
+            if "/compras/" in u:
+                # Simula falha/timeout da API de compra (HTTP 404/5xx).
+                return _Response(404, {"error": "Not Found"})
+            return _Response(404, {})
+
+        client = PncpClient(
+            session=_Session(handler),  # type: ignore[arg-type]
+            use_cache=False,
+            max_retries=0,
+        )
+        notice, _attachments, _source = fetch_notice_for_copilot(
+            "https://pncp.gov.br/editais/03389126000198/2026/119",
+            pncp_client=client,
+        )
+        self.assertEqual(notice.control_number, control)
+        self.assertIn("PERIFÉRICOS", notice.object_text.upper())
 
 
 class CopilotHttpTests(unittest.TestCase):

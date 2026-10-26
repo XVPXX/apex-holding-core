@@ -35,6 +35,7 @@ from src.modules.bidding.pncp_client import (
     edital_public_url_for_control,
     filter_active_notices,
     parse_control_number,
+    parse_pncp_reference,
     sanitize_search_term,
     simulated_notices,
     window_bounds,
@@ -880,10 +881,10 @@ def load_notice_detail(
             raise PncpError(f"Edital não encontrado: {key}")
 
     try:
-        # Caminho direto do Copiloto: cadastro oficial por CNPJ/ano/sequencial.
-        if parse_control_number(key) is not None:
+        # Caminho direto do Copiloto: compra oficial com fallback /api/search.
+        if parse_control_number(key) is not None or parse_pncp_reference(key) is not None:
             try:
-                direct = client.consultar_compra(key)
+                direct = client.resolver_contratacao(key)
                 remember_notices([direct])
                 return serialize_notice_detail(
                     direct,
@@ -894,7 +895,7 @@ def load_notice_detail(
                 )
             except PncpError as exc:
                 LOGGER.info(
-                    "dashboard.detail_compra_miss control=%s error=%s",
+                    "dashboard.detail_resolver_miss control=%s error=%s",
                     key,
                     exc,
                 )

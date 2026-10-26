@@ -404,6 +404,36 @@ def parse_pncp_reference(raw: str) -> ControlNumberParts | None:
     )
 
 
+def match_notice_to_parts(
+    notices: list[BiddingNotice],
+    parts: ControlNumberParts,
+) -> BiddingNotice | None:
+    """Escolhe o edital cujo controle/URL casa com CNPJ + ano + sequencial."""
+    target_control = None
+    if parts.modality is not None:
+        target_control = (
+            f"{parts.cnpj}-{parts.modality}-"
+            f"{parts.sequencial:06d}/{parts.ano}"
+        )
+    needle_path = f"/{parts.cnpj}/{parts.ano}/{parts.sequencial}"
+    for notice in notices:
+        control = (notice.control_number or "").strip()
+        if target_control and control == target_control:
+            return notice
+        parsed = parse_control_number(control)
+        if parsed is not None:
+            if (
+                parsed.cnpj == parts.cnpj
+                and parsed.ano == parts.ano
+                and parsed.sequencial == parts.sequencial
+            ):
+                return notice
+        hay = f"{control} {notice.source_url or ''}"
+        if needle_path in hay.replace(" ", ""):
+            return notice
+    return None
+
+
 def compra_api_url(cnpj: str, ano: int, sequencial: int) -> str:
     """URL da contratação (cadastro + órgão + valores)."""
     return COMPRA_URL_TEMPLATE.format(
@@ -897,6 +927,142 @@ class PncpClient:
                 "PNCP devolveu a contratação sem numeroControlePNCP."
             )
         return notice
+
+    def resolver_contratacao(
+        self,
+        control_number: str = "",
+        *,
+        cnpj: str | None = None,
+        ano: int | None = None,
+        sequencial: int | None = None,
+    ) -> BiddingNotice:
+        """Resolve um edital por ID/link com fallback resiliente.
+
+        1. API de compra ``/orgaos/.../compras/{ano}/{seq}`` (cadastro completo)
+        2. Busca portal ``/api/search/?q=...`` (mais estável; ignora filtro de
+           status/ativas — o Copiloto analisa o edital mesmo se já encerrado)
+        """
+        parts = self._resolve_compra_parts(
+            control_number, cnpj=cnpj, ano=ano, sequencial=sequencial
+        )
+        compra_error: Exception | None = None
+        # A API /compras costuma travar (30s+); falha rápida → search.
+        previous_timeout = self._timeout
+        self._timeout = min(float(previous_timeout), 12.0)
+        try:
+            return self.consultar_compra(
+                cnpj=parts.cnpj,
+                ano=parts.ano,
+                sequencial=parts.sequencial,
+            )
+        except (PncpConnectionError, PncpRateLimitError, PncpError) as exc:
+            compra_error = exc
+            LOGGER.warning(
+                "pncp.compra_resolver_fallback cnpj=%s ano=%s seq=%s error=%s",
+                parts.cnpj,
+                parts.ano,
+                parts.sequencial,
+                exc,
+            )
+        finally:
+            self._timeout = previous_timeout
+
+        notice = self._buscar_contratacao_por_partes(parts)
+        if notice is not None:
+            return notice
+        detail = f"{parts.cnpj}/{parts.ano}/{parts.sequencial}"
+        if compra_error is not None:
+            raise PncpError(
+                f"Edital não encontrado no PNCP ({detail}). "
+                f"Falha na API de compra: {compra_error}"
+            )
+        raise PncpError(f"Edital não encontrado no PNCP ({detail}).")
+
+    def _buscar_contratacao_por_partes(
+        self, parts: ControlNumberParts
+    ) -> BiddingNotice | None:
+        """Localiza o edital via `/api/search` por controle ou CNPJ+sequencial."""
+        modality = parts.modality if parts.modality is not None else 1
+        control = (
+            f"{parts.cnpj}-{modality}-"
+            f"{parts.sequencial:06d}/{parts.ano}"
+        )
+        queries = [
+            control,
+            f"{parts.cnpj}-{modality}-{parts.sequencial}/{parts.ano}",
+            f"{parts.cnpj}/{parts.ano}/{parts.sequencial}",
+            parts.cnpj,
+        ]
+        # Dedup preservando ordem
+        seen: set[str] = set()
+        ordered: list[str] = []
+        for q in queries:
+            key = q.casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            ordered.append(q)
+
+        for query in ordered:
+            for with_status in (False, True):
+                try:
+                    page = self._search_raw_page(
+                        query,
+                        pagina=1,
+                        tamanho_pagina=MAX_PAGE_SIZE,
+                        include_status=with_status,
+                    )
+                except (PncpConnectionError, PncpRateLimitError, PncpError) as exc:
+                    LOGGER.info(
+                        "pncp.search_resolver_skip q=%s status=%s error=%s",
+                        query,
+                        with_status,
+                        exc,
+                    )
+                    continue
+                matched = match_notice_to_parts(page.items, parts)
+                if matched is not None:
+                    return matched
+        return None
+
+    def _search_raw_page(
+        self,
+        q: str,
+        *,
+        pagina: int = 1,
+        tamanho_pagina: int = MAX_PAGE_SIZE,
+        include_status: bool = False,
+    ) -> BiddingPage:
+        """Busca portal sem filtrar ativas; status opcional (Copiloto)."""
+        query = sanitize_search_term(q)
+        if not query:
+            raise PncpError("Informe q (termo) para a busca nativa do PNCP.")
+        self._validate_pagination(pagina, tamanho_pagina)
+        params: dict[str, str | int] = {
+            "q": query,
+            "pagina": pagina,
+            "tam_pagina": tamanho_pagina,
+            "tipos_documento": DEFAULT_SEARCH_DOC_TYPE,
+            "ordenacao": "-data",
+        }
+        if include_status:
+            params["status"] = DEFAULT_SEARCH_STATUS
+        payload, source = self._get(SEARCH_URL, params)
+        if payload is None:
+            return BiddingPage(
+                items=[],
+                page=pagina,
+                page_size=tamanho_pagina,
+                empty=True,
+                source=source,
+            )
+        page = parse_search_page(
+            payload,
+            page=pagina,
+            page_size=tamanho_pagina,
+            query=query,
+        )
+        return page.model_copy(update={"source": source})
 
     def consultar_arquivos(
         self,
