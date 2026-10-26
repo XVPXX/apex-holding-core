@@ -291,10 +291,26 @@ def sort_notices(
     return items
 
 
-def detail_path_for(control_number: str) -> str:
+def encode_control_path_segment(control_number: str) -> str:
+    """Codifica o número de controle para path HTTP.
+
+    O controle PNCP contém ``/`` (ano). ``%2F`` no path é rejeitado/decodificado
+    por vários proxies — trocamos ``/`` por ``@`` (seguro em path).
+    """
     from urllib.parse import quote
 
-    return f"/bidding/{quote(control_number or '', safe='')}"
+    cleaned = (control_number or "").strip().replace("/", "@")
+    return quote(cleaned, safe="@")
+
+
+def decode_control_path_segment(raw: str) -> str:
+    """Inverso de ``encode_control_path_segment``."""
+    text = unquote((raw or "").strip())
+    return text.replace("@", "/")
+
+
+def detail_path_for(control_number: str) -> str:
+    return f"/bidding/{encode_control_path_segment(control_number)}"
 
 
 def remember_notices(notices: list[BiddingNotice]) -> None:

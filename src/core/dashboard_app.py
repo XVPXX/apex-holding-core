@@ -18,6 +18,7 @@ from src.modules.bidding.analyzer import (
 )
 from src.modules.bidding.dashboard import (
     DashboardMode,
+    decode_control_path_segment,
     load_dashboard,
     load_notice_detail,
     parse_dashboard_filters,
@@ -77,7 +78,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 return
             if path.startswith("/bidding/"):
                 # Página de detalhe — o id é resolvido no cliente via /api/bids/<id>
-                control = unquote(path[len("/bidding/") :]).strip()
+                control = decode_control_path_segment(path[len("/bidding/") :])
                 if not control:
                     self._send_json({"error": "control_number ausente"}, status=400)
                     return
@@ -112,7 +113,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._handle_bids(parse_qs(parsed.query))
                 return
             if path.startswith("/api/bids/"):
-                control = unquote(path[len("/api/bids/") :]).strip()
+                control = decode_control_path_segment(path[len("/api/bids/") :])
                 self._handle_bid_detail(control, parse_qs(parsed.query))
                 return
             if path.startswith("/static/"):

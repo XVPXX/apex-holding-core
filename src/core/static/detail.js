@@ -96,7 +96,11 @@
     const prefix = "/bidding/";
     const path = decodeURIComponent(window.location.pathname || "");
     if (!path.startsWith(prefix)) return "";
-    return path.slice(prefix.length).replace(/\/$/, "");
+    // Path usa @ no lugar da barra do ano (ex.: ...-000119@2026).
+    return path
+      .slice(prefix.length)
+      .replace(/\/$/, "")
+      .replaceAll("@", "/");
   }
 
   function itemDisplayName(item) {

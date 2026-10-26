@@ -11,6 +11,11 @@ from io import BytesIO
 from src.core.dashboard_app import create_handler
 from src.modules.bidding.dashboard import clear_notice_index
 from src.modules.bidding.summary import clear_summary_cache
+from src.modules.bidding.dashboard import (
+    decode_control_path_segment,
+    detail_path_for,
+    encode_control_path_segment,
+)
 from src.modules.bidding.edital_copilot import (
     fetch_notice_for_copilot,
     normalize_pncp_input,
@@ -118,7 +123,8 @@ def _pncp_client() -> PncpClient:
             )
         if u.endswith("/itens"):
             return _Response(200, [])
-        if "/compras/2026/5" in u:
+        # Cadastro vivo: /api/consulta/v1/orgaos/.../compras/...
+        if "/compras/2026/5" in u and "/itens" not in u and "/arquivos" not in u:
             return _Response(200, compra)
         return _Response(404, {"error": "missing"})
 
@@ -166,6 +172,18 @@ class ParsePncpReferenceTests(unittest.TestCase):
     def test_normalize_strips_quotes(self) -> None:
         self.assertEqual(normalize_pncp_input(f'"{CONTROL}"'), CONTROL)
 
+    def test_detail_path_avoids_percent_2f(self) -> None:
+        path = detail_path_for("03389126000198-1-000119/2026")
+        self.assertNotIn("%2F", path)
+        self.assertNotIn("%2f", path)
+        self.assertIn("@2026", path)
+        self.assertEqual(
+            decode_control_path_segment(encode_control_path_segment(
+                "03389126000198-1-000119/2026"
+            )),
+            "03389126000198-1-000119/2026",
+        )
+
 
 class CopilotPipelineTests(unittest.TestCase):
     def test_fetch_notice_and_attachments(self) -> None:
@@ -195,6 +213,39 @@ class CopilotPipelineTests(unittest.TestCase):
         self.assertEqual(result.audit.condicoes_pagamento, "30 dias após empenho")
         self.assertEqual(result.audit.local_execucao, "Belo Horizonte/MG")
         self.assertIn("arbitration", result.to_api_dict())
+
+    def test_compra_uses_consulta_api_not_legacy_pncp(self) -> None:
+        """Cadastro da compra migrou para /api/consulta/v1/orgaos/..."""
+        calls: list[str] = []
+
+        def handler(params, url=None):
+            u = url or ""
+            calls.append(u)
+            if "/api/consulta/v1/orgaos/" in u and u.rstrip("/").endswith("/5"):
+                return _Response(200, _compra_payload())
+            if "/api/pncp/v1/orgaos/" in u and "/compras/" in u and not u.endswith(("/itens", "/arquivos")):
+                return _Response(
+                    301,
+                    {
+                        "status": "301",
+                        "message": (
+                            "Este endpoint foi movido para: "
+                            "https://pncp.gov.br/api/consulta/v1/orgaos/{cnpj}/compras/{ano}/{sequencial}"
+                        ),
+                    },
+                )
+            if u.endswith("/itens") or u.endswith("/arquivos"):
+                return _Response(200, [])
+            return _Response(404, {})
+
+        client = PncpClient(
+            session=_Session(handler),  # type: ignore[arg-type]
+            use_cache=False,
+            max_retries=0,
+        )
+        notice = client.consultar_compra(CONTROL)
+        self.assertEqual(notice.control_number, CONTROL)
+        self.assertTrue(any("/api/consulta/v1/orgaos/" in u for u in calls))
 
     def test_fallback_to_search_when_compra_fails(self) -> None:
         """API de compra instável → resolve via /api/search (caso 03389126…)."""

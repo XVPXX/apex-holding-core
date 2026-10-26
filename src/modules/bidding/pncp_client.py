@@ -21,15 +21,25 @@ PROPOSTA_URL = "https://pncp.gov.br/api/consulta/v1/contratacoes/proposta"
 SEARCH_URL = "https://pncp.gov.br/api/search/"
 # Manual PNCP §11.13 — itens oficiais da contratação (lista JSON).
 # Nota: `/api/pncp/v1/contratacoespublicas/{cnpj}/{ano}/{sequencial}/itens` retorna 404;
-# o contrato vivo é `/orgaos/{cnpj}/compras/{ano}/{sequencial}/itens`.
+# Itens/arquivos seguem em `/api/pncp/v1/orgaos/...`; o **cadastro** da compra
+# migrou para `/api/consulta/v1/orgaos/...` (a rota antiga responde HTTP 301 JSON
+# sem header Location — requests não segue sozinho).
 ITENS_URL_TEMPLATE = (
     "https://pncp.gov.br/api/pncp/v1/orgaos/{cnpj}/compras/{ano}/{sequencial}/itens"
 )
 COMPRA_URL_TEMPLATE = (
+    "https://pncp.gov.br/api/consulta/v1/orgaos/{cnpj}/compras/{ano}/{sequencial}"
+)
+# Legado (301 JSON) — mantido só para detectar/migrar respostas antigas.
+COMPRA_URL_LEGACY_TEMPLATE = (
     "https://pncp.gov.br/api/pncp/v1/orgaos/{cnpj}/compras/{ano}/{sequencial}"
 )
 ARQUIVOS_URL_TEMPLATE = (
     "https://pncp.gov.br/api/pncp/v1/orgaos/{cnpj}/compras/{ano}/{sequencial}/arquivos"
+)
+_MOVED_ENDPOINT_RE = re.compile(
+    r"movido para:\s*(https://pncp\.gov\.br/api/[^\s\"'}]+)",
+    re.IGNORECASE,
 )
 # Alias documentado em handoffs (não funcional no portal atual).
 ITENS_URL_ALIAS_TEMPLATE = (
@@ -286,6 +296,46 @@ def cache_ttl_from_env() -> float:
     except ValueError:
         return float(DEFAULT_CACHE_TTL_SECONDS)
     return max(0.0, value)
+
+
+def _relocated_endpoint_url(response: object, current_url: str) -> str | None:
+    """Extrai a nova URL de um 301 JSON do PNCP (sem header Location)."""
+    headers = getattr(response, "headers", None) or {}
+    location = ""
+    if hasattr(headers, "get"):
+        location = str(headers.get("Location") or headers.get("location") or "").strip()
+    if location:
+        if location.startswith("/"):
+            return f"https://pncp.gov.br{location}"
+        return location
+    body: dict | list | None = None
+    try:
+        raw_json = getattr(response, "json", None)
+        if callable(raw_json):
+            parsed = raw_json()
+            if isinstance(parsed, dict):
+                body = parsed
+    except Exception:
+        body = None
+    message = ""
+    if isinstance(body, dict):
+        message = str(body.get("message") or body.get("error") or "")
+    if not message:
+        text = getattr(response, "text", None)
+        if isinstance(text, str):
+            message = text
+        else:
+            content = getattr(response, "content", b"") or b""
+            if isinstance(content, (bytes, bytearray)):
+                message = bytes(content).decode("utf-8", errors="ignore")
+    match = _MOVED_ENDPOINT_RE.search(message or "")
+    if not match:
+        # Atalho conhecido: /api/pncp/v1/orgaos/.../compras → /api/consulta/v1/...
+        legacy = "/api/pncp/v1/orgaos/"
+        if legacy in current_url and "/compras/" in current_url:
+            return current_url.replace(legacy, "/api/consulta/v1/orgaos/", 1)
+        return None
+    return match.group(1).rstrip(".,;)")
 
 
 def parse_retry_after(header_value: str | None, *, now: float | None = None) -> float | None:
@@ -1248,7 +1298,9 @@ class PncpClient:
         """GET JSON (dict **ou** list) com cache, retries e backoff em 429."""
         last_retry_after: float | None = None
         attempts = self._max_retries + 1
-        for attempt in range(attempts):
+        relocate_hops = 0
+        attempt = 0
+        while attempt < attempts:
             try:
                 response = self._session.get(
                     url,
@@ -1291,10 +1343,25 @@ class PncpClient:
                     last_retry_after,
                 )
                 self._sleeper(delay)
+                attempt += 1
                 continue
 
             if response.status_code == 204 or not response.content:
                 return None, "live"
+            if response.status_code in (301, 302, 307, 308):
+                relocated = _relocated_endpoint_url(response, url)
+                if relocated and relocated != url and relocate_hops < 2:
+                    LOGGER.info(
+                        "pncp.endpoint_relocated from=%s to=%s", url, relocated
+                    )
+                    url = relocated
+                    relocate_hops += 1
+                    # Não consome tentativa de retry — só troca o endpoint.
+                    continue
+                raise PncpError(
+                    f"PNCP recusou a consulta (HTTP {response.status_code}).",
+                    status_code=response.status_code,
+                )
             if response.status_code != 200:
                 raise PncpError(
                     f"PNCP recusou a consulta (HTTP {response.status_code}).",
