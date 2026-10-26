@@ -322,6 +322,32 @@ class DashboardFilterTests(unittest.TestCase):
         )
         self.assertEqual(filters.uf, "MG")
 
+    def test_parse_and_apply_strict_interest_filter(self) -> None:
+        filters = parse_dashboard_filters(
+            data_inicial="",
+            data_final="",
+            interests="ti,saude",
+        )
+        self.assertEqual(filters.interests, ("tecnologia", "saude"))
+        ti = BiddingNotice(
+            control_number="TI",
+            object_text="Aquisição de notebooks e monitores",
+            uf="MG",
+            status_name="Recebendo proposta",
+        )
+        conc = BiddingNotice(
+            control_number="CONC",
+            object_text="Concessão onerosa de espaço para lanchonete",
+            uf="MG",
+            status_name="Recebendo proposta",
+        )
+        selected = apply_dashboard_filters(
+            [ti, conc],
+            filters,
+            today=datetime(2026, 10, 22).date(),
+        )
+        self.assertEqual([item.control_number for item in selected], ["TI"])
+
     def test_parse_dashboard_date_accepts_br_and_ymd(self) -> None:
         self.assertEqual(parse_dashboard_date(""), "")
         self.assertEqual(parse_dashboard_date("20261022"), "20261022")
@@ -1339,6 +1365,16 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("suggested_bid_value", detail_js)
         self.assertIn("target_margin_pct", detail_js)
         self.assertIn("skip_goods_cogs", detail_js)
+        self.assertIn("arb-cost-metric", detail_js)
+        self.assertIn("Sem Custos de Insumos de Revenda", detail_js)
+        self.assertIn("paintPartialCacheResults", (
+            Path(__file__).resolve().parents[1] / "src/core/static/dashboard.js"
+        ).read_text(encoding="utf-8"))
+        self.assertIn('params.set("interests"', (
+            Path(__file__).resolve().parents[1] / "src/core/static/dashboard.js"
+        ).read_text(encoding="utf-8"))
+        self.assertIn("arb-concession-box", html)
+        self.assertIn("arb-cost-metric", html)
         self.assertIn("DETAIL_CACHE_KEY", detail_js)
         self.assertIn("enrichDetailInBackground", detail_js)
         self.assertIn("cache_only", detail_js)

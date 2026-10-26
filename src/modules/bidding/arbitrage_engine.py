@@ -39,14 +39,22 @@ _CONCESSION_HINTS = (
     "concessao de uso",
     "concessao de espaco",
     "concessao de espaco publico",
+    "concessao de espaco fisico",
     "permissao de uso",
     "cessao de uso",
     "exploracao comercial",
     "espaco para cafeteria",
+    "espaco fisico",
+    "espaco comercial",
     "cantina",
     "lanchonete",
+    "cafeteria",
     "box comercial",
     "ponto comercial",
+    "metros quadrados",
+    "metro quadrado",
+    "area construida",
+    "imovel comercial",
 )
 _RENTAL_HINTS = (
     "locacao de imovel",
@@ -55,6 +63,13 @@ _RENTAL_HINTS = (
     "aluguel de imovel",
     "aluguel de espaco",
     "arrendamento",
+    "locacao onerosa",
+)
+
+# Banner canônico no Resumo do Lote (concessão / imóvel / permissão).
+CONCESSION_NO_COGS_BANNER = (
+    "Contrato de Concessão / Imóvel — Sem Custos de Insumos de Revenda. "
+    "Analisar viabilidade contratual via Auditoria Grok."
 )
 _LICENSE_HINTS = (
     "licenca de uso de software",
@@ -216,10 +231,8 @@ def nature_skips_goods_cogs(nature: ObjectNature) -> bool:
 
 
 def nature_viability_label(nature: ObjectNature) -> str:
-    if nature == "concession":
-        return "Concessão de Espaço / Sem Custo de Insumos"
-    if nature == "rental":
-        return "Locação / Sem Custo de Insumos"
+    if nature in ("concession", "rental"):
+        return CONCESSION_NO_COGS_BANNER
     if nature == "license":
         return "Licença / Sem COGS de mercadoria"
     if nature == "intangible_service":
@@ -512,10 +525,9 @@ def evaluate_lot_arbitrage(
             viability="media",
             viability_label=label,
             note=(
-                f"{label}. Natureza do objeto = {nature}: não há compra de "
-                "insumos físicos — cotações KaBuM/Amazon/ML e COGS de "
-                "mercadoria foram omitidos. Use a auditoria Grok para "
-                "viabilidade econômica da concessão/locação/serviço."
+                f"{CONCESSION_NO_COGS_BANNER} Natureza={nature}: o motor "
+                "não consulta e-commerce (KaBuM/ML/Amazon) nem calcula "
+                "margem de revenda de mercadorias."
             ),
             market_sources=(),
             budget_secret=bool(getattr(notice, "budget_secret", False)),

@@ -173,6 +173,65 @@ class FavoritesPipelineDbTests(unittest.TestCase):
         controls = [h["control_number"] for h in overview["highlights"]]
         self.assertIn("TI-1", controls)
         self.assertNotIn("OBRA-1", controls)
+
+    def test_overview_ti_excludes_concession_imovel(self) -> None:
+        """Chip TI nunca deve trazer concessão de espaço / imóvel comercial."""
+        from src.modules.bidding.db_cache import notice_matches_interests
+
+        now = datetime.now(BRASILIA)
+        close = now + timedelta(days=2)
+        self.cache.upsert_notices(
+            [
+                BiddingNotice(
+                    control_number="TI-NOTEBOOK",
+                    object_text="Aquisição de notebooks e servidores de TI",
+                    estimated_value=Decimal("40000"),
+                    agency_name="Pref TI",
+                    uf="MG",
+                    municipality="BH",
+                    proposal_close_at=close,
+                    status_name="Recebendo proposta",
+                ),
+                BiddingNotice(
+                    control_number="CONC-CAFE",
+                    object_text=(
+                        "Concessão onerosa de espaço físico para cafeteria "
+                        "e lanchonete com 85 metros quadrados"
+                    ),
+                    estimated_value=Decimal("200000"),
+                    agency_name="Terminal Rodoviário",
+                    uf="MG",
+                    municipality="BH",
+                    proposal_close_at=close,
+                    status_name="Recebendo proposta",
+                ),
+                BiddingNotice(
+                    control_number="LOC-IMOVEL",
+                    object_text="Locação de imóvel comercial para exploração",
+                    estimated_value=Decimal("90000"),
+                    agency_name="Pref Patrimônio",
+                    uf="MG",
+                    municipality="BH",
+                    proposal_close_at=close,
+                    status_name="Recebendo proposta",
+                ),
+            ]
+        )
+        by_ctrl = {n.control_number: n for n in self.cache.list_all()}
+        self.assertTrue(
+            notice_matches_interests(by_ctrl["TI-NOTEBOOK"], ["tecnologia"])
+        )
+        self.assertFalse(
+            notice_matches_interests(by_ctrl["CONC-CAFE"], ["tecnologia"])
+        )
+        self.assertFalse(
+            notice_matches_interests(by_ctrl["LOC-IMOVEL"], ["tecnologia"])
+        )
+        overview = self.cache.overview(today=now, interests=["tecnologia"])
+        controls = [h["control_number"] for h in overview["highlights"]]
+        self.assertIn("TI-NOTEBOOK", controls)
+        self.assertNotIn("CONC-CAFE", controls)
+        self.assertNotIn("LOC-IMOVEL", controls)
         capped = self.cache.overview(
             today=now, interests=["tecnologia"], max_value=Decimal("10000")
         )

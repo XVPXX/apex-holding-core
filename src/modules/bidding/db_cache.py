@@ -46,69 +46,118 @@ CACHE_TTL_DAYS_ENV = "APEX_CACHE_TTL_DAYS"
 DEFAULT_CACHE_TTL_DAYS = 30
 DEFAULT_DB_RELATIVE = Path("var") / "bidding_cache.sqlite3"
 
-# Tokens dos chips do Radar → sinônimos para filtrar destaques do Dashboard.
+# Tokens dos chips do Radar → sinônimos **estritos** (forma folded / ASCII).
+# Evitar tokens curtos/ambiguos ("rede", "ti", "obra" solto).
 INTEREST_CATEGORY_KEYWORDS: dict[str, tuple[str, ...]] = {
     "tecnologia": (
-        "tecnologia",
-        " informatica",
-        "informática",
+        "tecnologia da informacao",
+        "tecnologia da informação",
+        "informatica",
+        "equipamento de ti",
+        "equipamentos de ti",
+        "solucao de ti",
+        "servicos de ti",
+        "servico de ti",
+        "infraestrutura de ti",
         "notebook",
         "computador",
+        "desktop",
+        "all in one",
         "software",
         "servidor",
+        "workstation",
         "ssd",
-        "ti ",
-        " ti",
-        "rede",
-        "impressora",
         "nobreak",
-        "licenca",
-        "licença",
+        "impressora",
+        "monitor",
+        "switch de rede",
+        "roteador",
+        "firewall",
+        "licenca de software",
+        "licenciamento de software",
+        "datacenter",
+        "microcomputador",
+        "periferico de informatica",
     ),
     "obra": (
-        "obra",
-        "engenharia",
-        "construcao",
-        "construção",
-        "reforma",
-        "paviment",
-        "edific",
+        "obras de engenharia",
+        "obra de engenharia",
+        "engenharia civil",
+        "construcao civil",
+        "reforma de edificio",
+        "reforma predial",
+        "pavimentacao",
+        "edificacao",
+        "infraestrutura rodoviaria",
+        "recuperacao asfaltica",
+        "alvenaria",
+        "terraplenagem",
     ),
     "veiculo": (
         "veiculo",
-        "veículo",
         "autopeca",
-        "autopeça",
         "automovel",
-        "automóvel",
         "caminhao",
-        "caminhão",
-        "frota",
         "onibus",
-        "ônibus",
+        "frota veicular",
+        "aquisicao de veiculo",
+        "pecas automotivas",
     ),
     "saude": (
         "saude",
-        "saúde",
         "hospital",
         "medicamento",
-        "insumo",
-        "medico",
-        "médico",
-        "farmac",
-        "ambulator",
+        "insumo hospitalar",
+        "insumos hospitalares",
+        "material medico",
+        "farmacia",
+        "ambulatorio",
+        "equipamento medico",
+        "laboratorio clinico",
     ),
     "servicos": (
-        "servico",
-        "serviço",
-        "limpeza",
-        "vigilancia",
-        "vigilância",
-        "manutencao",
-        "manutenção",
-        "terceiriz",
+        "limpeza predial",
+        "limpeza e conservacao",
+        "vigilancia patrimonial",
+        "manutencao predial",
+        "terceirizacao de mao de obra",
+        "servico de limpeza",
+        "portaria",
+        "copeiragem",
+        "jardinagem",
     ),
 }
+
+# Quando o interesse é mercadoria/obra/saúde/TI, rejeitar concessões/imóveis.
+_INTEREST_PROPERTY_EXCLUSIONS: tuple[str, ...] = (
+    "concessao onerosa",
+    "concessao de uso",
+    "concessao de espaco",
+    "concessao",
+    "permissao de uso",
+    "cessao de uso",
+    "locacao de imovel",
+    "locacao de espaco",
+    "aluguel de imovel",
+    "aluguel de espaco",
+    "metros quadrados",
+    "metro quadrado",
+    "espaco fisico",
+    "espaco comercial",
+    "ponto comercial",
+    "box comercial",
+    "cafeteria",
+    "lanchonete",
+    "cantina",
+    "exploracao comercial",
+    "imovel comercial",
+    "area construida",
+)
+
+# Categorias em que concessão/imóvel NUNCA deve passar pelo chip.
+_INTERESTS_EXCLUDE_PROPERTY: frozenset[str] = frozenset(
+    {"tecnologia", "obra", "veiculo", "saude"}
+)
 
 _ENGINE_LOCK = threading.Lock()
 _ENGINES: dict[str, Engine] = {}
@@ -935,16 +984,16 @@ class BiddingDbCache:
             if stage == "proposta_enviada":
                 propostas_pendentes += 1
 
-        # Destaques: preferir matches dos interesses; senão top valor (c/ teto).
-        pool = relevant
+        # Destaques: com interesses selecionados, APENAS matches estritos
+        # (nunca cair no pool geral — evita concessão/imóvel sob chip TI).
         if interest_keys:
-            matched = [
+            pool = [
                 n
                 for n in relevant
-                if _notice_matches_interests(n, interest_keys, fold_text)
+                if notice_matches_interests(n, interest_keys)
             ]
-            if matched:
-                pool = matched
+        else:
+            pool = relevant
         ranked = sorted(
             pool,
             key=lambda n: (
@@ -971,8 +1020,7 @@ class BiddingDbCache:
                 "executive_summary": (n.object_text or "")[:120],
                 "detail_path": f"/bidding/{n.control_number}",
                 "interest_matched": bool(
-                    interest_keys
-                    and _notice_matches_interests(n, interest_keys, fold_text)
+                    interest_keys and notice_matches_interests(n, interest_keys)
                 ),
             }
             for n in ranked
@@ -1070,11 +1118,27 @@ def _normalize_interest_keys(raw: Sequence[str] | None) -> tuple[str, ...]:
     """Normaliza chaves de interesse (chips) para o conjunto conhecido."""
     if not raw:
         return ()
+    aliases = {
+        "ti": "tecnologia",
+        "tic": "tecnologia",
+        "informatica": "tecnologia",
+        "informática": "tecnologia",
+        "obras": "obra",
+        "engenharia": "obra",
+        "veiculos": "veiculo",
+        "veículos": "veiculo",
+        "frota": "veiculo",
+        "saúde": "saude",
+        "serviços": "servicos",
+        "servico": "servicos",
+        "serviço": "servicos",
+    }
     seen: list[str] = []
     for part in raw:
         key = str(part or "").strip().casefold()
         if not key:
             continue
+        key = aliases.get(key, key)
         if key not in INTEREST_CATEGORY_KEYWORDS:
             continue
         if key not in seen:
@@ -1082,31 +1146,56 @@ def _normalize_interest_keys(raw: Sequence[str] | None) -> tuple[str, ...]:
     return tuple(seen)
 
 
-def _notice_matches_interests(
+def notice_matches_interests(
     notice: BiddingNotice,
     interest_keys: Sequence[str],
-    fold_text,
 ) -> bool:
-    if not interest_keys:
+    """Validação estrita de interesse (OR entre chips; exclusões de imóvel/concessão).
+
+    Não usa nome do órgão (ruído). Exige sinônimo relevante no objeto/complemento.
+    """
+    from src.modules.bidding.filters import fold_text
+
+    keys = _normalize_interest_keys(interest_keys)
+    if not keys:
         return True
     hay = fold_text(
         " ".join(
             part
-            for part in (
-                notice.object_text or "",
-                notice.complementary_info or "",
-                notice.agency_name or "",
-            )
+            for part in (notice.object_text or "", notice.complementary_info or "")
             if part
         )
     )
-    for key in interest_keys:
+    if not hay:
+        return False
+    property_hit = any(ex in hay for ex in _INTEREST_PROPERTY_EXCLUSIONS)
+    for key in keys:
+        if key in _INTERESTS_EXCLUDE_PROPERTY and property_hit:
+            # Concessão/imóvel sob TI/Obras/Saúde/Veículos → descartar.
+            continue
         synonyms = INTEREST_CATEGORY_KEYWORDS.get(key) or (key,)
         for syn in synonyms:
             needle = fold_text(syn).strip()
-            if needle and needle in hay:
+            if not needle:
+                continue
+            if len(needle) <= 4:
+                # Tokens curtos exigem fronteira de palavra.
+                import re
+
+                if re.search(rf"(?<!\w){re.escape(needle)}(?!\w)", hay):
+                    return True
+            elif needle in hay:
                 return True
     return False
+
+
+# Compat alias (testes / imports antigos).
+def _notice_matches_interests(
+    notice: BiddingNotice,
+    interest_keys: Sequence[str],
+    fold_text=None,  # noqa: ARG001 — legado
+) -> bool:
+    return notice_matches_interests(notice, interest_keys)
 
 
 def _hydrate_funnel_meta(

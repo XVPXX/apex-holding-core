@@ -643,11 +643,9 @@
 
   function onStickyPrefsChanged() {
     syncCapitalToMaxInput();
-    // Sticky prefs always drive the cache feed. A prior PNCP search
-    // (hasLoaded) must not swallow interesse/capital/UF changes via loadBids,
-    // which never sends `interests`.
-    // Exceção: modalidade PNCP / só-produto precisam do live (cache local é
-    // enviesado a Credenciamento e esconde Pregão/aquisições).
+    // Sticky prefs drive the cache feed. Interesse/capital/UF mudam o
+    // overview; modalidade PNCP / só-produto escalam para live (loadBids
+    // agora envia `interests` para o filtro estrito no backend).
     if (activeView === "radar") {
       const modality = readModality();
       const offerKind = readOfferKind();
@@ -2253,6 +2251,51 @@
     </td></tr>`;
   }
 
+  async function paintPartialCacheResults(signal) {
+    /** Resultados parciais instantâneos do SQLite enquanto o PNCP live corre. */
+    try {
+      const interests = readInterests();
+      const capital = readCapitalFilter();
+      const offerKind = readOfferKind();
+      const modality = readModality();
+      const homeUf = readHomeUf();
+      const minVal = els.minValue ? (els.minValue.value || "").trim() : "";
+      const params = new URLSearchParams();
+      if (interests.length) params.set("interests", interests.join(","));
+      if (capital.max != null) params.set("max_value", String(capital.max));
+      if (minVal) params.set("min_value", minVal);
+      if (offerKind && offerKind !== "all") params.set("offer_kind", offerKind);
+      if (modality && modality !== "all") params.set("modality", modality);
+      if (homeUf) params.set("uf", homeUf);
+      const qs = params.toString() ? `?${params.toString()}` : "";
+      const response = await fetch(`/api/cache/overview${qs}`, { signal });
+      if (!response.ok || signal.aborted) return;
+      const payload = await response.json();
+      if (signal.aborted) return;
+      const rows = (payload.highlights || []).map((row) => ({
+        ...row,
+        status: "active",
+        executive_summary: row.executive_summary || row.object_preview || "",
+        agency_name: row.agency_name || "",
+        modality_name: row.modality_name || "",
+        countdown_label: row.countdown_label || "",
+        detail_path: row.detail_path || `/bidding/${row.control_number}`,
+      }));
+      if (!rows.length) return;
+      lastHighlights = rows;
+      // Tabela parcial: não marca hasLoaded (ainda aguarda /api/bids).
+      renderRows(rows);
+      setSummary(
+        `${rows.length} resultado(s) parciais do cache · consultando PNCP…`
+      );
+      if (els.radarFeedKicker) {
+        els.radarFeedKicker.textContent = "Parcial (cache) · PNCP em curso";
+      }
+    } catch {
+      /* ignore — live segue */
+    }
+  }
+
   async function loadBids() {
     if (activeView !== "radar") {
       setView("radar");
@@ -2271,6 +2314,8 @@
     const expectLive = mayHitLivePncp();
     if (expectLive) {
       showLiveLoadingState();
+      // Pintura imediata do cache (não bloqueia o fetch live).
+      void paintPartialCacheResults(signal);
     } else {
       setSummary("Consultando cache local…");
       if (els.radarStatus) {
@@ -2320,6 +2365,8 @@
     if (offerKind && offerKind !== "all") params.set("offer_kind", offerKind);
     const modality = readModality();
     if (modality && modality !== "all") params.set("modality", modality);
+    const interests = readInterests();
+    if (interests.length) params.set("interests", interests.join(","));
 
     try {
       const response = await fetch(`/api/bids?${params.toString()}`, { signal });

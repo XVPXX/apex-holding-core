@@ -119,6 +119,8 @@ class DashboardFilters(BaseModel):
     sort: SortMode = "close_asc"
     offer_kind: OfferKind = "all"
     modality: ModalityFilter = "all"
+    # Chips de interesse (TI/Obras/Saúde/…) — filtro estrito no objeto.
+    interests: tuple[str, ...] = Field(default_factory=tuple)
 
 
 class DashboardRow(BaseModel):
@@ -754,8 +756,23 @@ def apply_dashboard_filters(
             continue
         if not matches_modality(notice, filters.modality):
             continue
+        if getattr(filters, "interests", None) and not _matches_interests(
+            notice, filters.interests
+        ):
+            continue
         selected.append(notice)
     return selected
+
+
+def _matches_interests(
+    notice: BiddingNotice, interests: tuple[str, ...] | list[str] | None
+) -> bool:
+    """Delega ao motor estrito de tags (descarta concessão/imóvel sob TI etc.)."""
+    if not interests:
+        return True
+    from src.modules.bidding.db_cache import notice_matches_interests
+
+    return notice_matches_interests(notice, interests)
 
 
 def _filter_it_without_date_window(
@@ -1575,6 +1592,7 @@ def parse_dashboard_filters(
     sort: str = "close_asc",
     offer_kind: str = "all",
     modality: str = "all",
+    interests: str | list[str] | tuple[str, ...] | None = None,
 ) -> DashboardFilters:
     """Normaliza query params HTTP em DashboardFilters."""
     cleaned_status = (status or "active").strip().casefold()
@@ -1624,6 +1642,28 @@ def parse_dashboard_filters(
         and parsed_min > parsed_max
     ):
         raise PncpError("min_value não pode ser maior que max_value.")
+    interest_keys: list[str] = []
+    if isinstance(interests, (list, tuple)):
+        raw_parts = [str(part) for part in interests]
+    else:
+        raw_parts = (str(interests or "")).replace(";", ",").split(",")
+    seen_i: set[str] = set()
+    for part in raw_parts:
+        key = part.strip().casefold()
+        # Aliases UI → chave canônica do motor de tags.
+        if key in ("ti", "tic", "informatica", "informática", "tecnologia"):
+            key = "tecnologia"
+        elif key in ("obras", "engenharia"):
+            key = "obra"
+        elif key in ("veiculos", "veículos", "frota"):
+            key = "veiculo"
+        elif key in ("saúde",):
+            key = "saude"
+        elif key in ("serviços", "servico", "serviço"):
+            key = "servicos"
+        if key and key not in seen_i:
+            seen_i.add(key)
+            interest_keys.append(key)
     return DashboardFilters(
         data_inicial=parse_dashboard_date(data_inicial),
         data_final=parse_dashboard_date(data_final),
@@ -1638,6 +1678,7 @@ def parse_dashboard_filters(
         sort=cleaned_sort,  # type: ignore[arg-type]
         offer_kind=cleaned_kind,  # type: ignore[arg-type]
         modality=cleaned_modality,
+        interests=tuple(interest_keys),
     )
 
 

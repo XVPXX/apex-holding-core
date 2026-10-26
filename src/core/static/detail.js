@@ -52,6 +52,9 @@
     arbSources: document.getElementById("arb-sources"),
     arbSourcesWrap: document.getElementById("arb-sources-wrap"),
     arbSecretBox: document.getElementById("arb-secret-box"),
+    arbConcessionBox: document.getElementById("arb-concession-box"),
+    arbConcessionTitle: document.getElementById("arb-concession-title"),
+    arbCostMetric: document.getElementById("arb-cost-metric"),
     arbMaxBidLabel: document.getElementById("arb-max-bid-label"),
     arbMarginLabel: document.getElementById("arb-margin-label"),
     objectTeaser: document.getElementById("detail-object-teaser"),
@@ -551,53 +554,47 @@
     }
 
     const skipCogs = Boolean(data.skip_goods_cogs);
-    const natureLabel = data.viability_label || "Concessão de Espaço / Sem Custo de Insumos";
-    let concessionBox = document.getElementById("arb-concession-box");
+    const CONCESSION_BANNER =
+      "Contrato de Concessão / Imóvel — Sem Custos de Insumos de Revenda. Analisar viabilidade contratual via Auditoria Grok.";
+    const natureLabel = data.viability_label || CONCESSION_BANNER;
     if (skipCogs) {
-      if (!concessionBox && els.arbSecretBox && els.arbSecretBox.parentNode) {
-        concessionBox = document.createElement("div");
-        concessionBox.id = "arb-concession-box";
-        concessionBox.className = "arb-concession-box";
-        els.arbSecretBox.parentNode.insertBefore(
-          concessionBox,
-          els.arbSecretBox.nextSibling
-        );
+      if (els.arbConcessionBox) {
+        els.arbConcessionBox.hidden = false;
+        if (els.arbConcessionTitle) {
+          els.arbConcessionTitle.textContent = natureLabel;
+        } else {
+          els.arbConcessionBox.innerHTML = `<p class="arb-concession-title">${escapeHtml(
+            natureLabel
+          )}</p>`;
+        }
       }
-      if (concessionBox) {
-        concessionBox.hidden = false;
-        concessionBox.innerHTML = `<p class="arb-concession-title">${escapeHtml(
-          natureLabel
-        )}</p>
-          <p class="muted">Natureza do objeto não exige compra de insumos físicos.
-          Cotações de e-commerce e COGS de mercadoria foram omitidos — foque na
-          auditoria Grok (Margem &amp; Riscos) para viabilidade.</p>`;
-      }
+      if (els.arbCostMetric) els.arbCostMetric.hidden = true;
       if (els.arbBreakdown) els.arbBreakdown.hidden = true;
       if (els.arbSourcesWrap) els.arbSourcesWrap.hidden = true;
       if (els.arbCost) {
-        els.arbCost.textContent = "N/A";
+        els.arbCost.textContent = "—";
         els.arbCost.classList.add("is-empty");
       }
       if (els.arbCostHint) {
-        els.arbCostHint.hidden = false;
-        els.arbCostHint.textContent = "Sem custo de insumos";
+        els.arbCostHint.hidden = true;
+        els.arbCostHint.textContent = "";
       }
       if (els.arbMargin) els.arbMargin.textContent = "—";
       if (els.arbViability) {
-        els.arbViability.textContent = natureLabel;
+        els.arbViability.textContent = "Concessão / Imóvel";
         els.arbViability.className = "viability-pill media";
       }
       if (els.arbCoverage) {
-        els.arbCoverage.hidden = false;
-        els.arbCoverage.textContent =
-          "Concessão / locação / intangível — sem cotação de SKUs físicos.";
+        els.arbCoverage.hidden = true;
+        els.arbCoverage.textContent = "";
       }
       if (els.arbNote) {
         els.arbNote.textContent = data.note || natureLabel;
       }
       return;
     }
-    if (concessionBox) concessionBox.hidden = true;
+    if (els.arbConcessionBox) els.arbConcessionBox.hidden = true;
+    if (els.arbCostMetric) els.arbCostMetric.hidden = false;
     if (els.arbSourcesWrap) els.arbSourcesWrap.hidden = false;
 
     if (els.arbCost) {

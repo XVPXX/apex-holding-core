@@ -179,7 +179,28 @@ class BudgetSecretTests(unittest.TestCase):
         self.assertEqual(panel.object_nature, "concession")
         self.assertIsNone(panel.estimated_acquisition_cost)
         self.assertEqual(panel.line_items, ())
-        self.assertIn("Sem Custo de Insumos", panel.viability_label)
+        self.assertIn("Sem Custos de Insumos de Revenda", panel.viability_label)
+        self.assertIn("Auditoria Grok", panel.viability_label)
+        self.assertIn("KaBuM", panel.note)
+
+    def test_rental_imovel_also_skips_cogs(self) -> None:
+        from src.modules.bidding.arbitrage_engine import classify_object_nature
+
+        self.assertEqual(
+            classify_object_nature("Locação de imóvel para instalação de salas"),
+            "rental",
+        )
+        panel = build_arbitration_panel(
+            BiddingNotice(
+                control_number="LOC-1",
+                object_text="Permissão de uso de espaço físico para cafeteria",
+                estimated_value=Decimal("80000.00"),
+            )
+        )
+        self.assertTrue(panel.skip_goods_cogs)
+        self.assertIsNone(panel.estimated_acquisition_cost)
+        dumped = panel_to_dict(panel)
+        self.assertTrue(dumped.get("skip_goods_cogs"))
 
     def test_grok_audit_cache_roundtrip(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

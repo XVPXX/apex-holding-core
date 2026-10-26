@@ -559,6 +559,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             uf_raw = ufs_raw
         elif ufs_raw and uf_raw:
             uf_raw = f"{uf_raw},{ufs_raw}"
+        interests_raw = (
+            _first(query, "interests", "")
+            or _first(query, "interest", "")
+            or _first(query, "chips", "")
+            or ""
+        )
         filters = parse_dashboard_filters(
             data_inicial=_first(query, "data_inicial", ""),
             data_final=_first(query, "data_final", ""),
@@ -579,6 +585,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             or _first(query, "modalidade", "")
             or _first(query, "codigo_modalidade", "")
             or "all",
+            interests=interests_raw,
         )
         mode_param = _first(query, "mode", "")
         mode = self.dashboard_mode

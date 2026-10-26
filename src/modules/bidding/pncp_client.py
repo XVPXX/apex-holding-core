@@ -44,7 +44,9 @@ DEFAULT_MAX_RETRIES = 4
 DEFAULT_BACKOFF_BASE_SECONDS = 1.0
 DEFAULT_BACKOFF_CAP_SECONDS = 30.0
 DEFAULT_CACHE_TTL_SECONDS = 300
-DEFAULT_HTTP_TIMEOUT = 30.0
+# Timeout agressivo: falha rápida → soft-fallback SQLite / cache HTTP.
+# Evita a sensação de travamento na UI do Radar (≥30s era o gargalo).
+DEFAULT_HTTP_TIMEOUT = 8.0
 DEFAULT_SEARCH_STATUS = "recebendo_proposta"
 DEFAULT_SEARCH_DOC_TYPE = "edital"
 # Varredura profunda na busca nativa do portal (`?q=`): até 5 páginas.
@@ -854,7 +856,18 @@ class PncpClient:
                     headers={"Accept": "application/json"},
                 )
             except requests.Timeout as exc:
-                raise PncpConnectionError("Tempo esgotado ao consultar o PNCP.") from exc
+                cached = self._cached_json_payload(url, params)
+                if cached is not None:
+                    LOGGER.warning(
+                        "pncp.timeout_fallback_cache url=%s params=%s timeout=%.1fs",
+                        url,
+                        params,
+                        self._timeout,
+                    )
+                    return cached, "cache"
+                raise PncpConnectionError(
+                    "Tempo esgotado ao consultar o PNCP."
+                ) from exc
             except requests.ConnectionError as exc:
                 cached = self._cached_json_payload(url, params)
                 if cached is not None:
