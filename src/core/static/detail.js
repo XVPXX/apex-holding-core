@@ -43,6 +43,7 @@
     arbBreakdown: document.getElementById("arb-breakdown"),
     arbLines: document.getElementById("arb-lines"),
     arbSources: document.getElementById("arb-sources"),
+    backLink: document.getElementById("back-link"),
     dispatchStatus: document.getElementById("dispatch-status"),
     error: document.getElementById("error"),
   };
@@ -488,18 +489,32 @@
               : ""
           }</p>`
         : "";
+    const pagamento = payload.condicoes_pagamento
+      ? `<article>
+          <h3>Condições de Pagamento</h3>
+          <p>${escapeHtml(payload.condicoes_pagamento)}</p>
+        </article>`
+      : "";
+    const localExec = payload.local_execucao
+      ? `<article>
+          <h3>Local de Execução</h3>
+          <p>${escapeHtml(payload.local_execucao)}</p>
+        </article>`
+      : "";
     els.auditBody.innerHTML = `
       <div class="audit-grid">
         <article>
-          <h3>Requisitos Técnicos</h3>
+          <h3>Exigências Técnicas</h3>
           <p>${escapeHtml(payload.requisitos_tecnicos || "—")}</p>
         </article>
         <article>
           <h3>Prazos de Entrega</h3>
           <p>${escapeHtml(payload.prazos_entrega || "—")}</p>
         </article>
+        ${pagamento}
+        ${localExec}
         <article>
-          <h3>Riscos</h3>
+          <h3>Riscos Ocultos</h3>
           <p>${escapeHtml(payload.riscos || "—")}</p>
           ${alertsHtml}
         </article>
@@ -628,6 +643,41 @@
     }
   }
 
+  const COPILOT_AUDIT_KEY = "apex.dashboard.copilot_audit";
+
+  function consumeCopilotStash(control) {
+    try {
+      const raw = sessionStorage.getItem(COPILOT_AUDIT_KEY);
+      if (!raw) return null;
+      const stash = JSON.parse(raw);
+      if (!stash || stash.control_number !== control) return null;
+      sessionStorage.removeItem(COPILOT_AUDIT_KEY);
+      return stash;
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  function applyCopilotStash(stash) {
+    if (!stash) return;
+    if (els.backLink) {
+      els.backLink.href = "/analise";
+      els.backLink.textContent = "← Voltar à Análise de Edital";
+    }
+    if (stash.arbitration) {
+      renderArbitration(stash.arbitration);
+    }
+    if (stash.audit) {
+      renderAudit({ ...stash.audit, ok: stash.audit.ok !== false, arbitration: stash.arbitration });
+    } else if (stash.grok_error) {
+      renderAudit({
+        ok: false,
+        error: stash.grok_error,
+        hint: "Cadastro e arbitragem local já estão no dossiê.",
+      });
+    }
+  }
+
   async function loadDetail() {
     const control = controlFromPath();
     if (!control) {
@@ -635,14 +685,32 @@
       els.error.textContent = "Número de controle ausente na URL.";
       return;
     }
+    const fromAnalise = /(?:\?|&)from=analise(?:&|$)/.test(location.search || "");
+    const stash = consumeCopilotStash(control);
     try {
       const response = await fetch(`/api/bids/${encodeURIComponent(control)}`);
       const payload = await response.json();
       if (!response.ok) {
+        // Fallback: dossiê já processado pelo Copiloto (ainda não no cache de bids).
+        if (stash && stash.detail) {
+          renderDetail(stash.detail);
+          applyCopilotStash(stash);
+          return;
+        }
         throw new Error(payload.error || `HTTP ${response.status}`);
       }
       renderDetail(payload);
+      if (stash) applyCopilotStash(stash);
+      else if (fromAnalise && els.backLink) {
+        els.backLink.href = "/analise";
+        els.backLink.textContent = "← Voltar à Análise de Edital";
+      }
     } catch (err) {
+      if (stash && stash.detail) {
+        renderDetail(stash.detail);
+        applyCopilotStash(stash);
+        return;
+      }
       els.summary.textContent = "Edital não encontrado";
       els.error.hidden = false;
       els.error.textContent = err.message || String(err);

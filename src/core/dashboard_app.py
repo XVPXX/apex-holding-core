@@ -23,6 +23,7 @@ from src.modules.bidding.dashboard import (
     parse_dashboard_filters,
     resolve_dashboard_mode,
 )
+from src.modules.bidding.edital_copilot import process_edital_analysis
 from src.modules.bidding.db_cache import BiddingDbCache, cache_ttl_days
 from src.modules.bidding.market_matcher import (
     arbitration_from_audit,
@@ -58,7 +59,7 @@ SlackDispatcher = Callable[..., SlackDispatchResult]
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
-    """Rotas: `/`, `/bidding/<id>`, `/api/bids`, `/api/bids/<id>`, `/api/audit`, `/api/dispatch`."""
+    """Rotas: `/`, `/analise`, `/bidding/<id>`, `/api/bids`, `/api/analise/process`, `/api/audit`."""
 
     pncp_client: PncpClient | None = None
     dashboard_mode: DashboardMode | None = None
@@ -71,7 +72,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path or "/"
         try:
-            if path == "/":
+            if path == "/" or path in ("/analise", "/copiloto"):
                 self._send_dashboard_html()
                 return
             if path.startswith("/bidding/"):
@@ -134,6 +135,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path or "/"
         try:
+            if path == "/api/analise/process":
+                self._handle_analise_process()
+                return
             if path == "/api/audit":
                 self._handle_audit()
                 return
@@ -599,6 +603,48 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_json({"error": message, "ok": False}, status=status)
             return
         self._send_json(detail.model_dump(mode="json"))
+
+    def _handle_analise_process(self) -> None:
+        """Copiloto Tático: link/ID PNCP → compra + anexos + arbitragem + Grok."""
+        payload = self._read_json_body()
+        raw = str(
+            payload.get("input")
+            or payload.get("q")
+            or payload.get("url")
+            or payload.get("control_number")
+            or ""
+        ).strip()
+        if not raw:
+            raise PncpError(
+                "Informe o link do PNCP ou o ID da contratação no campo input."
+            )
+        run_grok = payload.get("run_grok", True)
+        if isinstance(run_grok, str):
+            run_grok = run_grok.strip().casefold() not in ("0", "false", "no", "off")
+        else:
+            run_grok = bool(run_grok)
+
+        grok: GrokClient | None = None
+        if run_grok:
+            try:
+                grok = self._build_grok()
+            except SettingsError as exc:
+                # Pipeline segue com arbitragem local; front mostra o aviso.
+                LOGGER.info("analise.grok_unavailable error=%s", exc)
+                grok = None
+
+        result = process_edital_analysis(
+            raw,
+            pncp_client=self.pncp_client or PncpClient(use_cache=True),
+            grok_client=grok,
+            run_grok=run_grok,
+        )
+        body = result.to_api_dict()
+        if run_grok and grok is None and not body.get("grok_error"):
+            body["grok_error"] = (
+                "XAI_API_KEY não configurada — dossiê com arbitragem local."
+            )
+        self._send_json(body)
 
     def _handle_audit(self) -> None:
         """Analisar Margem: arbitrage local + Grok JSON estruturado (503 sem chave)."""

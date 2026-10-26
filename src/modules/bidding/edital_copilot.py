@@ -1,0 +1,257 @@
+"""Copiloto Tático — análise profunda de um edital a partir de link/ID PNCP.
+
+Pipeline: parse → compra PNCP → itens/anexos → arbitragem local → auditoria Grok.
+Não depende do Radar nem de macros de interesse.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from typing import Any
+
+from src.modules.bidding.analyzer import (
+    EditalAudit,
+    audit_edital_margin,
+    merge_audit_with_local,
+)
+from src.modules.bidding.dashboard import (
+    NoticeDetail,
+    detail_path_for,
+    remember_notices,
+    serialize_notice_detail,
+)
+from src.modules.bidding.db_cache import BiddingDbCache
+from src.modules.bidding.market_matcher import (
+    arbitration_from_audit,
+    build_arbitration_panel,
+    panel_to_dict,
+)
+from src.modules.bidding.pncp_client import (
+    BiddingNotice,
+    PncpAttachment,
+    PncpClient,
+    PncpError,
+    parse_pncp_reference,
+)
+from src.modules.grok_client import GrokClient, GrokError
+
+LOGGER = logging.getLogger("src.modules.bidding.edital_copilot")
+
+
+@dataclass(frozen=True)
+class CopilotProcessResult:
+    """Resultado do processamento automatizado do Copiloto."""
+
+    control_number: str
+    detail_path: str
+    detail: NoticeDetail
+    notice: BiddingNotice
+    attachments: list[PncpAttachment] = field(default_factory=list)
+    audit: EditalAudit | None = None
+    arbitration: dict[str, Any] = field(default_factory=dict)
+    grok_ok: bool = False
+    grok_error: str | None = None
+    source: str = "live"
+
+    def to_api_dict(self) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "ok": True,
+            "control_number": self.control_number,
+            "detail_path": self.detail_path,
+            "source": self.source,
+            "detail": self.detail.model_dump(mode="json"),
+            "attachments": [a.model_dump(mode="json") for a in self.attachments],
+            "arbitration": self.arbitration,
+            "grok_ok": self.grok_ok,
+            "grok_error": self.grok_error,
+        }
+        if self.audit is not None:
+            body["audit"] = self.audit.model_dump(mode="json")
+        else:
+            body["audit"] = None
+        return body
+
+
+def normalize_pncp_input(raw: str) -> str:
+    """Limpa colagem de link/ID (aspas, espaços, tracking)."""
+    text = (raw or "").strip().strip("\"'")
+    text = text.replace("\u00a0", " ").strip()
+    return text
+
+
+def resolve_control_from_input(raw: str) -> str:
+    """Extrai um identificador utilizável (controle ou cnpj/ano/seq via URL)."""
+    text = normalize_pncp_input(raw)
+    if not text:
+        raise PncpError(
+            "Informe o link do PNCP ou o ID da contratação "
+            "(ex.: 00161847000158-1-000005/2026)."
+        )
+    parts = parse_pncp_reference(text)
+    if parts is None:
+        raise PncpError(
+            "Não reconheci o link/ID do PNCP. "
+            "Cole a URL /app/editais/... ou o número de controle completo."
+        )
+    if parts.modality is not None:
+        return (
+            f"{parts.cnpj}-{parts.modality}-"
+            f"{parts.sequencial:06d}/{parts.ano}"
+        )
+    # URL sem modalidade — devolve chave cnpj/ano/seq para a API de compra.
+    return f"{parts.cnpj}/{parts.ano}/{parts.sequencial}"
+
+
+def fetch_notice_for_copilot(
+    raw_input: str,
+    *,
+    pncp_client: PncpClient | None = None,
+) -> tuple[BiddingNotice, list[PncpAttachment], str]:
+    """Consulta a API pública do PNCP e devolve notice + anexos."""
+    text = normalize_pncp_input(raw_input)
+    parts = parse_pncp_reference(text)
+    if parts is None:
+        raise PncpError(
+            "Não reconheci o link/ID do PNCP. "
+            "Cole a URL /app/editais/... ou o número de controle completo."
+        )
+    client = pncp_client or PncpClient(use_cache=True)
+    notice = client.consultar_compra(
+        cnpj=parts.cnpj,
+        ano=parts.ano,
+        sequencial=parts.sequencial,
+    )
+    try:
+        attachments = client.consultar_arquivos(
+            cnpj=parts.cnpj,
+            ano=parts.ano,
+            sequencial=parts.sequencial,
+        )
+    except PncpError as exc:
+        LOGGER.info("copilot.attachments_skip error=%s", exc)
+        attachments = []
+    remember_notices([notice])
+    return notice, attachments, "live"
+
+
+def process_edital_analysis(
+    raw_input: str,
+    *,
+    pncp_client: PncpClient | None = None,
+    grok_client: GrokClient | None = None,
+    run_grok: bool = True,
+    db_cache: BiddingDbCache | None = None,
+) -> CopilotProcessResult:
+    """Pipeline completo: PNCP → cotação local → auditoria Grok → dossiê."""
+    notice, attachments, source = fetch_notice_for_copilot(
+        raw_input, pncp_client=pncp_client
+    )
+    client = pncp_client or PncpClient(use_cache=True)
+
+    official_items = None
+    try:
+        official_items = client.consultar_itens(notice.control_number)
+    except Exception as exc:  # pragma: no cover - soft
+        LOGGER.debug("copilot.itens_skip error=%s", exc)
+
+    local_panel = build_arbitration_panel(
+        notice,
+        official_items=official_items,
+    )
+    arbitration = panel_to_dict(local_panel)
+
+    audit: EditalAudit | None = None
+    grok_ok = False
+    grok_error: str | None = None
+
+    if run_grok and grok_client is not None:
+        try:
+            line_bits = []
+            for line in (local_panel.line_items or [])[:8]:
+                name = getattr(line, "official_description", None) or getattr(
+                    line, "product_key", "item"
+                )
+                line_bits.append(
+                    f"{name}: margem={getattr(line, 'margin_pct', None)}"
+                )
+            arb_summary = (
+                f"viabilidade={local_panel.viability_label}; "
+                f"margem_lote={local_panel.estimated_gross_margin_pct}; "
+                f"custo={local_panel.estimated_acquisition_cost}; "
+                + "; ".join(line_bits)
+            )
+            audit = audit_edital_margin(
+                notice,
+                grok_client,
+                market_estimate=local_panel.estimated_acquisition_cost,
+                local_margin_pct=local_panel.estimated_gross_margin_pct,
+                local_cost=local_panel.estimated_acquisition_cost,
+                arbitration_summary=arb_summary,
+            )
+            audit = merge_audit_with_local(
+                audit,
+                local_margin_pct=local_panel.estimated_gross_margin_pct,
+                local_cost=local_panel.estimated_acquisition_cost,
+                local_viability=str(local_panel.viability or ""),
+            )
+            grok_ok = bool(audit.ok)
+            if not audit.ok:
+                grok_error = audit.error
+            else:
+                panel = arbitration_from_audit(notice, audit)
+                if local_panel.line_items:
+                    arbitration = panel_to_dict(local_panel)
+                else:
+                    arbitration = panel_to_dict(panel)
+                cache = db_cache if db_cache is not None else _safe_db_cache()
+                if cache is not None and hasattr(cache, "save_grok_audit"):
+                    try:
+                        cache.save_grok_audit(  # type: ignore[attr-defined]
+                            notice.control_number,
+                            audit.model_dump(mode="json"),
+                        )
+                    except Exception as exc:  # pragma: no cover
+                        LOGGER.warning(
+                            "copilot.audit_cache_write_failed error=%s", exc
+                        )
+        except GrokError as exc:
+            grok_error = str(exc)
+            LOGGER.warning("copilot.grok_failed error=%s", exc)
+        except Exception as exc:  # pragma: no cover
+            grok_error = str(exc)
+            LOGGER.warning("copilot.audit_failed error=%s", exc)
+    elif run_grok and grok_client is None:
+        grok_error = (
+            "XAI_API_KEY não configurada — dossiê gerado com arbitragem local."
+        )
+
+    detail = serialize_notice_detail(
+        notice,
+        source="live",
+        pncp_client=client,
+        official_items=official_items,
+        arbitration=local_panel,
+    )
+    if arbitration:
+        detail = detail.model_copy(update={"arbitration": arbitration})
+
+    return CopilotProcessResult(
+        control_number=notice.control_number,
+        detail_path=detail_path_for(notice.control_number),
+        detail=detail,
+        notice=notice,
+        attachments=attachments,
+        audit=audit,
+        arbitration=arbitration,
+        grok_ok=grok_ok,
+        grok_error=grok_error,
+        source=source,
+    )
+
+
+def _safe_db_cache() -> BiddingDbCache | None:
+    try:
+        return BiddingDbCache()
+    except Exception:  # pragma: no cover
+        return None

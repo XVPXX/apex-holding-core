@@ -21,15 +21,19 @@ ANALYSIS_SYSTEM = (
 ANALYSIS_MAX_TOKENS = 800
 AUDIT_SYSTEM = (
     "Você é o analista de editais da Apex Holding (multisector: TI, obras, saúde, "
-    "veículos, serviços). "
+    "veículos, serviços, locação). "
     "Responda SOMENTE com JSON válido (sem markdown), em português. "
     "Não invente exigências ou prazos ausentes no texto; use 'não informado no edital' "
     "quando faltar dado. Extraia quantidades unitárias do objeto (ex.: 10 impressoras, 5 HDs). "
+    "Mapeie: Condições de Pagamento, Prazos de Entrega, Local de Execução, "
+    "Exigências Técnicas e Riscos Ocultos. "
     "Para market_estimate_brl, calcule Custo Total = Σ (Quantidade × Preço Unitário de Mercado) "
     "em BRL; se for impossível, use null. "
     "Margem Bruta % = ((Valor Total Edital − Custo Total) / Valor Total Edital) × 100. "
     "Inclua risk_alerts (lista de alertas acionáveis), price_suggestion_brl (lance sugerido "
-    "conservador ou null) e viability (alta|media|baixa|risco)."
+    "conservador ou null) e viability (alta|media|baixa|risco). "
+    "Se o objeto for locação/concessão de espaço físico, marque viability=risco e "
+    "avise que não há cotação de mercadoria (sem COGS de revenda)."
 )
 AUDIT_MAX_TOKENS = 1100
 _OBJECT_LIMIT = 400
@@ -58,6 +62,8 @@ class EditalAudit(BaseModel):
     requisitos_tecnicos: str
     prazos_entrega: str
     riscos: str
+    condicoes_pagamento: str = ""
+    local_execucao: str = ""
     max_bid_value: Decimal | None = None
     market_estimate: Decimal | None = None
     estimated_margin_pct: Decimal | None = None
@@ -254,6 +260,8 @@ def build_audit_prompt(
         '  "requisitos_tecnicos": "string",',
         '  "prazos_entrega": "string",',
         '  "riscos": "string",',
+        '  "condicoes_pagamento": "string",',
+        '  "local_execucao": "string",',
         '  "risk_alerts": ["string"],',
         '  "item_quantities": [{"product": "string", "quantity": number}],',
         '  "market_estimate_brl": number|null,',
@@ -263,8 +271,8 @@ def build_audit_prompt(
         '  "margin_note": "string"',
         "}",
         "",
-        "Os três campos de texto devem ser os pontos críticos da auditoria "
-        "(Requisitos Técnicos, Prazos de Entrega, Riscos), objetivos e acionáveis.",
+        "Campos de texto críticos: Exigências Técnicas, Prazos de Entrega, "
+        "Riscos Ocultos, Condições de Pagamento e Local de Execução — objetivos e acionáveis.",
         "risk_alerts: lista curta (1–5) de alertas de risco comercial/operacional.",
         "price_suggestion_brl: lance sugerido conservador em BRL (ou null).",
         "viability: alta (≥20% margem), media (10–20%), baixa/risco (<10%).",
@@ -324,6 +332,10 @@ def parse_audit_response(
     requisitos = str(data.get("requisitos_tecnicos") or "").strip() or "não informado no edital"
     prazos = str(data.get("prazos_entrega") or "").strip() or "não informado no edital"
     riscos = str(data.get("riscos") or "").strip() or "não informado no edital"
+    pagamento = (
+        str(data.get("condicoes_pagamento") or "").strip() or "não informado no edital"
+    )
+    local = str(data.get("local_execucao") or "").strip() or "não informado no edital"
     note = str(data.get("margin_note") or "").strip()
     alerts = _as_str_list(data.get("risk_alerts"))
     if not alerts and riscos:
@@ -349,6 +361,8 @@ def parse_audit_response(
         requisitos_tecnicos=requisitos,
         prazos_entrega=prazos,
         riscos=riscos,
+        condicoes_pagamento=pagamento,
+        local_execucao=local,
         max_bid_value=notice.estimated_value,
         market_estimate=resolved_market,
         estimated_margin_pct=margin,

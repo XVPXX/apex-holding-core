@@ -25,6 +25,12 @@ SEARCH_URL = "https://pncp.gov.br/api/search/"
 ITENS_URL_TEMPLATE = (
     "https://pncp.gov.br/api/pncp/v1/orgaos/{cnpj}/compras/{ano}/{sequencial}/itens"
 )
+COMPRA_URL_TEMPLATE = (
+    "https://pncp.gov.br/api/pncp/v1/orgaos/{cnpj}/compras/{ano}/{sequencial}"
+)
+ARQUIVOS_URL_TEMPLATE = (
+    "https://pncp.gov.br/api/pncp/v1/orgaos/{cnpj}/compras/{ano}/{sequencial}/arquivos"
+)
 # Alias documentado em handoffs (não funcional no portal atual).
 ITENS_URL_ALIAS_TEMPLATE = (
     "https://pncp.gov.br/api/pncp/v1/contratacoespublicas/{cnpj}/{ano}/{sequencial}/itens"
@@ -35,6 +41,12 @@ EDITAL_PUBLIC_URL_TEMPLATE = (
 # numeroControlePNCP: {cnpj}-{modalidade}-{sequencial}/{ano}
 CONTROL_NUMBER_RE = re.compile(
     r"^(?P<cnpj>\d{14})-(?P<modality>\d+)-(?P<sequencial>\d{1,6})/(?P<ano>\d{4})$"
+)
+# Link público: /app/editais|compras/{cnpj}/{ano}/{sequencial}
+PNCP_EDITAL_PATH_RE = re.compile(
+    r"/(?:app/)?(?:editais|compras)/(?P<cnpj>\d{14})/(?P<ano>\d{4})/(?P<sequencial>\d{1,6})"
+    r"(?:/|$|\?|#)",
+    re.IGNORECASE,
 )
 MIN_PAGE_SIZE = 10
 MAX_PAGE_SIZE = 50
@@ -139,6 +151,17 @@ class PncpLotItem(BaseModel):
     material_or_service: str = ""
     complementary_info: str = ""
     short_label: str = ""
+
+
+class PncpAttachment(BaseModel):
+    """Anexo / documento da contratação (PDF, termo de referência, …)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    title: str = ""
+    url: str = ""
+    document_type: str = ""
+    sequence: int | None = None
 
 
 class BiddingNotice(BaseModel):
@@ -343,6 +366,62 @@ def parse_control_number(control_number: str) -> ControlNumberParts | None:
     )
 
 
+def parse_pncp_reference(raw: str) -> ControlNumberParts | None:
+    """Aceita ID de controle PNCP ou URL pública ``/app/editais/{cnpj}/{ano}/{seq}``.
+
+    URLs sem modalidade devolvem ``modality=None`` — a API de compra completa o
+    ``numeroControlePNCP`` depois.
+    """
+    text = (raw or "").strip()
+    if not text:
+        return None
+    # Cole às vezes cola o ID no final de uma frase ou com espaços.
+    compact = re.sub(r"\s+", "", text)
+    parts = parse_control_number(compact)
+    if parts is not None:
+        return parts
+    # ID solto no meio do texto (ex.: "ver 0016…-1-000005/2026 no portal").
+    embedded = CONTROL_NUMBER_RE.search(compact)
+    if embedded:
+        return parse_control_number(embedded.group(0))
+    path_match = PNCP_EDITAL_PATH_RE.search(text)
+    if path_match is None:
+        path_match = PNCP_EDITAL_PATH_RE.search(compact)
+    if path_match is None:
+        return None
+    try:
+        sequencial = int(path_match.group("sequencial"))
+        ano = int(path_match.group("ano"))
+    except ValueError:
+        return None
+    if sequencial <= 0 or ano < 2000:
+        return None
+    return ControlNumberParts(
+        cnpj=path_match.group("cnpj"),
+        ano=ano,
+        sequencial=sequencial,
+        modality=None,
+    )
+
+
+def compra_api_url(cnpj: str, ano: int, sequencial: int) -> str:
+    """URL da contratação (cadastro + órgão + valores)."""
+    return COMPRA_URL_TEMPLATE.format(
+        cnpj=str(cnpj).strip(),
+        ano=int(ano),
+        sequencial=int(sequencial),
+    )
+
+
+def arquivos_api_url(cnpj: str, ano: int, sequencial: int) -> str:
+    """URL da lista de anexos (PDF / termo de referência)."""
+    return ARQUIVOS_URL_TEMPLATE.format(
+        cnpj=str(cnpj).strip(),
+        ano=int(ano),
+        sequencial=int(sequencial),
+    )
+
+
 def edital_public_url(
     cnpj: str,
     ano: int,
@@ -448,6 +527,92 @@ def parse_lot_items(payload: object) -> list[PncpLotItem]:
     ]
     items.sort(key=lambda row: row.item_number)
     return items
+
+
+def parse_compra_notice(
+    item: dict,
+    *,
+    parts: ControlNumberParts | None = None,
+) -> BiddingNotice:
+    """Normaliza o JSON de ``/orgaos/.../compras/{ano}/{sequencial}``."""
+    notice = parse_notice(item)
+    control = notice.control_number
+    if not control and parts is not None:
+        modality = parts.modality if parts.modality is not None else 1
+        control = (
+            f"{parts.cnpj}-{modality}-"
+            f"{parts.sequencial:06d}/{parts.ano}"
+        )
+    source_url = notice.source_url
+    if not source_url and parts is not None:
+        source_url = edital_public_url(parts.cnpj, parts.ano, parts.sequencial)
+    elif not source_url and control:
+        source_url = edital_public_url_for_control(control)
+    if control != notice.control_number or source_url != notice.source_url:
+        return notice.model_copy(
+            update={"control_number": control, "source_url": source_url}
+        )
+    return notice
+
+
+def parse_attachments(
+    payload: object,
+    *,
+    cnpj: str,
+    ano: int,
+    sequencial: int,
+) -> list[PncpAttachment]:
+    """Normaliza a lista de arquivos oficiais da contratação."""
+    raw_items: list = []
+    if isinstance(payload, list):
+        raw_items = payload
+    elif isinstance(payload, dict):
+        for key in ("data", "arquivos", "items", "documentos"):
+            candidate = payload.get(key)
+            if isinstance(candidate, list):
+                raw_items = candidate
+                break
+    attachments: list[PncpAttachment] = []
+    for index, raw in enumerate(raw_items):
+        if not isinstance(raw, dict):
+            continue
+        title = str(
+            raw.get("titulo")
+            or raw.get("nome")
+            or raw.get("tituloDocumento")
+            or raw.get("tipoDocumentoNome")
+            or f"Anexo {index + 1}"
+        ).strip()
+        seq = _as_int(raw.get("sequencialDocumento"), default=index + 1)
+        href = str(
+            raw.get("url")
+            or raw.get("uri")
+            or raw.get("link")
+            or raw.get("urlDocumento")
+            or ""
+        ).strip()
+        if not href:
+            href = (
+                f"https://pncp.gov.br/api/pncp/v1/orgaos/{cnpj}/compras/"
+                f"{ano}/{sequencial}/arquivos/{seq}"
+            )
+        elif href.startswith("/"):
+            href = f"https://pncp.gov.br{href}"
+        doc_type = str(
+            raw.get("tipoDocumentoNome")
+            or raw.get("tipoDocumentoDescricao")
+            or raw.get("tipo")
+            or ""
+        ).strip()
+        attachments.append(
+            PncpAttachment(
+                title=title or f"Anexo {seq}",
+                url=href,
+                document_type=doc_type,
+                sequence=seq if seq > 0 else None,
+            )
+        )
+    return attachments
 
 
 def normalize_uf(uf: str | None) -> str:
@@ -701,6 +866,88 @@ class PncpClient:
         if payload is None:
             return []
         return parse_lot_items(payload)
+
+    def consultar_compra(
+        self,
+        control_number: str = "",
+        *,
+        cnpj: str | None = None,
+        ano: int | None = None,
+        sequencial: int | None = None,
+    ) -> BiddingNotice:
+        """Cadastro oficial da contratação (órgão, valores, datas, objeto).
+
+        Endpoint::
+
+            GET /api/pncp/v1/orgaos/{cnpj}/compras/{ano}/{sequencial}
+        """
+        parts = self._resolve_compra_parts(
+            control_number, cnpj=cnpj, ano=ano, sequencial=sequencial
+        )
+        url = compra_api_url(parts.cnpj, parts.ano, parts.sequencial)
+        payload, _source = self._get_json(url, {})
+        if not isinstance(payload, dict) or not payload:
+            raise PncpError(
+                f"Contratação não encontrada no PNCP: "
+                f"{parts.cnpj}/{parts.ano}/{parts.sequencial}."
+            )
+        notice = parse_compra_notice(payload, parts=parts)
+        if not notice.control_number:
+            raise PncpError(
+                "PNCP devolveu a contratação sem numeroControlePNCP."
+            )
+        return notice
+
+    def consultar_arquivos(
+        self,
+        control_number: str = "",
+        *,
+        cnpj: str | None = None,
+        ano: int | None = None,
+        sequencial: int | None = None,
+    ) -> list[PncpAttachment]:
+        """Anexos oficiais (edital PDF, termo de referência, etc.)."""
+        parts = self._resolve_compra_parts(
+            control_number, cnpj=cnpj, ano=ano, sequencial=sequencial
+        )
+        url = arquivos_api_url(parts.cnpj, parts.ano, parts.sequencial)
+        try:
+            payload, _source = self._get_json(url, {})
+        except PncpError:
+            return []
+        return parse_attachments(
+            payload,
+            cnpj=parts.cnpj,
+            ano=parts.ano,
+            sequencial=parts.sequencial,
+        )
+
+    def _resolve_compra_parts(
+        self,
+        control_number: str = "",
+        *,
+        cnpj: str | None = None,
+        ano: int | None = None,
+        sequencial: int | None = None,
+    ) -> ControlNumberParts:
+        text = (control_number or "").strip()
+        if text:
+            parts = parse_pncp_reference(text) or parse_control_number(text)
+            if parts is None:
+                raise PncpError(
+                    f"Número de controle ou link PNCP inválido: {control_number!r}."
+                )
+            return parts
+        if not cnpj or ano is None or sequencial is None:
+            raise PncpError(
+                "Informe control_number/link ou cnpj + ano + sequencial."
+            )
+        return ControlNumberParts(
+            cnpj=str(cnpj).strip(),
+            ano=int(ano),
+            sequencial=int(sequencial),
+            modality=None,
+        )
 
     def _walk_pages(
         self,

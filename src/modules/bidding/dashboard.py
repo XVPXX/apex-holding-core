@@ -880,6 +880,25 @@ def load_notice_detail(
             raise PncpError(f"Edital não encontrado: {key}")
 
     try:
+        # Caminho direto do Copiloto: cadastro oficial por CNPJ/ano/sequencial.
+        if parse_control_number(key) is not None:
+            try:
+                direct = client.consultar_compra(key)
+                remember_notices([direct])
+                return serialize_notice_detail(
+                    direct,
+                    today=today,
+                    source="live",
+                    grok_client=grok_client,
+                    pncp_client=client,
+                )
+            except PncpError as exc:
+                LOGGER.info(
+                    "dashboard.detail_compra_miss control=%s error=%s",
+                    key,
+                    exc,
+                )
+
         # Busca nativa pelo próprio número de controle (só q — sem datas no HTTP).
         scan = client.buscar_periodo(
             sanitize_search_term(key),

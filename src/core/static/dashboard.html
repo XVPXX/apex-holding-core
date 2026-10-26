@@ -49,6 +49,15 @@
           <button
             type="button"
             class="nav-item"
+            id="nav-analise"
+            data-view="analise"
+          >
+            <span class="nav-ico" aria-hidden="true">✦</span>
+            <span class="nav-label">Análise de Edital</span>
+          </button>
+          <button
+            type="button"
+            class="nav-item"
             id="nav-radar"
             data-view="radar"
           >
@@ -247,9 +256,9 @@
           </section>
 
           <section class="home-shortcuts" aria-label="Atalhos">
-            <button type="button" class="shortcut glass gold-interactive" data-goto="radar">
-              <span class="shortcut-title">Radar de Licitações</span>
-              <span class="shortcut-meta">Busca híbrida · UF · município · macros</span>
+            <button type="button" class="shortcut glass gold-interactive" data-goto="analise">
+              <span class="shortcut-title">Análise de Edital</span>
+              <span class="shortcut-meta">Copiloto tático · link ou ID PNCP</span>
             </button>
             <button type="button" class="shortcut glass gold-interactive" data-goto="favorites">
               <span class="shortcut-title">Minhas Favoritas</span>
@@ -281,17 +290,67 @@
           </section>
         </section>
 
-        <!-- Radar -->
-        <section class="view-panel" id="view-radar" data-view="radar" hidden>
+        <!-- Análise de Edital (Copiloto Tático) -->
+        <section class="view-panel" id="view-analise" data-view="analise" hidden>
+          <div class="copilot-stage">
+            <header class="copilot-hero">
+              <p class="section-kicker">Copiloto Tático</p>
+              <h1 class="copilot-title">
+                Copiloto Tático de Licitações — Análise de Edital por Link/ID
+              </h1>
+              <p class="lede copilot-lede">
+                Cole o edital do PNCP. Extraímos cadastro, anexos, exigências e
+                margem — e abrimos o dossiê completo.
+              </p>
+            </header>
+            <form class="copilot-form glass" id="copilot-form" autocomplete="off">
+              <label class="copilot-field" for="copilot-input">
+                <span class="field-label">Link ou ID da contratação</span>
+                <input
+                  id="copilot-input"
+                  name="copilot-input"
+                  type="text"
+                  inputmode="url"
+                  spellcheck="false"
+                  autocomplete="off"
+                  placeholder="Cole o Link do PNCP ou o ID da Contratação (ex: 00161847000158-1-000005/2026)"
+                  required
+                />
+              </label>
+              <button type="submit" class="row-cta primary gold-interactive copilot-submit" id="copilot-submit">
+                Processar e Analisar Edital 🚀
+              </button>
+              <p class="copilot-status muted" id="copilot-status" aria-live="polite"></p>
+              <p class="copilot-error error" id="copilot-error" hidden></p>
+            </form>
+            <ul class="copilot-steps muted" aria-label="O que o pipeline faz">
+              <li>Consulta imediata à API pública do PNCP</li>
+              <li>Auditoria Grok: pagamento, prazos, local, exigências e riscos</li>
+              <li>Cotação dos itens e preço-alvo de lance</li>
+              <li>Abertura automática do dossiê de arbitragem</li>
+            </ul>
+          </div>
+        </section>
+
+        <!-- Radar (congelado — estrutura preservada; foco atual = Análise de Edital) -->
+        <section class="view-panel radar-frozen" id="view-radar" data-view="radar" hidden>
+          <div class="radar-freeze-banner glass" role="status">
+            <p>
+              <strong>Radar em pausa.</strong>
+              A busca em massa está congelada nesta versão — use
+              <button type="button" class="text-link" data-goto="analise">Análise de Edital</button>
+              para processar um link ou ID do PNCP.
+            </p>
+          </div>
           <header class="radar-header">
             <div class="radar-copy">
-              <p class="section-kicker">Busca operacional</p>
+              <p class="section-kicker">Busca operacional · pausada</p>
               <h1>Radar de Licitações</h1>
               <p class="lede">
-                Busca híbrida no PNCP — termo, UF, município e macros.
+                Estrutura preservada no repositório — sem novas demandas nesta aba.
               </p>
             </div>
-            <form class="radar-search glass" id="hero-search" autocomplete="off">
+            <form class="radar-search glass" id="hero-search" autocomplete="off" aria-disabled="true">
               <label class="sr-only" for="search">Busca</label>
               <input
                 id="search"
