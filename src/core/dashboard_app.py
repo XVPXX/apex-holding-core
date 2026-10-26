@@ -719,8 +719,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
         local_cost = market
         local_viability = ""
         arb_summary = ""
+        pdf_text = ""
+        pdf_title = ""
+        pdf_analyzed = False
+        pdf_error = None
         try:
             official_items = None
+            client_pncp = None
             try:
                 from src.modules.bidding.pncp_client import parse_control_number
 
@@ -728,6 +733,22 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 if parsed is not None:
                     client_pncp = self.pncp_client or PncpClient(use_cache=True)
                     official_items = client_pncp.consultar_itens(notice.control_number)
+                    try:
+                        from src.modules.bidding.pdf_ingest import ingest_reference_pdf
+
+                        attachments = client_pncp.consultar_arquivos(
+                            notice.control_number
+                        )
+                        pdf_result = ingest_reference_pdf(
+                            attachments,
+                            session=getattr(client_pncp, "_session", None),
+                        )
+                        pdf_analyzed = pdf_result.analyzed
+                        pdf_text = pdf_result.text if pdf_result.analyzed else ""
+                        pdf_title = pdf_result.attachment_title
+                        pdf_error = None if pdf_result.analyzed else pdf_result.error
+                    except Exception as exc:  # pragma: no cover - soft
+                        LOGGER.debug("audit.pdf_ingest_skip error=%s", exc)
             except Exception as exc:  # pragma: no cover - soft
                 LOGGER.debug("audit.official_items_skip error=%s", exc)
             local_panel = build_arbitration_panel(
@@ -762,6 +783,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 local_margin_pct=local_margin,
                 local_cost=local_cost,
                 arbitration_summary=arb_summary,
+                pdf_text=pdf_text,
+                pdf_attachment_title=pdf_title,
+                pdf_analyzed=pdf_analyzed,
+                pdf_error=pdf_error,
             )
             audit = merge_audit_with_local(
                 audit,

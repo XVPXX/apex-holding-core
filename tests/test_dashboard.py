@@ -1235,6 +1235,13 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn('apiBidsPath(control, "quotes")', detail_js)
         self.assertIn("Custo Estimado por Proporção de Mercado", detail_js)
         self.assertNotIn("runDispatch", detail_js)
+        self.assertIn("arb-items-table", html)
+        self.assertIn("R$ Órgão", html)
+        self.assertIn("R$ Mercado", html)
+        self.assertIn("Margem Real (%)", html)
+        self.assertIn("pdf-tr-badge", html)
+        self.assertIn("Termo de Referência (PDF) Analisado com Sucesso", html)
+        self.assertIn("setPdfTrBadge", detail_js)
         ctype = dict(headers).get("Content-Type", "")
         self.assertIn("text/html", ctype)
 

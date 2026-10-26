@@ -57,6 +57,10 @@
         </dl>
       </header>
 
+      <p id="pdf-tr-badge" class="pdf-tr-badge" hidden aria-live="polite">
+        📄 Termo de Referência (PDF) Analisado com Sucesso
+      </p>
+
       <section class="arbitration-panel" id="arbitration-panel" aria-label="Painel de Arbitragem Financeira">
         <header class="arb-header">
           <div>
@@ -89,6 +93,20 @@
 
         <div class="arb-items-block" id="arb-breakdown" hidden>
           <h3>Itens oficiais do edital</h3>
+          <div class="arb-items-table-wrap">
+            <table class="arb-items-table" id="arb-items-table" hidden>
+              <thead>
+                <tr>
+                  <th scope="col">Item</th>
+                  <th scope="col">Qtd</th>
+                  <th scope="col">R$ Órgão</th>
+                  <th scope="col">R$ Mercado</th>
+                  <th scope="col">Margem Real (%)</th>
+                </tr>
+              </thead>
+              <tbody id="arb-items-tbody"></tbody>
+            </table>
+          </div>
           <div class="arb-accordion" id="arb-lines" role="list"></div>
 
           <details class="arb-sources-block">

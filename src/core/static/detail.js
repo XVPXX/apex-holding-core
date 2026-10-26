@@ -41,9 +41,12 @@
     arbAnchor: document.getElementById("arb-anchor"),
     arbBreakdown: document.getElementById("arb-breakdown"),
     arbLines: document.getElementById("arb-lines"),
+    arbItemsTable: document.getElementById("arb-items-table"),
+    arbItemsTbody: document.getElementById("arb-items-tbody"),
     arbSources: document.getElementById("arb-sources"),
     backLink: document.getElementById("back-link"),
     quotesStatus: document.getElementById("quotes-status"),
+    pdfTrBadge: document.getElementById("pdf-tr-badge"),
     error: document.getElementById("error"),
   };
 
@@ -313,8 +316,60 @@
     }
   }
 
+  function setPdfTrBadge(analyzed, title) {
+    if (!els.pdfTrBadge) return;
+    if (analyzed) {
+      els.pdfTrBadge.hidden = false;
+      const label = (title || "").trim();
+      els.pdfTrBadge.textContent = label
+        ? `📄 Termo de Referência (PDF) Analisado com Sucesso · ${label}`
+        : "📄 Termo de Referência (PDF) Analisado com Sucesso";
+    } else {
+      els.pdfTrBadge.hidden = true;
+      els.pdfTrBadge.textContent =
+        "📄 Termo de Referência (PDF) Analisado com Sucesso";
+    }
+  }
+
+  function renderItemsTable(lines) {
+    if (!els.arbItemsTable || !els.arbItemsTbody) return;
+    if (!lines.length) {
+      els.arbItemsTable.hidden = true;
+      els.arbItemsTbody.innerHTML = "";
+      return;
+    }
+    els.arbItemsTable.hidden = false;
+    els.arbItemsTbody.innerHTML = lines
+      .map((item) => {
+        const name = itemDisplayName(item);
+        const short = truncate(name, 72);
+        const qty = item.quantity != null ? item.quantity : "—";
+        const organ = money(
+          item.organ_unit_estimate != null
+            ? item.organ_unit_estimate
+            : item.estimated_unit_value
+        );
+        const market = money(item.unit_cost);
+        const mPct = pct(item.margin_pct);
+        const proportional = item.cost_basis === "proportional";
+        return `<tr class="${proportional ? "is-estimated" : ""}">
+          <td title="${escapeHtml(name)}">${escapeHtml(short)}</td>
+          <td>${escapeHtml(String(qty))}</td>
+          <td>${escapeHtml(organ)}</td>
+          <td>${escapeHtml(market)}${
+            proportional
+              ? ' <span class="arb-est-tag" title="Custo Estimado por Proporção de Mercado">est.</span>'
+              : ""
+          }</td>
+          <td>${escapeHtml(mPct)}</td>
+        </tr>`;
+      })
+      .join("");
+  }
+
   function renderItemAccordion(lines) {
     if (!els.arbLines) return;
+    renderItemsTable(lines);
     if (!lines.length) {
       els.arbLines.innerHTML = "";
       return;
@@ -354,11 +409,11 @@
             ${estimateBadge}
             <dl class="arb-item-kpis">
               <div><dt>Qtd</dt><dd>${escapeHtml(String(qty))}</dd></div>
-              <div><dt>Unit. órgão</dt><dd>${escapeHtml(organUnit)}</dd></div>
+              <div><dt>R$ Órgão</dt><dd>${escapeHtml(organUnit)}</dd></div>
               <div><dt>Total órgão</dt><dd>${escapeHtml(organTotal)}</dd></div>
-              <div><dt>Unit. mercado</dt><dd>${escapeHtml(marketUnit)}</dd></div>
+              <div><dt>R$ Mercado</dt><dd>${escapeHtml(marketUnit)}</dd></div>
               <div><dt>Total mercado</dt><dd>${escapeHtml(marketTotal)}</dd></div>
-              <div><dt>Margem</dt><dd>${escapeHtml(mPct)}</dd></div>
+              <div><dt>Margem Real (%)</dt><dd>${escapeHtml(mPct)}</dd></div>
             </dl>
           </div>
         </details>`;
@@ -491,6 +546,9 @@
 
   function renderAudit(payload) {
     els.auditPanel.hidden = false;
+    if (payload.pdf_analyzed) {
+      setPdfTrBadge(true, payload.pdf_attachment_title || "");
+    }
     if (!payload.ok) {
       const hint = payload.hint
         ? `<p class="muted">${escapeHtml(payload.hint)}</p>`
@@ -673,6 +731,14 @@
       els.backLink.href = "/analise";
       els.backLink.textContent = "← Voltar à Análise de Edital";
     }
+    const pdfOk =
+      !!stash.pdf_analyzed ||
+      !!(stash.audit && stash.audit.pdf_analyzed);
+    const pdfTitle =
+      stash.pdf_attachment_title ||
+      (stash.audit && stash.audit.pdf_attachment_title) ||
+      "";
+    setPdfTrBadge(pdfOk, pdfTitle);
     if (stash.arbitration) {
       renderArbitration(stash.arbitration);
     }

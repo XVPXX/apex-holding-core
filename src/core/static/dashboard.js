@@ -1743,6 +1743,9 @@
             detail: payload.detail,
             grok_ok: payload.grok_ok,
             grok_error: payload.grok_error || null,
+            pdf_analyzed: !!payload.pdf_analyzed,
+            pdf_attachment_title: payload.pdf_attachment_title || "",
+            pdf_error: payload.pdf_error || null,
             saved_at: Date.now(),
           })
         );

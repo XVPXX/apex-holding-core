@@ -23,8 +23,16 @@ AUDIT_SYSTEM = (
     "Você é o analista de editais da Apex Holding (multisector: TI, obras, saúde, "
     "veículos, serviços, locação). "
     "Responda SOMENTE com JSON válido (sem markdown), em português. "
-    "Não invente exigências ou prazos ausentes no texto; use 'não informado no edital' "
-    "quando faltar dado. Extraia quantidades unitárias do objeto (ex.: 10 impressoras, 5 HDs). "
+    "Quando o prompt incluir texto do Termo de Referência / Edital em PDF, "
+    "EXTRAIA obrigatoriamente desse PDF: prazo de entrega exato, local de execução "
+    "e endereço de entrega, condições de pagamento, exigências técnicas de "
+    "garantia/amostra. Com PDF analisado, NUNCA responda "
+    "'não informado no edital' para esses campos — cite o trecho encontrado. "
+    "Só use 'não informado no edital' se o PDF realmente não trouxer o dado "
+    "após busca explícita. "
+    "Sem PDF, não invente exigências ou prazos; use 'não informado no edital' "
+    "quando faltar dado. Extraia quantidades unitárias do objeto "
+    "(ex.: 10 impressoras, 5 HDs). "
     "Mapeie: Condições de Pagamento, Prazos de Entrega, Local de Execução, "
     "Exigências Técnicas e Riscos Ocultos. "
     "Para market_estimate_brl, calcule Custo Total = Σ (Quantidade × Preço Unitário de Mercado) "
@@ -35,7 +43,7 @@ AUDIT_SYSTEM = (
     "Se o objeto for locação/concessão de espaço físico, marque viability=risco e "
     "avise que não há cotação de mercadoria (sem COGS de revenda)."
 )
-AUDIT_MAX_TOKENS = 1100
+AUDIT_MAX_TOKENS = 1600
 _OBJECT_LIMIT = 400
 _JSON_BLOCK = re.compile(r"\{.*\}", re.DOTALL)
 
@@ -78,6 +86,10 @@ class EditalAudit(BaseModel):
     raw_text: str = ""
     ok: bool = True
     error: str | None = None
+    pdf_analyzed: bool = False
+    pdf_attachment_title: str = ""
+    pdf_char_count: int = 0
+    pdf_error: str | None = None
 
 
 def analyze_opportunities(
@@ -108,14 +120,22 @@ def audit_edital_margin(
     local_margin_pct: Decimal | None = None,
     local_cost: Decimal | None = None,
     arbitration_summary: str = "",
+    pdf_text: str = "",
+    pdf_attachment_title: str = "",
+    pdf_analyzed: bool = False,
+    pdf_error: str | None = None,
 ) -> EditalAudit:
     """Resume o edital em 3 pontos e calcula margem (valor máximo vs mercado).
 
     Quando `local_margin_pct` / `local_cost` (arbitrage_engine) são fornecidos,
     o prompt envia esses âncoras ao Grok e o resultado é mesclado: margem local
     prevalece se numérica; Grok enriquece risk_alerts / price_suggestion / viability.
+
+    Com ``pdf_text`` (TR/Edital), o Grok deve extrair prazos, local e pagamento
+    do PDF — sem responder «não informado» se o trecho existir.
     """
     prompt_market = market_estimate if market_estimate is not None else local_cost
+    has_pdf = bool(pdf_analyzed and (pdf_text or "").strip())
     try:
         completion = xai_client.complete(
             build_audit_prompt(
@@ -123,6 +143,8 @@ def audit_edital_margin(
                 market_estimate=prompt_market,
                 local_margin_pct=local_margin_pct,
                 arbitration_summary=arbitration_summary,
+                pdf_text=pdf_text if has_pdf else "",
+                pdf_attachment_title=pdf_attachment_title if has_pdf else "",
             ),
             system=AUDIT_SYSTEM,
             max_completion_tokens=AUDIT_MAX_TOKENS,
@@ -138,6 +160,10 @@ def audit_edital_margin(
             local_margin_pct=local_margin_pct,
             ok=False,
             error=str(exc),
+            pdf_analyzed=has_pdf,
+            pdf_attachment_title=pdf_attachment_title or "",
+            pdf_char_count=len(pdf_text or "") if has_pdf else 0,
+            pdf_error=pdf_error,
         )
 
     # market_estimate arg = only user-provided; Grok JSON may fill market_estimate_brl.
@@ -146,12 +172,17 @@ def audit_edital_margin(
         notice=notice,
         market_estimate=market_estimate,
         local_margin_pct=local_margin_pct,
+        pdf_analyzed=has_pdf,
     )
     return parsed.model_copy(
         update={
             "model": completion.model,
             "completion_id": completion.id,
             "raw_text": completion.text.strip(),
+            "pdf_analyzed": has_pdf,
+            "pdf_attachment_title": pdf_attachment_title or "",
+            "pdf_char_count": len(pdf_text or "") if has_pdf else 0,
+            "pdf_error": None if has_pdf else pdf_error,
         }
     )
 
@@ -228,6 +259,8 @@ def build_audit_prompt(
     market_estimate: Decimal | None = None,
     local_margin_pct: Decimal | None = None,
     arbitration_summary: str = "",
+    pdf_text: str = "",
+    pdf_attachment_title: str = "",
 ) -> str:
     value = (
         f"{notice.estimated_value:.2f}"
@@ -254,6 +287,7 @@ def build_audit_prompt(
         if local_margin_pct is not None
         else "não calculada localmente"
     )
+    has_pdf = bool((pdf_text or "").strip())
     lines = [
         "Audite o edital abaixo e devolva JSON com exatamente estas chaves:",
         "{",
@@ -298,6 +332,25 @@ def build_audit_prompt(
     ]
     if arbitration_summary.strip():
         lines.append(f"Resumo arbitragem local: {_clip(arbitration_summary, 800)}")
+    if has_pdf:
+        title = pdf_attachment_title.strip() or "Termo de Referência / Edital"
+        lines.extend(
+            [
+                "",
+                f"=== TEXTO DO PDF ANALISADO ({title}) ===",
+                "Obrigatório extrair DESTE PDF: prazo de entrega exato "
+                "(ex.: '10 dias úteis após empenho'), local/endereço de entrega, "
+                "condições de pagamento e exigências de garantia/amostra. "
+                "NÃO responda 'não informado no edital' se o dado estiver abaixo.",
+                _clip(pdf_text, 24_000),
+                "=== FIM DO PDF ===",
+            ]
+        )
+    else:
+        lines.append(
+            "PDF do Termo de Referência NÃO disponível — baseie-se só nos "
+            "metadados/objeto acima; use 'não informado no edital' se faltar dado."
+        )
     return "\n".join(lines)
 
 
@@ -307,6 +360,7 @@ def parse_audit_response(
     notice: BiddingNotice,
     market_estimate: Decimal | None = None,
     local_margin_pct: Decimal | None = None,
+    pdf_analyzed: bool = False,
 ) -> EditalAudit:
     """Extrai JSON do Grok e calcula margem estimada (mesclada com local se houver)."""
     data = _extract_json(text)
@@ -327,15 +381,25 @@ def parse_audit_response(
             margin_note="Resposta do modelo não veio em JSON; margem usa só os valores numéricos disponíveis.",
             risk_alerts=[],
             ok=True,
+            pdf_analyzed=pdf_analyzed,
         )
 
-    requisitos = str(data.get("requisitos_tecnicos") or "").strip() or "não informado no edital"
-    prazos = str(data.get("prazos_entrega") or "").strip() or "não informado no edital"
-    riscos = str(data.get("riscos") or "").strip() or "não informado no edital"
-    pagamento = (
-        str(data.get("condicoes_pagamento") or "").strip() or "não informado no edital"
+    missing_label = (
+        "não localizado no Termo de Referência (PDF)"
+        if pdf_analyzed
+        else "não informado no edital"
     )
-    local = str(data.get("local_execucao") or "").strip() or "não informado no edital"
+    requisitos = str(data.get("requisitos_tecnicos") or "").strip() or missing_label
+    prazos = str(data.get("prazos_entrega") or "").strip() or missing_label
+    riscos = str(data.get("riscos") or "").strip() or missing_label
+    pagamento = str(data.get("condicoes_pagamento") or "").strip() or missing_label
+    local = str(data.get("local_execucao") or "").strip() or missing_label
+    # Com PDF lido, rejeita o placeholder genérico se o modelo ainda o devolver.
+    if pdf_analyzed:
+        requisitos = _reject_empty_placeholder(requisitos, missing_label)
+        prazos = _reject_empty_placeholder(prazos, missing_label)
+        pagamento = _reject_empty_placeholder(pagamento, missing_label)
+        local = _reject_empty_placeholder(local, missing_label)
     note = str(data.get("margin_note") or "").strip()
     alerts = _as_str_list(data.get("risk_alerts"))
     if not alerts and riscos:
@@ -373,6 +437,7 @@ def parse_audit_response(
         local_margin_pct=local_margin_pct,
         grok_margin_pct=grok_margin if local_margin_pct is not None else None,
         ok=True,
+        pdf_analyzed=pdf_analyzed,
     )
 
 
@@ -510,6 +575,23 @@ def _default_margin_note(
         f"Margem estimada de {margin}% "
         f"(edital R$ {max_bid:.2f} vs mercado R$ {market:.2f})."
     )
+
+
+def _reject_empty_placeholder(value: str, replacement: str) -> str:
+    """Troca o placeholder genérico quando o PDF foi lido com sucesso."""
+    folded = (value or "").casefold().strip()
+    if folded in {
+        "não informado no edital",
+        "nao informado no edital",
+        "não informado",
+        "nao informado",
+        "n/a",
+        "na",
+        "-",
+        "—",
+    }:
+        return replacement
+    return value
 
 
 def _clip(text: str, limit: int = _OBJECT_LIMIT) -> str:

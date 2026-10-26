@@ -39,6 +39,18 @@ _UNIT_COST_BRL: tuple[tuple[str, Decimal], ...] = (
     ("impressora multifuncional", Decimal("2800")),
     ("impressora", Decimal("2200")),
     ("monitor", Decimal("900")),
+    ("kit teclado e mouse", Decimal("180")),
+    ("kit teclado mouse", Decimal("180")),
+    ("teclado mecanico", Decimal("280")),
+    ("teclado sem fio", Decimal("160")),
+    ("teclado", Decimal("120")),
+    ("mouse gamer", Decimal("95")),
+    ("mouse sem fio", Decimal("70")),
+    ("mouse", Decimal("55")),
+    ("webcam full hd", Decimal("240")),
+    ("webcam", Decimal("220")),
+    ("hub usb", Decimal("90")),
+    ("hub", Decimal("85")),
     ("equipamento fotografico", Decimal("8500")),
     ("camera fotografica", Decimal("6500")),
     ("camera mirrorless", Decimal("5200")),
@@ -102,7 +114,10 @@ _FORM = re.compile(
 )
 _FAMILY = re.compile(
     r"\b(?P<family>"
-    r"ssds?|hds?|discos?\s+r[ií]gidos?|hard\s+disks?|"
+    r"kits?\s+(?:de\s+)?teclado(?:\s+e\s+mouse)?|"
+    r"teclados?(?:\s+mec[aâ]nicos?)?|mouses?(?:\s+gamer)?|"
+    r"webcams?|hubs?(?:\s+usb)?|"
+    r"ssds?|(?<!full )(?<!full)hds?|discos?\s+r[ií]gidos?|hard\s+disks?|"
     r"notebooks?|computadores?|desktops?|all[-\s]?in[-\s]?ones?|"
     r"nobreaks?|no[-\s]?breaks?|impressoras?(?:\s+multifuncionais?)?|"
     r"monitores?|servidores?|workstations?|estações?\s+de\s+trabalho|"
@@ -114,6 +129,29 @@ _FAMILY = re.compile(
     r"microfones?|baterias?|bolsas?|"
     r"licenças?(?:\s+de\s+software)?|equipamentos?(?:\s+de\s+ti)?"
     r")\b",
+    re.IGNORECASE,
+)
+
+# CATMAT burocrático: "PRODUTO PARA INFORMATICA - TIPO: NOME COMERCIAL…"
+_TIPO_MARKER = re.compile(
+    r"(?:^|[\s\-–|;])(?:tipo|modelo|descricao|descrição|especificacao|"
+    r"especificação|especificações|caracteristicas|características)\s*:\s*",
+    re.IGNORECASE,
+)
+_BUREAU_HEAD = re.compile(
+    r"^(?:(?:aquisicao|aquisição|fornecimento|registro de precos|registro de preços)"
+    r"\s+de\s+)?"
+    r"(?:teclado|mouse|monitor|webcam|hub|nobreak|no-?break|impressora|"
+    r"notebook|computador|desktop|servidor|ssd|hd|disco|cartao|cartão|camera|"
+    r"câmera|lente|bolsa|microfone|bateria|leitor|kit|periferico|periférico|"
+    r"equipamento)"
+    r"[^\-–:]{0,80}"
+    r"\s*[-–:]\s*",
+    re.IGNORECASE,
+)
+_PARA_SETOR = re.compile(
+    r"\bpara\s+(?:informatica|informática|escritorio|escritório|"
+    r"uso\s+administrativo|computador|microcomputador)\b",
     re.IGNORECASE,
 )
 
@@ -170,25 +208,78 @@ class StoreSearchLink(BaseModel):
     )
 
 
+def sanitize_commercial_query(item_text: str) -> str:
+    """Extrai o nome comercial limpo de uma descrição CATMAT/PNCP.
+
+    Exemplo::
+
+        TECLADO PARA INFORMATICA - TIPO: KIT TECLADO E MOUSE SEM FIO...
+        → kit teclado e mouse sem fio
+
+    Remove prefixos burocráticos e marcações ``TIPO:`` / ``MODELO:`` antes
+    da busca em e-commerce — a descrição bruta inteira falha a cotação.
+    """
+    text = _WS.sub(" ", (item_text or "").strip())
+    if not text:
+        return ""
+
+    commercial = text
+    tipo_parts = _TIPO_MARKER.split(text)
+    if len(tipo_parts) >= 2:
+        # Pega o trecho após o último marcador TIPO:/MODELO:.
+        commercial = tipo_parts[-1].strip(" -–|;,.")
+    else:
+        stripped = _BUREAU_HEAD.sub("", text).strip(" -–|;,.")
+        if stripped and fold_text(stripped) != fold_text(text):
+            commercial = stripped
+
+    commercial = _PARA_SETOR.sub(" ", commercial)
+    commercial = _WS.sub(" ", commercial).strip(" -–|;,.")
+    # Descarta se ficou vazio ou ainda é só o prefixo burocrático curto.
+    if not commercial:
+        return ""
+    if len(commercial) < 3:
+        return ""
+    # Normaliza para query de busca (minúsculas ajuda matching de catálogo).
+    return commercial[:120].casefold()
+
+
 def extract_product_attributes(item_text: str) -> ProductAttributes | None:
     """Extrai família + atributos técnicos (capacidade, interface, form-factor)."""
     text = _WS.sub(" ", (item_text or "").strip())
     if not text:
         return None
-    fam = _FAMILY.search(text)
+    # Preferir texto sanitizado (evita "FULL HD" → família hd).
+    probe = sanitize_commercial_query(text) or text
+    fam = _FAMILY.search(probe) or _FAMILY.search(text)
     if not fam:
         return None
     family = _normalize_family(fam.group("family"))
+    folded = fold_text(probe)
+    # "FULL HD" / "1080P" em monitor/webcam não é disco rígido.
+    if family == "hd" and (
+        "full hd" in fold_text(text)
+        or "1080" in folded
+        or "webcam" in folded
+        or "monitor" in folded
+    ):
+        if "disco" not in folded and "rigido" not in folded and "hard disk" not in folded:
+            for alt in ("webcam", "monitor", "kit teclado", "teclado", "mouse"):
+                if alt in folded:
+                    family = alt.split()[0] if alt != "kit teclado" else "kit teclado e mouse"
+                    break
+            else:
+                return None
     capacity = None
-    cap_m = _CAPACITY.search(text)
+    cap_m = _CAPACITY.search(probe) or _CAPACITY.search(text)
     if cap_m:
         capacity = f"{cap_m.group('cap')}{cap_m.group('unit').upper()}"
     interface = None
-    iface_m = _INTERFACE.search(text)
+    iface_m = _INTERFACE.search(probe) or _INTERFACE.search(text)
     if iface_m:
         interface = _normalize_iface(iface_m.group("iface"))
     form_factor = None
-    form_m = _FORM.search(text)
+    form_m = _FORM.search(probe) or _FORM.search(text)
     if form_m:
         form_factor = _normalize_form(form_m.group("form"))
 
@@ -256,13 +347,35 @@ def product_search_query(item_text: str) -> str:
     """Query de mercado a partir da descrição oficial (exata, não categoria).
 
     Exemplos: ``Cartão de Memória 128GB 170MB/s``, ``Lente 50mm``, ``Câmera``.
+    Descrições CATMAT são sanitizadas antes (``TIPO:`` → nome comercial).
     """
-    attrs = extract_product_attributes(item_text)
+    cleaned = sanitize_commercial_query(item_text)
+    probe = cleaned or (item_text or "")
+    attrs = extract_product_attributes(probe)
+    if attrs is None and cleaned:
+        attrs = extract_product_attributes(item_text)
     if attrs is not None and attrs.query_string:
         # Enriquecer cartão / lente com atributos da descrição oficial.
-        enriched = _enrich_query_from_description(attrs.query_string, item_text)
+        enriched = _enrich_query_from_description(attrs.query_string, probe or item_text)
+        # Se a família era genérica demais e temos nome comercial, prefira-o
+        # quando for mais específico (ex.: "kit teclado e mouse sem fio").
+        if cleaned and len(cleaned) > len(enriched) and fold_text(enriched) in fold_text(
+            cleaned
+        ):
+            return cleaned
+        if cleaned and _is_generic_family_query(enriched) and not _is_generic_family_query(
+            cleaned
+        ):
+            return cleaned
         return enriched
-    return _free_text_product_query(item_text)
+    free = _free_text_product_query(probe)
+    if cleaned and (
+        not free
+        or fold_text(free) == fold_text((item_text or "")[:80])
+        or _is_bureau_head(free)
+    ):
+        return cleaned
+    return free or cleaned
 
 
 def catalog_unit_price(attrs: ProductAttributes) -> Decimal | None:
@@ -291,7 +404,11 @@ def catalog_unit_price(attrs: ProductAttributes) -> Decimal | None:
 
 
 def unit_cost_for_family(product: str) -> Decimal | None:
-    """Resolve custo unitário de catálogo para a família do produto."""
+    """Resolve custo unitário de catálogo para a família do produto.
+
+    Em matches parciais, prefere a chave de catálogo **mais longa**
+    (ex.: ``mouse sem fio`` vence ``mouse``).
+    """
     key = fold_text(_WS.sub(" ", (product or "").strip()))
     if not key:
         return None
@@ -300,10 +417,15 @@ def unit_cost_for_family(product: str) -> Decimal | None:
     for catalog_key, cost in _UNIT_COST_BRL:
         if catalog_key == key or catalog_key == singular:
             return cost
-    # 2) Catálogo contido no rótulo (mais específico primeiro na tupla).
+    # 2) Catálogo contido no rótulo — chave mais longa ganha.
+    best: tuple[int, Decimal] | None = None
     for catalog_key, cost in _UNIT_COST_BRL:
         if catalog_key in key or catalog_key in singular:
-            return cost
+            score = len(catalog_key)
+            if best is None or score > best[0]:
+                best = (score, cost)
+    if best is not None:
+        return best[1]
     return None
 
 
@@ -317,18 +439,26 @@ def resolve_market_quote(
 
     Sem scrape ao vivo. Sem API key Grok, usa só heurística/catálogo.
     Aceita descrição oficial longa do PNCP (ex. cartão 128GB, lente 50mm).
+    Sempre sanitiza CATMAT antes da busca (nome comercial limpo).
     """
+    cleaned = sanitize_commercial_query(item_text)
     query = product_search_query(item_text)
     if not query:
         return None
 
-    attrs = extract_product_attributes(item_text)
-    price: Decimal | None = None
-    if attrs is not None:
+    probe = cleaned or item_text
+    attrs = extract_product_attributes(probe)
+    if attrs is None and cleaned:
+        attrs = extract_product_attributes(item_text)
+    # Preferir query comercial sanitizada (mais específica) antes da família crua.
+    price: Decimal | None = unit_cost_for_family(query)
+    if price is None and cleaned:
+        price = unit_cost_for_family(cleaned)
+    if price is None and attrs is not None:
         price = catalog_unit_price(attrs)
     if price is None:
-        price = unit_cost_for_family(query)
-    if price is None:
+        price = _catalog_from_free_text(probe)
+    if price is None and probe != item_text:
         price = _catalog_from_free_text(item_text)
 
     source: PricingSource = "catalog" if price is not None else "search_url"
@@ -336,10 +466,12 @@ def resolve_market_quote(
         "Sem scrape ao vivo: URLs são buscas estruturadas com a query do produto "
         "(não páginas de categoria)."
     ]
+    if cleaned and fold_text(cleaned) != fold_text(item_text or ""):
+        note_bits.append(f"Query sanitizada CATMAT → «{cleaned}».")
 
     want_grok = _resolve_use_grok(use_grok)
     if want_grok and grok_client is not None:
-        grok_price, grok_label = _grok_reference_price(item_text, grok_client)
+        grok_price, grok_label = _grok_reference_price(probe, grok_client)
         if grok_price is not None:
             price = grok_price
             source = "grok"
@@ -452,11 +584,44 @@ def _enrich_query_from_description(base_query: str, item_text: str) -> str:
     return _WS.sub(" ", " ".join(parts)).strip()
 
 
+def _is_generic_family_query(query: str) -> bool:
+    """True se a query é só a família (ex.: ``teclado``) sem atributos comerciais."""
+    key = fold_text(query)
+    return key in {
+        "teclado",
+        "mouse",
+        "monitor",
+        "webcam",
+        "hub",
+        "hd",
+        "ssd",
+        "notebook",
+        "impressora",
+        "nobreak",
+        "camera",
+        "lente",
+        "bolsa",
+    }
+
+
+def _is_bureau_head(query: str) -> bool:
+    """Detecta cabeçalho CATMAT genérico (ex.: ``TECLADO PARA INFORMATICA``)."""
+    key = fold_text(query)
+    if not key:
+        return False
+    if "para informatica" in key or "para escritorio" in key:
+        return True
+    return bool(_BUREAU_HEAD.match(query or ""))
+
+
 def _free_text_product_query(item_text: str) -> str:
     """Fallback quando a família regex não casa — usa rótulo curto do CATMAT."""
     text = _WS.sub(" ", (item_text or "").strip())
     if not text:
         return ""
+    cleaned = sanitize_commercial_query(text)
+    if cleaned and not _is_bureau_head(cleaned):
+        return cleaned
     upper = text.upper()
     if "CARTAO DE MEMORIA" in upper or "CARTÃO DE MEMÓRIA" in upper:
         bits = ["Cartão de Memória"]
@@ -480,7 +645,19 @@ def _free_text_product_query(item_text: str) -> str:
         return "Câmera fotográfica digital mirrorless"
     if "BOLSA" in upper:
         return "Bolsa equipamento fotográfico ombro"
+    if "WEBCAM" in upper:
+        return cleaned or "webcam full hd"
+    if "TECLADO" in upper and "MOUSE" in upper:
+        return cleaned or "kit teclado e mouse"
+    if "TECLADO" in upper:
+        return cleaned or "teclado"
+    if "MOUSE" in upper:
+        return cleaned or "mouse"
+    if "MONITOR" in upper:
+        return cleaned or "monitor"
     head = re.split(r"\s*[-–;:]\s*", text, maxsplit=1)[0].strip()
+    if _is_bureau_head(head) and cleaned:
+        return cleaned
     return head[:80] if head else text[:80]
 
 
@@ -493,6 +670,19 @@ def _catalog_from_free_text(item_text: str) -> Decimal | None:
     if "cartao" in key and "128" in key and "gb" in key:
         return unit_cost_for_family("cartao de memoria 128gb")
     probes = (
+        "kit teclado e mouse",
+        "kit teclado mouse",
+        "teclado mecanico",
+        "teclado sem fio",
+        "teclado",
+        "mouse gamer",
+        "mouse sem fio",
+        "mouse",
+        "webcam full hd",
+        "webcam",
+        "hub usb",
+        "hub",
+        "monitor",
         "cartao de memoria",
         "leitor de cartao",
         "lente 50mm",
@@ -519,6 +709,21 @@ def _normalize_family(raw: str) -> str:
     key = key.replace("-", " ")
     key = _WS.sub(" ", key).strip()
     aliases = {
+        "kit teclado e mouse": "kit teclado e mouse",
+        "kit de teclado": "kit teclado e mouse",
+        "kit teclado": "kit teclado e mouse",
+        "teclados mecanicos": "teclado",
+        "teclado mecanico": "teclado",
+        "teclados": "teclado",
+        "teclado": "teclado",
+        "mouses": "mouse",
+        "mouse": "mouse",
+        "webcams": "webcam",
+        "webcam": "webcam",
+        "hubs usb": "hub",
+        "hub usb": "hub",
+        "hubs": "hub",
+        "hub": "hub",
         "ssds": "ssd",
         "ssd": "ssd",
         "hds": "hd",

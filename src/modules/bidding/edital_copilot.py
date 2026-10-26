@@ -27,6 +27,7 @@ from src.modules.bidding.market_matcher import (
     build_arbitration_panel,
     panel_to_dict,
 )
+from src.modules.bidding.pdf_ingest import PdfIngestResult, ingest_reference_pdf
 from src.modules.bidding.pncp_client import (
     BiddingNotice,
     PncpAttachment,
@@ -53,6 +54,9 @@ class CopilotProcessResult:
     grok_ok: bool = False
     grok_error: str | None = None
     source: str = "live"
+    pdf_analyzed: bool = False
+    pdf_attachment_title: str = ""
+    pdf_error: str | None = None
 
     def to_api_dict(self) -> dict[str, Any]:
         body: dict[str, Any] = {
@@ -65,6 +69,9 @@ class CopilotProcessResult:
             "arbitration": self.arbitration,
             "grok_ok": self.grok_ok,
             "grok_error": self.grok_error,
+            "pdf_analyzed": self.pdf_analyzed,
+            "pdf_attachment_title": self.pdf_attachment_title,
+            "pdf_error": self.pdf_error,
         }
         if self.audit is not None:
             body["audit"] = self.audit.model_dump(mode="json")
@@ -168,6 +175,18 @@ def process_edital_analysis(
     )
     arbitration = panel_to_dict(local_panel)
 
+    # Ingestão obrigatória do TR/Edital PDF para a auditoria Grok.
+    pdf_result: PdfIngestResult = ingest_reference_pdf(
+        attachments,
+        session=getattr(client, "_session", None),
+    )
+    if not pdf_result.ok:
+        LOGGER.info(
+            "copilot.pdf_ingest_miss control=%s error=%s",
+            notice.control_number,
+            pdf_result.error,
+        )
+
     audit: EditalAudit | None = None
     grok_ok = False
     grok_error: str | None = None
@@ -195,6 +214,10 @@ def process_edital_analysis(
                 local_margin_pct=local_panel.estimated_gross_margin_pct,
                 local_cost=local_panel.estimated_acquisition_cost,
                 arbitration_summary=arb_summary,
+                pdf_text=pdf_result.text if pdf_result.analyzed else "",
+                pdf_attachment_title=pdf_result.attachment_title,
+                pdf_analyzed=pdf_result.analyzed,
+                pdf_error=pdf_result.error,
             )
             audit = merge_audit_with_local(
                 audit,
@@ -254,6 +277,9 @@ def process_edital_analysis(
         grok_ok=grok_ok,
         grok_error=grok_error,
         source=source,
+        pdf_analyzed=pdf_result.analyzed,
+        pdf_attachment_title=pdf_result.attachment_title,
+        pdf_error=None if pdf_result.analyzed else pdf_result.error,
     )
 
 

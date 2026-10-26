@@ -1430,27 +1430,36 @@ class PncpOfficialItemsTests(unittest.TestCase):
         items = [
             PncpLotItem(
                 item_number=1,
-                description="MOUSE GAMER OPTICO USB RGB ESPECIAL BOMBEIROS",
+                description=(
+                    "MATERIAL ESPECIAL BOMBEIROS - TIPO: "
+                    "SUPORTE ARTICULADO PARA TABLET USO OPERACIONAL"
+                ),
                 quantity=Decimal("50"),
                 unit_estimate=Decimal("89.90"),
                 line_total=Decimal("4495.00"),
-                short_label="Mouse",
+                short_label="Suporte",
             ),
             PncpLotItem(
                 item_number=2,
-                description="TECLADO MECANICO ABNT2 SWITCH BLUE PERIFERICOS",
+                description=(
+                    "ACESSORIO OPERACIONAL - TIPO: "
+                    "MALETA TERMICA TRANSPORTE AMOSTRAS"
+                ),
                 quantity=Decimal("30"),
                 unit_estimate=Decimal("249.00"),
                 line_total=Decimal("7470.00"),
-                short_label="Teclado",
+                short_label="Maleta",
             ),
             PncpLotItem(
                 item_number=3,
-                description="HUB USB-C MULTIPORTAS DOCK ESTACAO BOMBEIROS",
+                description=(
+                    "FERRAMENTA ESPECIAL - TIPO: "
+                    "ALICATE CRIMPADOR CONECTOR RJ45 PROFISSIONAL"
+                ),
                 quantity=Decimal("10"),
                 unit_estimate=Decimal("399.00"),
                 line_total=Decimal("3990.00"),
-                short_label="Hub",
+                short_label="Alicate",
             ),
         ]
         edital_total = sum(
@@ -1459,7 +1468,7 @@ class PncpOfficialItemsTests(unittest.TestCase):
         )
         notice = BiddingNotice(
             control_number="00161847000158-1-000099/2026",
-            object_text="Aquisição de periféricos — Corpo de Bombeiros",
+            object_text="Aquisição de materiais operacionais — Corpo de Bombeiros",
             estimated_value=edital_total,
             agency_name="CBMMG",
             uf="MG",
