@@ -15,6 +15,7 @@ Quando o catálogo/fornecedores não devolvem cotação unitária, aplica-se o
 
 from __future__ import annotations
 
+import logging
 import re
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Literal
@@ -31,6 +32,8 @@ from src.modules.bidding.market_pricing import (
     unit_cost_for_family,
 )
 from src.modules.bidding.pncp_client import BiddingNotice, PncpLotItem
+
+LOGGER = logging.getLogger("src.modules.bidding.arbitrage_engine")
 
 ViabilityCode = Literal["alta", "media", "risco"]
 CostBasis = Literal["market", "proportional", "none"]
@@ -247,6 +250,12 @@ def isolate_official_items(
             market_unit = quote.unit_price if quote else None
             if market_unit is None and attrs is not None:
                 market_unit = unit_cost_for_family(attrs.product_family)
+            if market_unit is None:
+                LOGGER.info(
+                    "arbitrage.market_quote_miss item=%s query=%s",
+                    item.item_number,
+                    (quote.query_string if quote else body)[:120],
+                )
         market_line = None
         if market_unit is not None and qty_dec > 0:
             market_line = (market_unit * qty_dec).quantize(

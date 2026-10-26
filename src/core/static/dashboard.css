@@ -2818,17 +2818,13 @@ body.view-detail {
   .detail-facts {
     grid-template-columns: 1fr;
   }
-
-  .detail-actions-top {
-    flex-direction: column;
-    align-items: stretch;
-  }
 }
 
 /* —— Detail actions (barra horizontal no topo do dossiê) —— */
 .detail-actions,
 .detail-actions-top {
   display: flex;
+  flex-direction: row;
   flex-wrap: wrap;
   gap: 0.55rem;
   align-items: center;
@@ -2840,13 +2836,33 @@ body.view-detail {
   border-top: 1px solid color-mix(in srgb, var(--edge, #c9c2b8) 65%, transparent);
 }
 
-.detail-actions-top .row-cta {
-  flex: 0 1 auto;
+/* .row-cta global usa width:100% (lista Radar) — na barra do dossiê força auto. */
+.detail-actions-top .row-cta,
+.detail-actions.detail-actions-top .row-cta {
+  width: auto;
+  max-width: none;
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .detail-actions .row-cta.primary,
 .detail-actions-top .row-cta.primary {
-  min-width: 11rem;
+  min-width: 10rem;
+}
+
+@media (max-width: 640px) {
+  .detail-actions-top {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+
+  .detail-actions-top .row-cta {
+    width: auto;
+    flex: 0 1 auto;
+    font-size: 0.72rem;
+    padding: 0.4rem 0.55rem;
+  }
 }
 
 .arb-items-block {

@@ -589,7 +589,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
         mode = self.dashboard_mode
         if mode_param:
             mode = resolve_dashboard_mode(mode_param)
-        # Pintura rápida: metadados + margem preliminar (quotes em /quotes).
+        # Pintura rápida offline-first: só SQLite/índice (quotes em /quotes).
+        # ``live=1`` libera consulta PNCP (background/refresh explícito).
+        live_param = (_first(query, "live", "") or "").strip().casefold()
+        local_only = live_param not in {"1", "true", "yes", "on"}
         quotes_param = (_first(query, "quotes", "") or "").strip().casefold()
         skip_quotes = quotes_param not in {"1", "true", "full", "yes", "on"}
         try:
@@ -601,6 +604,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 data_final=_first(query, "data_final", "") or None,
                 grok_client=self._optional_grok(),
                 skip_market_quotes=skip_quotes,
+                local_only=local_only,
             )
         except (PncpRateLimitError, PncpConnectionError) as exc:
             self._send_json(
@@ -619,7 +623,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self._send_json(detail.model_dump(mode="json"))
 
     def _handle_bid_quotes(self, control: str, query: dict[str, list[str]]) -> None:
-        """Fetch parcial: cotações de mercado + margem recalculada."""
+        """Fetch parcial local: cotações de mercado + margem (sem PNCP)."""
         if not control:
             self._send_json({"error": "control_number ausente"}, status=400)
             return
@@ -630,25 +634,19 @@ class DashboardHandler(BaseHTTPRequestHandler):
         try:
             payload = load_notice_quotes(
                 control,
-                pncp_client=self.pncp_client,
+                pncp_client=None,
                 mode=mode,
                 data_inicial=_first(query, "data_inicial", "") or None,
                 data_final=_first(query, "data_final", "") or None,
                 grok_client=self._optional_grok(),
             )
-        except (PncpRateLimitError, PncpConnectionError) as exc:
-            self._send_json(
-                {"error": str(exc), "source": "live", "ok": False},
-                status=_pncp_failure_status(exc),
-            )
-            return
         except PncpError as exc:
             message = str(exc)
-            if "não encontrado" in message.casefold():
-                status = 404
-            else:
-                status = _pncp_failure_status(exc)
-            self._send_json({"error": message, "ok": False}, status=status)
+            status = 404 if "não encontrado" in message.casefold() else 400
+            self._send_json(
+                {"error": message, "ok": False, "source": "local"},
+                status=status,
+            )
             return
         self._send_json(payload)
 

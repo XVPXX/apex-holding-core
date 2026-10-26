@@ -495,6 +495,9 @@
       els.pncpLink.hidden = true;
     }
     renderArbitration(item.arbitration || null);
+    if (item.pdf_analyzed) {
+      setPdfTrBadge(true, item.pdf_attachment_title || "");
+    }
     syncActionButtons();
   }
 
@@ -648,15 +651,21 @@
 
   async function refreshQuotes(control) {
     if (!control) return;
-    setQuotesStatus("Atualizando cotações de mercado…", "pending");
+    setQuotesStatus("Atualizando cotações de mercado (cache local)…", "pending");
     try {
       const response = await fetch(apiBidsPath(control, "quotes"));
       const payload = await response.json();
       if (!response.ok || payload.ok === false) {
-        setQuotesStatus(
-          payload.error || "Não foi possível atualizar as cotações.",
-          "error"
-        );
+        const msg = payload.error || "Não foi possível atualizar as cotações.";
+        // Não assusta com timeout PNCP — este endpoint é só local.
+        if (/tempo esgotado|consultar o pncp/i.test(msg)) {
+          setQuotesStatus(
+            "Cotações locais indisponíveis para este edital. Reprocesse na Análise.",
+            "error"
+          );
+        } else {
+          setQuotesStatus(msg, "error");
+        }
         return;
       }
       if (payload.arbitration) {
@@ -668,7 +677,7 @@
           "ok"
         );
       } else {
-        setQuotesStatus("Cotações de mercado atualizadas.", "ok");
+        setQuotesStatus("Cotações de mercado atualizadas (local).", "ok");
       }
     } catch (err) {
       setQuotesStatus(err.message || String(err), "error");
@@ -735,32 +744,43 @@
     }
     const fromAnalise = /(?:\?|&)from=analise(?:&|$)/.test(location.search || "");
     const stash = consumeCopilotStash(control);
+
+    // Offline-first: pinta stash do Copiloto imediatamente (zero espera de rede).
+    if (stash && stash.detail) {
+      renderDetail(stash.detail);
+      applyCopilotStash(stash);
+    }
+
     try {
-      // Metadados + margem preliminar (rápido); cotações em background.
+      // API local-only (SQLite/índice) — sem PNCP síncrono.
       const response = await fetch(apiBidsPath(control));
       const payload = await response.json();
       if (!response.ok) {
-        // Fallback: dossiê já processado pelo Copiloto (ainda não no cache de bids).
         if (stash && stash.detail) {
-          renderDetail(stash.detail);
-          applyCopilotStash(stash);
           refreshQuotes(control);
           return;
         }
-        throw new Error(payload.error || `HTTP ${response.status}`);
+        const msg = payload.error || `HTTP ${response.status}`;
+        if (/tempo esgotado|consultar o pncp/i.test(msg)) {
+          throw new Error(
+            "Edital ainda não está no cache local. Processe-o na Análise de Edital."
+          );
+        }
+        throw new Error(msg);
       }
       renderDetail(payload);
+      if (payload.pdf_analyzed) {
+        setPdfTrBadge(true, payload.pdf_attachment_title || "");
+      }
       if (stash) applyCopilotStash(stash);
       else if (fromAnalise && els.backLink) {
         els.backLink.href = "/analise";
         els.backLink.textContent = "← Voltar à Análise de Edital";
       }
-      // Assíncrono: não bloqueia a pintura inicial do dossiê.
+      // Assíncrono: cotações de mercado (catálogo/Serper) sem bloquear a UI.
       refreshQuotes(control);
     } catch (err) {
       if (stash && stash.detail) {
-        renderDetail(stash.detail);
-        applyCopilotStash(stash);
         refreshQuotes(control);
         return;
       }

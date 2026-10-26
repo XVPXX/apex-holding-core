@@ -20,6 +20,7 @@ from src.modules.bidding.dashboard import (
     apply_dashboard_filters,
     clear_notice_index,
     default_date_window,
+    encode_control_path_segment,
     load_dashboard,
     load_notice_detail,
     matches_search,
@@ -1239,6 +1240,16 @@ class DashboardHttpTests(unittest.TestCase):
         # Layout reformado: sem rodapé "Dados complementares" / accordion vertical.
         self.assertNotIn("Dados complementares do edital", html)
         self.assertNotIn("detail-secondary", html)
+        css = (
+            Path(__file__).resolve().parents[1] / "src/core/static/dashboard.css"
+        ).read_text(encoding="utf-8")
+        # Barra de CTAs horizontal: não herda width:100% do .row-cta da lista.
+        self.assertIn(".detail-actions-top .row-cta", css)
+        self.assertRegex(
+            css,
+            r"\.detail-actions-top\s+\.row-cta[\s\S]*?width:\s*auto",
+        )
+        self.assertIn("flex-direction: row", css)
         detail_js = (
             Path(__file__).resolve().parents[1] / "src/core/static/detail.js"
         ).read_text(encoding="utf-8")
@@ -1250,6 +1261,7 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("refreshQuotes", detail_js)
         self.assertIn('apiBidsPath(control, "quotes")', detail_js)
         self.assertIn("prefer_local", detail_js)
+        self.assertIn("cache local", detail_js)
         self.assertIn("Custo Estimado por Proporção de Mercado", detail_js)
         self.assertNotIn("runDispatch", detail_js)
         self.assertIn("arb-items-table", html)
@@ -1655,6 +1667,118 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertFalse(arb.get("quotes_pending"))
         self.assertIsNotNone(arb.get("estimated_acquisition_cost"))
         self.assertIsNotNone(arb.get("estimated_gross_margin_pct"))
+
+    def test_bid_detail_local_only_skips_broken_pncp(self) -> None:
+        """GET /api/bids/:id (padrão) não consulta PNCP — só cache/SQLite."""
+        broken = _BrokenPncp(
+            PncpConnectionError("Tempo esgotado ao consultar o PNCP.")
+        )
+        db_path = Path(self._tmpdir.name) / "offline_detail.sqlite3"
+        prev_db = os.environ.get("APEX_BIDDING_DB_PATH")
+        prev_disable = os.environ.get("APEX_BIDDING_DB_DISABLE")
+        os.environ["APEX_BIDDING_DB_PATH"] = str(db_path)
+        os.environ.pop("APEX_BIDDING_DB_DISABLE", None)
+        reset_engines()
+        control = "00161847000158-1-000119/2026"
+        try:
+            cache = BiddingDbCache(db_path)
+            cache.upsert_notices(
+                [
+                    _notice(
+                        control,
+                        "Aquisição de kit teclado e mouse sem fio e pilha alcalina AA",
+                        value="80000.00",
+                        agency="Pref Offline",
+                        uf="MG",
+                    )
+                ]
+            )
+            cache.save_edital_dossier(
+                control,
+                pdf_text="Prazo de entrega: 10 dias úteis.",
+                pdf_attachment_title="Termo de Referência",
+                pdf_analyzed=True,
+                official_items=[
+                    {
+                        "item_number": 1,
+                        "description": (
+                            "TECLADO PARA INFORMATICA - TIPO: KIT TECLADO E "
+                            "MOUSE SEM FIO MULTIMIDIA ABNT2"
+                        ),
+                        "quantity": "50",
+                        "unit_measure": "UN",
+                        "unit_estimate": "220.00",
+                        "line_total": "11000.00",
+                    },
+                    {
+                        "item_number": 2,
+                        "description": "PILHA ALCALINA AA 1.5V",
+                        "quantity": "1000",
+                        "unit_measure": "UN",
+                        "unit_estimate": "4.50",
+                        "line_total": "4500.00",
+                    },
+                ],
+                arbitration={
+                    "estimated_gross_margin_pct": "30.00",
+                    "estimated_acquisition_cost": "10850.00",
+                    "line_items": [
+                        {
+                            "product_key": "kit teclado e mouse",
+                            "item_number": 1,
+                            "quantity": 50,
+                            "unit_cost": "180.00",
+                            "organ_unit_estimate": "220.00",
+                            "margin_pct": "18.18",
+                            "cost_basis": "market",
+                            "official_description": "KIT TECLADO E MOUSE SEM FIO",
+                        }
+                    ],
+                    "quotes_pending": False,
+                },
+            )
+            segment = encode_control_path_segment(control)
+            status, payload, _ = self._request(
+                f"/api/bids/{segment}",
+                pncp=broken,  # type: ignore[arg-type]
+            )
+            quotes_status, quotes, _ = self._request(
+                f"/api/bids/{segment}/quotes",
+                pncp=broken,  # type: ignore[arg-type]
+            )
+        finally:
+            reset_engines()
+            if prev_db is None:
+                os.environ.pop("APEX_BIDDING_DB_PATH", None)
+            else:
+                os.environ["APEX_BIDDING_DB_PATH"] = prev_db
+            if prev_disable is None:
+                os.environ["APEX_BIDDING_DB_DISABLE"] = "1"
+            else:
+                os.environ["APEX_BIDDING_DB_DISABLE"] = prev_disable
+
+        self.assertEqual(status, 200)
+        assert isinstance(payload, dict)
+        self.assertEqual(payload["control_number"], control)
+        self.assertEqual(payload.get("source"), "sqlite")
+        self.assertTrue(payload.get("pdf_analyzed"))
+        self.assertEqual(broken.calls, 0)
+        self.assertEqual(broken.item_calls, 0)
+        arb = payload.get("arbitration") or {}
+        self.assertGreaterEqual(len(arb.get("line_items") or []), 1)
+        self.assertNotIn(
+            "Tempo esgotado ao consultar o PNCP",
+            json.dumps(payload, ensure_ascii=False),
+        )
+
+        self.assertEqual(quotes_status, 200)
+        assert isinstance(quotes, dict)
+        self.assertTrue(quotes.get("ok"))
+        q_lines = (quotes.get("arbitration") or {}).get("line_items") or []
+        self.assertGreaterEqual(len(q_lines), 2)
+        priced = [row for row in q_lines if row.get("unit_cost") not in (None, "", "0")]
+        self.assertGreaterEqual(len(priced), 2)
+        self.assertEqual(broken.item_calls, 0)
 
     def test_bid_detail_api_not_found(self) -> None:
         status, payload, _ = self._request("/api/bids/MISSING-ID", mode="sim")
