@@ -591,11 +591,19 @@ class DashboardHandler(BaseHTTPRequestHandler):
         mode = self.dashboard_mode
         if mode_param:
             mode = resolve_dashboard_mode(mode_param)
+        force_live_raw = (
+            _first(query, "live", "")
+            or _first(query, "force_live", "")
+            or ""
+        ).strip().casefold()
+        force_live = force_live_raw in {"1", "true", "yes", "on", "live"}
         result = load_dashboard(
             filters,
             pncp_client=self.pncp_client,
             mode=mode,
             grok_client=self._optional_grok(),
+            force_live=force_live,
+            prefer_sqlite=not force_live,
         )
         self._send_json(result.model_dump(mode="json"))
 

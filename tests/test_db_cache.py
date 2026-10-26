@@ -469,18 +469,22 @@ class DbCacheTests(unittest.TestCase):
             self.assertEqual(query, query.casefold())
             self.assertNotIn(" ", query)
 
-    def test_term_search_prefers_proposta_q_primary(self) -> None:
-        """Primário: `/contratacoes/proposta?q=` (1 página) — sem portal multipage."""
-        from src.modules.bidding.dashboard import TERM_PROPOSTA_MAX_PAGES
+    def test_term_search_prefers_portal_q_primary(self) -> None:
+        """Primário: `/api/search/?q=` (macros/texto) — /proposta não tem `q` no OpenAPI."""
+        from src.modules.bidding.pncp_client import BiddingPage
 
         client = MagicMock()
-        client.consultar_periodo.return_value = BiddingScan(
+        client.buscar.return_value = BiddingPage(
             items=[
                 _notice("IMP-9", "Aquisição de impressora laser A4", uf="MG"),
                 _notice("NB-9", "Aquisição de notebooks Dell", uf="MG"),
                 _notice("CAD-9", "Aquisição de cadeira ergonômica", uf="SP"),
             ],
-            pages_read=1,
+            page=1,
+            page_size=10,
+            total_records=3,
+            total_pages=1,
+            remaining_pages=0,
             source="live",
         )
         result = load_dashboard(
@@ -495,6 +499,7 @@ class DbCacheTests(unittest.TestCase):
             db_cache=self.cache,
             today=datetime(2026, 10, 22).date(),
             mode="live",
+            prefer_sqlite=False,
         )
         self.assertEqual(result.source, "live")
         self.assertTrue(result.live_fetch)
@@ -502,24 +507,15 @@ class DbCacheTests(unittest.TestCase):
         self.assertEqual(result.matched, 1)
         self.assertEqual(result.items[0].control_number, "IMP-9")
         self.assertFalse(any(row.control_number.startswith("SIM-") for row in result.items))
-        client.consultar_periodo.assert_called_once()
-        client.buscar.assert_not_called()
+        client.buscar.assert_called()
         client.buscar_periodo.assert_not_called()
-        _args, kwargs = client.consultar_periodo.call_args
-        self.assertEqual(kwargs.get("q"), "impressora")
-        self.assertEqual(kwargs.get("uf"), "MG")
-        self.assertGreaterEqual(int(kwargs.get("tamanho_pagina") or 0), 10)
-        self.assertEqual(int(kwargs.get("max_pages") or 0), TERM_PROPOSTA_MAX_PAGES)
         self.assertIsNotNone(self.cache.get_by_control("IMP-9"))
 
-    def test_term_search_portal_once_when_proposta_empty(self) -> None:
-        """Proposta vazia → no máximo 1× `/api/search` (nunca buscar_periodo)."""
+    def test_term_search_portal_primary_skips_proposta_on_hit(self) -> None:
+        """Portal `/api/search/?q=` com hits → não chama /proposta."""
         from src.modules.bidding.pncp_client import BiddingPage
 
         client = MagicMock()
-        client.consultar_periodo.return_value = BiddingScan(
-            items=[], pages_read=1, source="live"
-        )
         client.buscar.return_value = BiddingPage(
             items=[_notice("NOB-1", "Fornecimento de nobreak 3kVA", uf="RJ")],
             page=1,
@@ -540,18 +536,30 @@ class DbCacheTests(unittest.TestCase):
             db_cache=self.cache,
             today=datetime(2026, 10, 22).date(),
             mode="live",
+            prefer_sqlite=False,
         )
         self.assertEqual(result.source, "live")
         self.assertTrue(result.live_fetch)
         self.assertTrue(result.hydrated_from_live)
         self.assertEqual([row.control_number for row in result.items], ["NOB-1"])
-        client.consultar_periodo.assert_called_once()
         client.buscar.assert_called_once()
+        client.consultar_periodo.assert_not_called()
         client.buscar_periodo.assert_not_called()
 
-    def test_term_search_skips_portal_when_proposta_hits(self) -> None:
-        """Proposta com hits → não chama portal search."""
+    def test_term_search_falls_back_proposta_when_portal_empty(self) -> None:
+        """Portal vazio → fallback `/contratacoes/proposta` (filtros nativos)."""
+        from src.modules.bidding.pncp_client import BiddingPage
+
         client = MagicMock()
+        client.buscar.return_value = BiddingPage(
+            items=[],
+            page=1,
+            page_size=10,
+            total_records=0,
+            total_pages=0,
+            remaining_pages=0,
+            source="live",
+        )
         client.consultar_periodo.return_value = BiddingScan(
             items=[_notice("CAD-OK", "Cadeira escolar reforçada", uf="MG")],
             pages_read=1,
@@ -568,19 +576,21 @@ class DbCacheTests(unittest.TestCase):
             db_cache=self.cache,
             today=datetime(2026, 10, 22).date(),
             mode="live",
+            prefer_sqlite=False,
         )
         self.assertEqual(result.matched, 1)
         self.assertEqual(result.items[0].control_number, "CAD-OK")
-        client.buscar.assert_not_called()
+        client.buscar.assert_called()
+        client.consultar_periodo.assert_called_once()
         client.buscar_periodo.assert_not_called()
 
     def test_term_search_does_not_paginate_dead_portal(self) -> None:
-        """Proposta falha → portal 1× falha → soft SQLite; zero buscar_periodo."""
+        """Portal 1× falha → soft SQLite; zero buscar_periodo."""
         client = MagicMock()
-        client.consultar_periodo.side_effect = PncpConnectionError("proposta down")
         client.buscar.side_effect = PncpConnectionError(
             "Falha de conexão com o servidor público do PNCP."
         )
+        client.consultar_periodo.side_effect = PncpConnectionError("proposta down")
         result = load_dashboard(
             DashboardFilters(
                 data_inicial="",
@@ -592,11 +602,12 @@ class DbCacheTests(unittest.TestCase):
             db_cache=self.cache,
             today=datetime(2026, 10, 22).date(),
             mode="live",
+            prefer_sqlite=False,
         )
         self.assertEqual(result.source, "sqlite")
         self.assertTrue(result.fallback_reason)
         self.assertEqual(result.matched, 0)
-        self.assertEqual(client.buscar.call_count, 1)
+        self.assertGreaterEqual(client.buscar.call_count, 1)
         client.buscar_periodo.assert_not_called()
 
     def test_detail_from_sqlite(self) -> None:

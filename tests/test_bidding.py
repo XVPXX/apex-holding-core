@@ -280,11 +280,13 @@ class PncpClientTests(unittest.TestCase):
         )
         page = PncpClient(session, use_cache=False).consultar_propostas(
             "20261022",
-            q="notebook",
+            q="notebook",  # ignorado no OpenAPI de /proposta
             uf="RJ",
             pagina=2,
             tamanho_pagina=10,
             codigo_modalidade=8,
+            codigo_municipio_ibge=3304557,
+            valor_maximo=20000,
         )
 
         self.assertEqual(session.calls[0]["url"], PROPOSTA_URL)
@@ -293,13 +295,15 @@ class PncpClientTests(unittest.TestCase):
             params,
             {
                 "dataFinal": "20261022",
-                "q": "notebook",
                 "uf": "RJ",
                 "pagina": 2,
                 "tamanhoPagina": 10,
                 "codigoModalidadeContratacao": 8,
+                "codigoMunicipioIbge": 3304557,
+                "valorMaximo": "20000.00",
             },
         )
+        self.assertNotIn("q", params)
         self.assertNotIn("dataInicial", params)
         self.assertEqual(page.items[0].control_number, "123")
         self.assertEqual(page.items[0].estimated_value, Decimal("10.5"))

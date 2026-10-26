@@ -7,7 +7,7 @@ import os
 import threading
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
-from typing import Literal
+from typing import Literal, Sequence
 from urllib.parse import unquote
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -96,15 +96,48 @@ CATEGORY_CHIP_QUERIES: dict[str, str] = {
     "Serviços Gerais": "servicos",
 }
 
-# Quando o usuário só marca interesse (sem termo livre), o live PNCP usa este `q=`
-# em vez de browse UF-only (mais lento e sem foco no chip).
-INTEREST_LIVE_QUERIES: dict[str, str] = {
-    "tecnologia": "informatica",
-    "obra": "pavimentacao",
-    "veiculo": "veiculo",
-    "saude": "medicamento",
-    "servicos": "limpeza",
+# Macros de interesse → termos do `q` textual (API /api/search/; /proposta não tem q).
+# A UI do Radar trata as tags como atalho para estes sinônimos OR.
+INTEREST_Q_MACROS: dict[str, tuple[str, ...]] = {
+    "tecnologia": (
+        "informatica",
+        "computador",
+        "notebook",
+        "software",
+        "licenca",
+        "impressora",
+        "nobreak",
+        "servidor",
+    ),
+    "saude": (
+        "medicamento",
+        "hospitalar",
+        "insumo medico",
+        "correlato",
+    ),
+    "veiculo": (
+        "veiculo",
+        "automovel",
+        "pecas automotivas",
+        "pneu",
+        "manutencao frota",
+    ),
+    "obra": (
+        "reforma",
+        "construcao",
+        "engenharia",
+        "obra civil",
+    ),
+    "servicos": (
+        "prestacao de servicos",
+        "manutencao",
+        "conservacao",
+    ),
 }
+
+PNCP_EMPTY_FILTERS_MSG = (
+    "Nenhum edital encontrado no PNCP para os filtros selecionados"
+)
 
 _SQLITE_BEST_EFFORT_LIMIT = 500
 
@@ -457,6 +490,94 @@ def resolve_live_modality_code(filters: DashboardFilters) -> int | None:
     return None
 
 
+def build_pncp_text_query(
+    interests: Sequence[str] | None,
+    user_search: str = "",
+) -> tuple[str, tuple[str, ...]]:
+    """Monta `q` HTTP + termos locais a partir das tags de interesse.
+
+    Retorna ``(http_q, local_terms)``:
+    - Sem interesse: só o termo digitado.
+    - Com interesse: macro OR (ex.: ``informatica OR notebook OR …``); se houver
+      termo digitado, ele entra na macro e também é o preferencial no fallback.
+    """
+    user = sanitize_search_term(user_search or "")
+    terms: list[str] = []
+    for key in interests or ():
+        cleaned = str(key or "").strip().casefold()
+        if cleaned in ("ti", "tic"):
+            cleaned = "tecnologia"
+        elif cleaned in ("obras",):
+            cleaned = "obra"
+        elif cleaned in ("veiculos", "veículos"):
+            cleaned = "veiculo"
+        elif cleaned in ("saúde",):
+            cleaned = "saude"
+        elif cleaned in ("serviços", "servico", "serviço"):
+            cleaned = "servicos"
+        for syn in INTEREST_Q_MACROS.get(cleaned) or ():
+            if syn not in terms:
+                terms.append(syn)
+    if user and user not in terms:
+        terms.append(user)
+    if not terms:
+        return "", ()
+    if not (interests or ()) and user:
+        return user, (user,)
+    http_q = " OR ".join(terms)
+    return http_q, tuple(terms)
+
+
+def resolve_municipio_ibge(uf: str, municipality: str) -> int | None:
+    """Resolve código IBGE do município (MG completo; demais UFs best-effort)."""
+    from src.modules.bidding.mg_municipalities import fold_name, load_mg_municipalities
+
+    wanted = fold_name(municipality or "")
+    if not wanted:
+        return None
+    code = (uf or "").strip().upper()
+    if code == "MG":
+        try:
+            for row in load_mg_municipalities():
+                if fold_name(str(row.get("name") or "")) == wanted:
+                    ibge = row.get("ibge")
+                    return int(ibge) if ibge is not None else None
+        except Exception as exc:  # pragma: no cover
+            LOGGER.warning("dashboard.municipio_ibge_mg_failed error=%s", exc)
+    return None
+
+
+def matches_interest_macro(
+    notice: BiddingNotice,
+    interests: Sequence[str] | None,
+    *,
+    extra_terms: Sequence[str] | None = None,
+) -> bool:
+    """Match OR dos termos da macro de interesse no objeto (pós-filtro local)."""
+    keys = [str(k).strip().casefold() for k in (interests or ()) if str(k).strip()]
+    terms: list[str] = list(extra_terms or ())
+    for key in keys:
+        if key in ("ti", "tic"):
+            key = "tecnologia"
+        terms.extend(INTEREST_Q_MACROS.get(key) or ())
+    if not terms:
+        return True
+    hay = fold_text(
+        " ".join(
+            part
+            for part in (notice.object_text or "", notice.complementary_info or "")
+            if part
+        )
+    )
+    if not hay:
+        return False
+    for term in terms:
+        needle = fold_text(term).strip()
+        if needle and needle in hay:
+            return True
+    return False
+
+
 def matches_modality(
     notice: BiddingNotice,
     modality: ModalityFilter | str | None,
@@ -783,7 +904,7 @@ def apply_dashboard_filters(
 def _matches_interests(
     notice: BiddingNotice, interests: tuple[str, ...] | list[str] | None
 ) -> bool:
-    """Delega ao motor estrito de tags (descarta concessão/imóvel sob TI etc.)."""
+    """Match por macro OR das tags + exclusão de concessão/imóvel (TI/obra/…)."""
     if not interests:
         return True
     from src.modules.bidding.db_cache import notice_matches_interests
@@ -897,14 +1018,12 @@ def load_dashboard(
     grok_client: GrokClient | None = None,
     db_cache: BiddingDbCache | None = None,
     prefer_sqlite: bool = True,
+    force_live: bool = False,
 ) -> DashboardResult:
-    """Lista avisos: **híbrido** SQLite → PNCP live (1 pág.) → upsert.
+    """Lista avisos: cache SQLite (opcional) → PNCP live nativo → upsert.
 
-    1. Consulta SQLite local com o termo e/ou UF (alvo <50ms).
-    2. Miss / tags zeram o cache / modalidade explícita → PNCP live curto
-       (região/modalidade **sem** tags no HTTP; tags só depois).
-    3. Auto-persist (upsert) dos resultados live no SQLite.
-    4. Falha/timeout PNCP → soft fallback SQLite + `fallback_reason` (HTTP 200).
+    ``force_live=True`` (botão Buscar no PNCP): sempre consulta a API oficial
+    com macros de interesse → ``q``, UF, município IBGE, modalidade e capital.
     """
     import time as _time
 
@@ -914,8 +1033,8 @@ def load_dashboard(
     resolved = resolve_dashboard_mode(
         mode if isinstance(mode, str) or mode is None else str(mode)
     )
-    # Busca nativa `?q=` — não re-filtrar termo em memória (só no caminho live).
-    term_query = bool((filters.search or "").strip())
+    http_q, macro_terms = build_pncp_text_query(filters.interests, filters.search)
+    term_query = bool(http_q)
     if resolved == "sim":
         return _result_from_notices(
             simulated_notices(today=today),
@@ -933,9 +1052,16 @@ def load_dashboard(
 
     cache = db_cache if db_cache is not None else _default_db_cache()
     explicit_modality = modality_code_for(filters.modality) is not None
-    # Modalidade PNCP escolhida → sempre live (cache local é enviesado a
-    # Credenciamento e esconde Pregão/Dispensa reais do portal).
-    if prefer_sqlite and cache is not None and not explicit_modality:
+    # Capital (valorMin/Max) e modalidade nativos: ir ao PNCP, não ao cache limitado.
+    native_capital = filters.min_value is not None or filters.max_value is not None
+    use_sqlite = (
+        prefer_sqlite
+        and not force_live
+        and cache is not None
+        and not explicit_modality
+        and not native_capital
+    )
+    if use_sqlite:
         try:
             notices = cache.query(
                 search=filters.search or "",
@@ -946,7 +1072,6 @@ def load_dashboard(
             LOGGER.warning("dashboard.sqlite_unavailable error=%s", exc)
             notices = []
         if notices:
-            # Região primeiro (sem tags); tags só na montagem do resultado.
             local_result = _result_from_notices(
                 notices,
                 filters,
@@ -962,70 +1087,15 @@ def load_dashboard(
                 hydrated_from_live=False,
                 live_modality_code=None,
             )
-            # Só produto: cache local é enviesado a Credenciamento. Browse
-            # nacional (sem termo) ou cache fino → Pregão Eletrônico no PNCP.
             produto_needs_live = filters.offer_kind == "produto" and (
                 not (filters.search or "").strip()
                 or local_result.matched < _PRODUTO_CACHE_THIN_FLOOR
             )
-            # Tags zeraram o pool regional do cache → sobe ao PNCP live,
-            # EXCETO quando o teto de capital é o único bloqueio (há matches
-            # do interesse acima do teto): aí devolvemos aviso claro, sem
-            # queimar timeout no PNCP UF-only.
             interests_blocked = (
                 bool(filters.interests)
                 and local_result.matched == 0
                 and (local_result.api_item_count or 0) > 0
             )
-            capital_blocks_interest = False
-            interest_above_cap = 0
-            if (
-                interests_blocked
-                and (filters.max_value is not None or filters.min_value is not None)
-            ):
-                uncapped = _result_from_notices(
-                    notices,
-                    filters.model_copy(update={"max_value": None, "min_value": None}),
-                    today=today,
-                    source="sqlite",
-                    mode=resolved,
-                    pages_read=0,
-                    truncated=False,
-                    local_search=True,
-                    grok_client=grok_client,
-                    live_fetch=False,
-                    hydrated_from_live=False,
-                )
-                interest_above_cap = int(uncapped.matched or 0)
-                capital_blocks_interest = interest_above_cap > 0
-            if capital_blocks_interest:
-                cap_label = (
-                    f"R$ {filters.max_value:,.2f}".replace(",", "X")
-                    .replace(".", ",")
-                    .replace("X", ".")
-                    if filters.max_value is not None
-                    else "faixa de capital"
-                )
-                reason = (
-                    f"Nenhum edital para o interesse selecionado até {cap_label}. "
-                    f"Há {interest_above_cap} edital(is) compatível(is) acima do "
-                    "teto de capital — aumente ou remova o limite para ver."
-                )
-                LOGGER.info(
-                    "dashboard.capital_blocks_interest matched_above=%s "
-                    "max_value=%s interests=%s elapsed_ms=%.0f",
-                    interest_above_cap,
-                    filters.max_value,
-                    list(filters.interests or ()),
-                    (_time.monotonic() - wall_start) * 1000.0,
-                )
-                return local_result.model_copy(
-                    update={
-                        "filter_empty_reason": reason,
-                        "fallback_reason": None,
-                        "live_fetch": False,
-                    }
-                )
             if not produto_needs_live and not interests_blocked:
                 LOGGER.info(
                     "dashboard.sqlite_hit matched=%s api_pool=%s interests=%s "
@@ -1037,28 +1107,21 @@ def load_dashboard(
                 )
                 return local_result
             LOGGER.info(
-                "dashboard.escalating_live reason=%s matched=%s search=%r",
+                "dashboard.escalating_live reason=%s matched=%s q=%r",
                 "produto" if produto_needs_live else "interests_empty",
                 local_result.matched,
-                (filters.search or "")[:40],
+                http_q[:80],
             )
-        # 0 itens no SQLite / produto fino / tags vazias → live imediato.
 
     client = pncp_client or PncpClient(use_cache=True)
-    # Sem termo livre + interesse: injeta q= do chip (evita browse UF-only lento).
-    live_filters = filters
-    if not (filters.search or "").strip() and filters.interests:
-        chip_q = INTEREST_LIVE_QUERIES.get(filters.interests[0])
-        if chip_q:
-            live_filters = filters.model_copy(update={"search": chip_q})
-            LOGGER.info(
-                "dashboard.interest_live_query interests=%s q=%s",
-                list(filters.interests),
-                chip_q,
-            )
-    # live / auto / cache: falha PNCP → SQLite soft (nunca SIM).
     try:
-        scan = _fetch_scan(client, live_filters, today=today)
+        scan = _fetch_scan(
+            client,
+            filters,
+            today=today,
+            http_q=http_q,
+            macro_terms=macro_terms,
+        )
     except (PncpRateLimitError, PncpConnectionError, PncpError) as exc:
         LOGGER.warning(
             "dashboard.pncp_failure mode=%s soft_sqlite_fallback error=%s "
@@ -1067,6 +1130,25 @@ def load_dashboard(
             exc,
             (_time.monotonic() - wall_start) * 1000.0,
         )
+        if force_live:
+            # Buscar no PNCP: não mascarar com cache — aviso claro e loading off.
+            empty = _result_from_notices(
+                [],
+                filters,
+                today=today,
+                source="live",
+                mode=resolved,
+                pages_read=0,
+                truncated=False,
+                local_search=False,
+                grok_client=grok_client,
+                fallback_reason=str(exc),
+                live_fetch=True,
+                hydrated_from_live=False,
+            )
+            return empty.model_copy(
+                update={"filter_empty_reason": PNCP_EMPTY_FILTERS_MSG}
+            )
         return _soft_sqlite_fallback_result(
             cache,
             filters,
@@ -1076,7 +1158,6 @@ def load_dashboard(
             live_error=exc,
         )
     hydrated = False
-    # Popula SQLite para as próximas leituras instantâneas.
     if cache is not None and scan.items:
         try:
             cache.upsert_notices(scan.items)
@@ -1084,21 +1165,27 @@ def load_dashboard(
         except Exception as exc:  # pragma: no cover
             LOGGER.warning("dashboard.sqlite_upsert_failed error=%s", exc)
     source: DataSource = _map_scan_source(scan.source)
+    # Live já veio do `q`/macros: não re-filtra o termo digitado; tags/capital sim.
     result = _result_from_scan(
         scan,
         filters,
         today=today,
         source=source,
         mode=resolved,
-        local_search=not term_query,
+        local_search=False,
         grok_client=grok_client,
         live_fetch=True,
         hydrated_from_live=hydrated,
     )
+    if result.matched == 0 and not result.filter_empty_reason:
+        result = result.model_copy(
+            update={"filter_empty_reason": PNCP_EMPTY_FILTERS_MSG}
+        )
     LOGGER.info(
-        "dashboard.live_done source=%s api_items=%s matched=%s interest_matched=%s "
-        "pages=%s interests=%s elapsed_ms=%.0f filter_empty=%s",
+        "dashboard.live_done source=%s q=%r api_items=%s matched=%s "
+        "interest_matched=%s pages=%s interests=%s elapsed_ms=%.0f filter_empty=%s",
         source,
+        http_q[:120],
         result.api_item_count,
         result.matched,
         result.interest_matched_count,
@@ -1343,165 +1430,143 @@ def _fetch_scan(
     filters: DashboardFilters,
     *,
     today: date | None = None,
+    http_q: str = "",
+    macro_terms: tuple[str, ...] = (),
 ) -> BiddingScan:
-    """Termo → **proposta `q=` primeiro**; portal search só como 2ª via (1 página).
+    """Live nativo alinhado à UI/OpenAPI do PNCP.
 
-    Com termo (hybrid live miss):
-    1. Primário: `/v1/contratacoes/proposta?q=&uf?&dataFinal=` (`tamanhoPagina` ≥ 10,
-       ≤`TERM_PROPOSTA_MAX_PAGES`=1) + match local no objeto/órgão — hidrata SQLite
-       sem gastar o budget em `/api/search`.
-    2. Secundário opcional: **uma** chamada a `/api/search` (`buscar`, não
-       `buscar_periodo`). Se conexão/vazio → **não** pagina o portal morto.
-    Sem fallback SIM em live.
-
-    UF sem keyword: **1 página** live (`LIVE_PROPOSTA_MAX_PAGES`) — sync worker
-    continua usando `PROPOSTA_MAX_PAGES` fora deste caminho.
-    Multi-UF: requisições paralelas (1 página/UF), merge local.
-    Tags/interesses **não** entram no HTTP — só no pós-filtro.
+    - Texto / tags → ``q`` em ``/api/search/`` (macros OR; fallback termo a termo).
+    - ``/contratacoes/proposta``: ``uf``, ``codigoMunicipioIbge``,
+      ``codigoModalidadeContratacao``, ``valorMinimo``/``valorMaximo``.
     """
     import time as _time
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
-    query = sanitize_search_term(filters.search)
-    # PNCP HTTP aceita 1 UF; multi-UF → paralelo por UF (não dump nacional).
+    if not http_q and not macro_terms:
+        http_q, macro_terms = build_pncp_text_query(filters.interests, filters.search)
+
     uf_filter = _normalize_filter_ufs(filters.uf or "")
     uf_parts = [p for p in uf_filter.split(",") if p] if uf_filter else []
-    if len(uf_parts) == 1:
-        uf = uf_parts[0]
-    elif len(uf_parts) > 1:
-        uf = ""  # multi tratado abaixo
-    else:
-        uf = ""
+    uf = uf_parts[0] if len(uf_parts) == 1 else ""
     data_final = filters.data_final or proposta_http_data_final(today=today)
-    page_size = max(int(filters.tamanho_pagina or MIN_PAGE_SIZE), MIN_PAGE_SIZE)
-    # Cap de payload: 10–20 itens (MIN=10); nunca estourar o budget do Radar.
-    page_size = min(page_size, 20)
+    page_size = min(
+        max(int(filters.tamanho_pagina or MIN_PAGE_SIZE), MIN_PAGE_SIZE),
+        20,
+    )
     codigo_modalidade = resolve_live_modality_code(filters)
+    municipio_ibge = resolve_municipio_ibge(uf or (uf_parts[0] if uf_parts else ""), filters.municipality)
+    valor_min = filters.min_value
+    valor_max = filters.max_value
     started = _time.monotonic()
 
-    def _one_uf_periodo(target_uf: str | None) -> BiddingScan:
-        return client.consultar_periodo(
-            data_final,
-            q=query or "",
-            uf=target_uf or None,
-            tamanho_pagina=page_size,
-            data_inicial=filters.data_inicial or None,
-            max_pages=LIVE_PROPOSTA_MAX_PAGES,
-            codigo_modalidade=codigo_modalidade,
-        )
+    LOGGER.info(
+        "dashboard.pncp_native_params q=%r uf=%s municipio_ibge=%s modalidade=%s "
+        "valor_min=%s valor_max=%s interests=%s",
+        http_q[:160],
+        uf or ",".join(uf_parts) or "",
+        municipio_ibge,
+        codigo_modalidade,
+        valor_min,
+        valor_max,
+        list(filters.interests or ()),
+    )
 
-    if query:
-        proposta_error: BaseException | None = None
-        scan = BiddingScan(items=[], pages_read=0, source="live")
-        try:
-            if len(uf_parts) > 1:
-                # Paralelo por UF + termo (1 página cada).
-                merged: list[BiddingNotice] = []
-                pages = 0
-                sources: set[str] = set()
-                with ThreadPoolExecutor(max_workers=min(4, len(uf_parts))) as pool:
-                    futures = {
-                        pool.submit(_one_uf_periodo, part): part for part in uf_parts
-                    }
-                    for fut in as_completed(futures):
-                        part_scan = fut.result()
-                        merged.extend(part_scan.items)
-                        pages += part_scan.pages_read
-                        sources.add(part_scan.source)
-                matched = [
-                    notice for notice in merged if matches_search(notice, query)
-                ]
-                if filters.status == "active":
-                    matched = filter_active_notices(matched, today=today)
-                elif filters.status == "closed":
-                    matched = [
-                        notice
-                        for notice in matched
-                        if not is_active(notice, today=today)
-                    ]
-                scan = BiddingScan(
-                    items=matched,
-                    truncated=False,
-                    pages_read=pages,
-                    source=(
-                        "cache"
-                        if sources == {"cache"}
-                        else ("mixed" if len(sources) > 1 else next(iter(sources), "live"))
-                    ),
-                    total_records=len(matched),
-                )
-            else:
-                scan = _proposta_term_scan(
+    def _proposta_kwargs(target_uf: str | None) -> dict:
+        return {
+            "uf": target_uf or None,
+            "tamanho_pagina": page_size,
+            "data_inicial": filters.data_inicial or None,
+            "max_pages": LIVE_PROPOSTA_MAX_PAGES,
+            "codigo_modalidade": codigo_modalidade,
+            "codigo_municipio_ibge": municipio_ibge,
+            "valor_minimo": valor_min,
+            "valor_maximo": valor_max,
+        }
+
+    # 1) Texto/interesse → portal /api/search/ (única rota oficial com `q`).
+    if http_q or macro_terms:
+        portal_terms = [http_q] if http_q else []
+        # Fallback estável: primeiras macros individuais (portal costuma rejeitar OR).
+        for term in macro_terms[:4]:
+            if term and term not in portal_terms:
+                portal_terms.append(term)
+        merged: list[BiddingNotice] = []
+        pages = 0
+        sources: set[str] = set()
+        seen: set[str] = set()
+        last_error: BaseException | None = None
+        for term in portal_terms[:4]:
+            try:
+                portal = _portal_term_once(
                     client,
-                    query=query,
-                    uf=uf or None,
-                    data_final=data_final,
-                    data_inicial=filters.data_inicial or None,
+                    query=term,
+                    uf=uf or (uf_parts[0] if len(uf_parts) == 1 else None),
                     tamanho_pagina=page_size,
                     status=filters.status,
                     today=today,
-                    max_pages=TERM_PROPOSTA_MAX_PAGES,
-                    codigo_modalidade=codigo_modalidade,
                 )
+            except (PncpRateLimitError, PncpConnectionError, PncpError) as exc:
+                last_error = exc
+                LOGGER.warning(
+                    "dashboard.portal_term_failed q=%s uf=%s error=%s",
+                    term,
+                    uf or "",
+                    exc,
+                )
+                continue
+            pages += portal.pages_read
+            sources.add(portal.source)
+            for notice in portal.items:
+                if notice.control_number in seen:
+                    continue
+                # Pós-filtro OR das macros (+ ban concessão/imóvel nas tags TI/…).
+                if filters.interests:
+                    if not _matches_interests(notice, filters.interests):
+                        continue
+                elif macro_terms and not matches_interest_macro(
+                    notice, None, extra_terms=macro_terms
+                ):
+                    continue
+                seen.add(notice.control_number)
+                merged.append(notice)
+            if merged:
+                break  # 1ª leva útil basta para o Radar (≤5s)
+        if merged:
             LOGGER.info(
-                "dashboard.proposta_term_scan q=%s uf=%s api_items=%s pages=%s "
-                "elapsed_ms=%.0f",
-                query,
-                ",".join(uf_parts) if uf_parts else uf or "",
-                len(scan.items),
-                scan.pages_read,
+                "dashboard.portal_macro_hit q=%r api_items=%s pages=%s elapsed_ms=%.0f",
+                http_q[:80],
+                len(merged),
+                pages,
                 (_time.monotonic() - started) * 1000.0,
             )
-            if scan.items:
-                return scan
-            LOGGER.info(
-                "dashboard.proposta_term_empty try_portal_once q=%s uf=%s",
-                query,
-                uf or "",
+            return BiddingScan(
+                items=merged,
+                truncated=False,
+                pages_read=max(1, pages),
+                source=(
+                    "cache"
+                    if sources == {"cache"}
+                    else ("mixed" if len(sources) > 1 else next(iter(sources), "live"))
+                ),
+                total_records=len(merged),
             )
-        except (PncpRateLimitError, PncpConnectionError, PncpError) as exc:
-            proposta_error = exc
-            LOGGER.warning(
-                "dashboard.proposta_term_failed try_portal_once q=%s uf=%s error=%s",
-                query,
-                uf or "",
-                exc,
-            )
-        # Secundário: no máximo 1 página do portal — nunca buscar_periodo (evita
-        # connection_fallback_cache pagina 2/3… queimando o timeout).
-        try:
-            portal = _portal_term_once(
-                client,
-                query=query,
-                uf=uf or (uf_parts[0] if len(uf_parts) == 1 else None),
-                tamanho_pagina=page_size,
-                status=filters.status,
-                today=today,
-            )
-            LOGGER.info(
-                "dashboard.portal_term_once q=%s uf=%s api_items=%s elapsed_ms=%.0f",
-                query,
-                uf or "",
-                len(portal.items),
-                (_time.monotonic() - started) * 1000.0,
-            )
-            if portal.items:
-                return portal
-            if proposta_error is not None:
-                raise proposta_error
-            return scan if scan.pages_read else portal
-        except (PncpRateLimitError, PncpConnectionError, PncpError) as portal_exc:
-            if proposta_error is not None:
-                raise portal_exc from proposta_error
-            raise
+        LOGGER.info(
+            "dashboard.portal_macro_empty fallback_proposta q=%r error=%s",
+            http_q[:80],
+            last_error,
+        )
 
-    # UF-only / multi-UF / browse sem termo: 1 página live (paralelo se multi).
-    if len(uf_parts) > 1:
+    # 2) /contratacoes/proposta com filtros nativos (sem q).
+    def _one_uf(target_uf: str | None) -> BiddingScan:
+        return client.consultar_periodo(data_final, **_proposta_kwargs(target_uf))
+
+    targets = uf_parts if uf_parts else [uf or None]
+    if len(targets) > 1:
         merged_items: list[BiddingNotice] = []
         pages_read = 0
         sources_m: set[str] = set()
-        with ThreadPoolExecutor(max_workers=min(4, len(uf_parts))) as pool:
-            futures = {pool.submit(_one_uf_periodo, part): part for part in uf_parts}
+        with ThreadPoolExecutor(max_workers=min(4, len(targets))) as pool:
+            futures = {pool.submit(_one_uf, part): part for part in targets}
             for fut in as_completed(futures):
                 part = futures[fut]
                 try:
@@ -1515,8 +1580,8 @@ def _fetch_scan(
                 pages_read += part_scan.pages_read
                 sources_m.add(part_scan.source)
         LOGGER.info(
-            "dashboard.multi_uf_scan ufs=%s api_items=%s pages=%s elapsed_ms=%.0f",
-            ",".join(uf_parts),
+            "dashboard.proposta_native_multi ufs=%s api_items=%s pages=%s elapsed_ms=%.0f",
+            ",".join(str(t) for t in targets),
             len(merged_items),
             pages_read,
             (_time.monotonic() - started) * 1000.0,
@@ -1533,18 +1598,20 @@ def _fetch_scan(
             total_records=len(merged_items),
         )
 
-    scan = client.consultar_periodo(
-        data_final,
-        q="",
-        uf=uf or None,
-        tamanho_pagina=page_size,
-        data_inicial=filters.data_inicial or None,
-        max_pages=LIVE_PROPOSTA_MAX_PAGES,
-        codigo_modalidade=codigo_modalidade,
-    )
+    scan = _one_uf(targets[0] if targets else None)
+    # Se veio de macro textual, restringe localmente (com ban concessão/imóvel).
+    if filters.interests:
+        scan = BiddingScan(
+            items=[n for n in scan.items if _matches_interests(n, filters.interests)],
+            truncated=scan.truncated,
+            pages_read=scan.pages_read,
+            source=scan.source,
+            total_records=len(scan.items),
+        )
     LOGGER.info(
-        "dashboard.uf_only_scan uf=%s api_items=%s pages=%s elapsed_ms=%.0f",
-        uf or "BR",
+        "dashboard.proposta_native_scan uf=%s ibge=%s api_items=%s pages=%s elapsed_ms=%.0f",
+        targets[0] if targets else "BR",
+        municipio_ibge,
         len(scan.items),
         scan.pages_read,
         (_time.monotonic() - started) * 1000.0,
@@ -1627,9 +1694,14 @@ def _portal_term_once(
         uf or "",
         len(matched),
     )
+    remaining = getattr(page, "remaining_pages", 0) or 0
+    try:
+        truncated = int(remaining) > 0
+    except (TypeError, ValueError):
+        truncated = False
     return BiddingScan(
         items=matched,
-        truncated=page.remaining_pages > 0,
+        truncated=truncated,
         pages_read=1,
         source=page.source if page.source in ("live", "cache", "mixed") else "live",
         total_records=len(matched),

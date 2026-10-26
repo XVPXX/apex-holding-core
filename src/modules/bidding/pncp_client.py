@@ -311,6 +311,15 @@ def _payload_item_count(body: dict | list) -> int:
     return 0
 
 
+def _pncp_money_param(value: float | int | str) -> str:
+    """Serializa capital para query param PNCP (ponto decimal, sem milhar)."""
+    text = str(value).strip().replace(" ", "").replace(",", ".")
+    try:
+        return f"{float(text):.2f}"
+    except ValueError:
+        return text
+
+
 def compute_backoff_seconds(
     attempt: int,
     *,
@@ -526,11 +535,16 @@ class PncpClient:
         pagina: int = 1,
         tamanho_pagina: int = MIN_PAGE_SIZE,
         codigo_modalidade: int | None = None,
+        codigo_municipio_ibge: int | None = None,
+        valor_minimo: float | int | str | None = None,
+        valor_maximo: float | int | str | None = None,
     ) -> BiddingPage:
         """Busca uma página em `/v1/contratacoes/proposta`.
 
-        Envia somente `dataFinal`, `uf` e `q` (mais paginação). **Não** envia
-        `dataInicial` — a API pública rejeita com HTTP 400 e esvazia buscas.
+        OpenAPI oficial: `dataFinal`, `uf`, `codigoModalidadeContratacao`,
+        `codigoMunicipioIbge`, paginação. `q` textual **não** existe nesta rota
+        (vai para `/api/search/`). `valorMinimo`/`valorMaximo` são enviados quando
+        informados (UI nativa); a consulta ainda refiltra localmente.
         """
         params = self._proposta_params(
             data_final,
@@ -539,6 +553,9 @@ class PncpClient:
             pagina=pagina,
             tamanho_pagina=tamanho_pagina,
             codigo_modalidade=codigo_modalidade,
+            codigo_municipio_ibge=codigo_municipio_ibge,
+            valor_minimo=valor_minimo,
+            valor_maximo=valor_maximo,
         )
         payload, source = self._get(PROPOSTA_URL, params)
         if payload is None:
@@ -560,6 +577,9 @@ class PncpClient:
         uf: str | None = None,
         tamanho_pagina: int = MIN_PAGE_SIZE,
         codigo_modalidade: int | None = None,
+        codigo_municipio_ibge: int | None = None,
+        valor_minimo: float | int | str | None = None,
+        valor_maximo: float | int | str | None = None,
         # Compat: data_inicial é ignorada no HTTP (mantida só para call sites legados).
         data_inicial: str | None = None,
         max_pages: int | None = None,
@@ -570,6 +590,7 @@ class PncpClient:
         avisos ativos por UF/termo sem loop infinito na API pública.
         """
         _ = data_inicial  # legado / filtro local no orquestrador — não vai ao PNCP
+        _ = q  # `q` não existe no OpenAPI de /proposta — busca textual via /api/search/
         page_cap = self._max_pages if max_pages is None else max(1, int(max_pages))
         # Radar live (cap ≤ LIVE): orçamento curto; sync worker (cap alto): sem budget.
         walk_budget = (
@@ -579,21 +600,25 @@ class PncpClient:
         )
         first = self.consultar_propostas(
             data_final,
-            q=q,
             uf=uf,
             pagina=1,
             tamanho_pagina=tamanho_pagina,
             codigo_modalidade=codigo_modalidade,
+            codigo_municipio_ibge=codigo_municipio_ibge,
+            valor_minimo=valor_minimo,
+            valor_maximo=valor_maximo,
         )
         return self._walk_pages(
             first,
             fetch_page=lambda pagina: self.consultar_propostas(
                 data_final,
-                q=q,
                 uf=uf,
                 pagina=pagina,
                 tamanho_pagina=tamanho_pagina,
                 codigo_modalidade=codigo_modalidade,
+                codigo_municipio_ibge=codigo_municipio_ibge,
+                valor_minimo=valor_minimo,
+                valor_maximo=valor_maximo,
             ),
             max_pages=page_cap,
             budget_seconds=walk_budget,
@@ -786,16 +811,22 @@ class PncpClient:
         self,
         data_final: str,
         *,
-        q: str,
+        q: str = "",
         uf: str | None,
         pagina: int,
         tamanho_pagina: int,
         codigo_modalidade: int | None,
+        codigo_municipio_ibge: int | None = None,
+        valor_minimo: float | int | str | None = None,
+        valor_maximo: float | int | str | None = None,
     ) -> dict[str, str | int]:
-        """Params HTTP de `/contratacoes/proposta`: dataFinal + uf + q (+ paginação).
+        """Params HTTP alinhados ao OpenAPI de `/contratacoes/proposta`.
 
-        `dataInicial` é omitida de propósito — causa 400 no PNCP.
+        Nativos efetivos: `dataFinal`, `uf`, `codigoModalidadeContratacao`,
+        `codigoMunicipioIbge`, paginação. `valorMinimo`/`valorMaximo` seguem a
+        UI do portal quando informados. `q` não é enviado (rota sem suporte).
         """
+        _ = q
         final = format_pncp_date(data_final)
         self._validate_pagination(pagina, tamanho_pagina)
         params: dict[str, str | int] = {
@@ -803,14 +834,17 @@ class PncpClient:
             "pagina": pagina,
             "tamanhoPagina": tamanho_pagina,
         }
-        query = (q or "").strip()
-        if query:
-            params["q"] = query
         cleaned_uf = normalize_uf(uf)
         if cleaned_uf:
             params["uf"] = cleaned_uf
         if codigo_modalidade is not None:
-            params["codigoModalidadeContratacao"] = codigo_modalidade
+            params["codigoModalidadeContratacao"] = int(codigo_modalidade)
+        if codigo_municipio_ibge is not None:
+            params["codigoMunicipioIbge"] = int(codigo_municipio_ibge)
+        if valor_minimo is not None and str(valor_minimo).strip() != "":
+            params["valorMinimo"] = _pncp_money_param(valor_minimo)
+        if valor_maximo is not None and str(valor_maximo).strip() != "":
+            params["valorMaximo"] = _pncp_money_param(valor_maximo)
         return params
 
     def _search_params(

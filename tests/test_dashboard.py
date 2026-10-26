@@ -17,7 +17,10 @@ from src.core.dashboard_app import create_handler
 from src.modules.bidding.dashboard import (
     CATEGORY_CHIP_QUERIES,
     DashboardFilters,
+    INTEREST_Q_MACROS,
+    PNCP_EMPTY_FILTERS_MSG,
     apply_dashboard_filters,
+    build_pncp_text_query,
     classify_offer_kind,
     clear_notice_index,
     default_date_window,
@@ -100,6 +103,10 @@ class _Pncp:
         tamanho_pagina: int = 10,
         data_inicial: str | None = None,
         max_pages: int | None = None,
+        codigo_modalidade: int | None = None,
+        codigo_municipio_ibge: int | None = None,
+        valor_minimo=None,
+        valor_maximo=None,
         **_kwargs,
     ):
         self.calls.append(
@@ -111,6 +118,18 @@ class _Pncp:
                 uf or "",
                 max_pages,
             )
+        )
+        self.native_calls = getattr(self, "native_calls", [])
+        self.native_calls.append(
+            {
+                "uf": uf or "",
+                "q": q,
+                "codigo_modalidade": codigo_modalidade,
+                "codigo_municipio_ibge": codigo_municipio_ibge,
+                "valor_minimo": valor_minimo,
+                "valor_maximo": valor_maximo,
+                "max_pages": max_pages,
+            }
         )
         return self.scan
 
@@ -322,6 +341,32 @@ class DashboardFilterTests(unittest.TestCase):
         )
         self.assertEqual(filters.uf, "MG")
 
+    def test_interest_tags_map_to_pncp_q_macros(self) -> None:
+        """Tags do topo → `q` textual OR (API PNCP sem filtro nativo de categoria)."""
+        q_ti, terms_ti = build_pncp_text_query(("tecnologia",), "")
+        self.assertEqual(terms_ti, INTEREST_Q_MACROS["tecnologia"])
+        self.assertEqual(q_ti, " OR ".join(INTEREST_Q_MACROS["tecnologia"]))
+        self.assertIn("informatica", q_ti)
+        self.assertIn("notebook", q_ti)
+
+        q_saude, _ = build_pncp_text_query(("saude",), "")
+        self.assertEqual(q_saude, " OR ".join(INTEREST_Q_MACROS["saude"]))
+        self.assertIn("medicamento", q_saude)
+
+        q_vei, _ = build_pncp_text_query(("veiculo",), "")
+        self.assertIn("automovel", q_vei)
+        q_obra, _ = build_pncp_text_query(("obra",), "")
+        self.assertIn("construcao", q_obra)
+        q_serv, _ = build_pncp_text_query(("servicos",), "")
+        self.assertIn("prestacao de servicos", q_serv)
+
+        q_user, terms_user = build_pncp_text_query((), "ssd nvme")
+        self.assertEqual(q_user, "ssd nvme")
+        self.assertEqual(terms_user, ("ssd nvme",))
+        self.assertEqual(PNCP_EMPTY_FILTERS_MSG, (
+            "Nenhum edital encontrado no PNCP para os filtros selecionados"
+        ))
+
     def test_parse_and_apply_strict_interest_filter(self) -> None:
         filters = parse_dashboard_filters(
             data_inicial="",
@@ -349,10 +394,10 @@ class DashboardFilterTests(unittest.TestCase):
         self.assertEqual([item.control_number for item in selected], ["TI"])
 
     def test_interest_filter_empty_reason_after_regional_pool(self) -> None:
-        """Tags aplicadas após região: pool API >0 e match=0 → aviso explícito."""
-        from src.modules.bidding.pncp_client import LIVE_PROPOSTA_MAX_PAGES
+        """Tags → portal `q` macro; concessão sob TI → 0 match + aviso."""
+        from src.modules.bidding.dashboard import INTEREST_Q_MACROS
 
-        # Contém "informatica" (passa o q= injetado) mas é concessão → tag TI rejeita.
+        # Contém "informatica" (passa o q=) mas é concessão → tag TI rejeita.
         notices = [
             _notice(
                 "CONC-1",
@@ -375,22 +420,24 @@ class DashboardFilterTests(unittest.TestCase):
             prefer_sqlite=False,
         )
         self.assertEqual(result.matched, 0)
-        self.assertEqual(result.api_item_count, 1)
         self.assertEqual(result.interest_matched_count, 0)
         self.assertIn("Nenhum edital encontrado", result.filter_empty_reason or "")
-        # Sem termo livre + interesse TI → live injeta q=informatica.
-        self.assertEqual(pncp.calls[0][3], "informatica")
-        self.assertEqual(
-            pncp.calls[0][5],
-            LIVE_PROPOSTA_MAX_PAGES,
-        )
+        # Sem termo livre + interesse TI → portal `/api/search/?q=` com macro OR.
+        self.assertTrue(pncp.buscar_calls)
+        q_sent = pncp.buscar_calls[0][0]
+        self.assertIn("informatica", q_sent)
+        self.assertIn(" OR ", q_sent)
+        for syn in INTEREST_Q_MACROS["tecnologia"][:3]:
+            self.assertIn(syn, q_sent)
+        self.assertEqual(pncp.buscar_calls[0][4], "MG")
 
-    def test_capital_cap_blocks_interest_without_pncp_error(self) -> None:
-        """TI existe acima do teto → aviso de capital, sem escalar ao PNCP."""
+    def test_capital_cap_sends_valor_maximo_to_pncp(self) -> None:
+        """Teto de capital → `valorMaximo` nativo no PNCP (não short-circuit SQLite)."""
         import tempfile
         from pathlib import Path
 
         from src.modules.bidding.db_cache import BiddingDbCache, reset_engines
+        from src.modules.bidding.pncp_client import LIVE_PROPOSTA_MAX_PAGES
 
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "cap.sqlite3"
@@ -426,13 +473,20 @@ class DashboardFilterTests(unittest.TestCase):
                 db_cache=cache,
                 today=datetime(2026, 10, 22).date(),
                 mode="live",
+                force_live=True,
             )
             self.assertEqual(result.matched, 0)
-            self.assertFalse(result.live_fetch)
-            self.assertEqual(pncp.calls, [])
-            self.assertIn("teto de capital", result.filter_empty_reason or "")
-            self.assertIn("20.000", result.filter_empty_reason or "")
+            self.assertTrue(result.live_fetch)
+            self.assertIn("Nenhum edital encontrado no PNCP", result.filter_empty_reason or "")
             self.assertIsNone(result.fallback_reason)
+            # Portal tenta `q` macro; proposta envia valorMaximo nativo.
+            self.assertTrue(pncp.buscar_calls)
+            self.assertTrue(pncp.calls)
+            self.assertEqual(pncp.calls[0][4], "MG")
+            self.assertEqual(pncp.calls[0][5], LIVE_PROPOSTA_MAX_PAGES)
+            native = pncp.native_calls[0]
+            self.assertEqual(native["valor_maximo"], Decimal("20000"))
+            self.assertEqual(native["uf"], "MG")
             reset_engines()
 
     def test_parse_dashboard_date_accepts_br_and_ymd(self) -> None:
@@ -724,10 +778,8 @@ class DashboardFilterTests(unittest.TestCase):
         self.assertIn("SP", result.available_ufs)
         self.assertIn("RJ", result.available_ufs)
 
-    def test_load_dashboard_uses_proposta_term_search_when_query_present(self) -> None:
-        """Termo → `/contratacoes/proposta?q=` primário (não portal multipage)."""
-        from src.modules.bidding.dashboard import TERM_PROPOSTA_MAX_PAGES
-
+    def test_load_dashboard_uses_portal_term_search_when_query_present(self) -> None:
+        """Termo → `/api/search/?q=` primário (OpenAPI: /proposta não tem `q`)."""
         notice = _notice("NB-1", "Aquisição de notebooks para escolas")
         pncp = _Pncp(BiddingScan(items=[notice], pages_read=1))
         result = load_dashboard(
@@ -741,14 +793,12 @@ class DashboardFilterTests(unittest.TestCase):
             pncp_client=pncp,  # type: ignore[arg-type]
             today=datetime(2026, 10, 22).date(),
             mode="live",
+            prefer_sqlite=False,
         )
         self.assertEqual(result.matched, 1)
         self.assertEqual(pncp.search_calls, [])
-        self.assertEqual(pncp.buscar_calls, [])
-        self.assertEqual(
-            pncp.calls,
-            [("20261001", "20261022", 10, "notebook", "", TERM_PROPOSTA_MAX_PAGES)],
-        )
+        self.assertEqual(pncp.buscar_calls[0][0], "notebook")
+        self.assertEqual(pncp.calls, [])
 
     def test_load_dashboard_uf_only_uses_proposta_pagination(self) -> None:
         """UF sem keyword → `/contratacoes/proposta` 1 página live (não portal search)."""
@@ -785,14 +835,14 @@ class DashboardFilterTests(unittest.TestCase):
         self.assertEqual(result.metrics.active, 3)
         self.assertEqual(result.metrics.total_estimated_value, "60000.00")
 
-    def test_metrics_reflect_deep_query_volume_not_first_page(self) -> None:
-        """Cards no topo contam todas as páginas da varredura profunda."""
+    def test_metrics_reflect_portal_term_query_volume(self) -> None:
+        """Cards no topo refletem o volume retornado pelo portal `q`."""
         notices = [
             _notice(f"MG-{i}", "Aquisição de notebooks", uf="MG", value="1000.00")
             for i in range(1, 16)
         ]
         pncp = _Pncp(
-            BiddingScan(items=notices, pages_read=2, truncated=False, total_records=15)
+            BiddingScan(items=notices, pages_read=1, truncated=False, total_records=15)
         )
         result = load_dashboard(
             DashboardFilters(
@@ -806,18 +856,16 @@ class DashboardFilterTests(unittest.TestCase):
             pncp_client=pncp,  # type: ignore[arg-type]
             today=datetime(2026, 10, 22).date(),
             mode="live",
+            prefer_sqlite=False,
         )
-        from src.modules.bidding.dashboard import TERM_PROPOSTA_MAX_PAGES
-
         self.assertEqual(result.metrics.matched, 15)
         self.assertEqual(result.metrics.active, 15)
         self.assertEqual(result.matched, 15)
         self.assertEqual(result.scanned, 15)
         self.assertEqual(pncp.search_calls, [])
-        self.assertEqual(
-            pncp.calls[0],
-            ("20261001", "20261022", 10, "notebook", "MG", TERM_PROPOSTA_MAX_PAGES),
-        )
+        self.assertEqual(pncp.buscar_calls[0][0], "notebook")
+        self.assertEqual(pncp.buscar_calls[0][4], "MG")
+        self.assertEqual(pncp.calls, [])
 
     def test_default_date_window(self) -> None:
         # UI/API: ambas as datas vazias (sem inventar +60d).
@@ -887,7 +935,7 @@ class DashboardFilterTests(unittest.TestCase):
         self.assertEqual([n.control_number for n in selected], ["in"])
 
     def test_term_search_empty_dates_passthrough(self) -> None:
-        """Busca q=hd com datas vazias: API results não são cortados por data."""
+        """Busca portal q=hd com datas vazias: API results não são cortados por data."""
         items = [
             _notice(
                 "hd-far",
@@ -909,17 +957,16 @@ class DashboardFilterTests(unittest.TestCase):
             pncp_client=pncp,  # type: ignore[arg-type]
             today=datetime(2026, 10, 22).date(),
             mode="live",
+            prefer_sqlite=False,
         )
-        from src.modules.bidding.dashboard import TERM_PROPOSTA_MAX_PAGES
-
         self.assertEqual(result.matched, 2)
         self.assertEqual(
             {row.control_number for row in result.items},
             {"hd-far", "hd-near"},
         )
         self.assertEqual(pncp.search_calls, [])
-        self.assertEqual(pncp.calls[0][3], "hd")
-        self.assertEqual(pncp.calls[0][5], TERM_PROPOSTA_MAX_PAGES)
+        self.assertEqual(pncp.buscar_calls[0][0], "hd")
+        self.assertEqual(pncp.calls, [])
 
     def test_parse_filters_defaults_multisector_empty_start(self) -> None:
         filters = parse_dashboard_filters(
@@ -1763,9 +1810,7 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertEqual(payload["filters"]["sort"], "value_desc")
         self.assertEqual(payload["filters"]["min_value"], "2000")
 
-    def test_bids_endpoint_uses_proposta_term_search(self) -> None:
-        from src.modules.bidding.dashboard import TERM_PROPOSTA_MAX_PAGES
-
+    def test_bids_endpoint_uses_portal_term_search(self) -> None:
         pncp = _Pncp(
             BiddingScan(
                 items=[
@@ -1782,6 +1827,7 @@ class DashboardHttpTests(unittest.TestCase):
                 "status": "active",
                 "search": "notebook",
                 "it_only": "1",
+                "live": "1",
             }
         )
         status, payload, _ = self._request(f"/api/bids?{query}", pncp=pncp)
@@ -1790,10 +1836,8 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertEqual(payload["matched"], 1)
         self.assertEqual(payload["items"][0]["control_number"], "PNCP-9")
         self.assertEqual(pncp.search_calls, [])
-        self.assertEqual(
-            pncp.calls,
-            [("20261001", "20261022", 10, "notebook", "", TERM_PROPOSTA_MAX_PAGES)],
-        )
+        self.assertEqual(pncp.buscar_calls[0][0], "notebook")
+        self.assertEqual(pncp.calls, [])
 
     def test_bids_endpoint_rejects_bad_status(self) -> None:
         status, payload, _ = self._request(

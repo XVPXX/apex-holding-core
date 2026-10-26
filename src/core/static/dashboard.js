@@ -2387,6 +2387,8 @@
     if (modality && modality !== "all") params.set("modality", modality);
     const interests = readInterests();
     if (interests.length) params.set("interests", interests.join(","));
+    // Botão "Buscar no PNCP" → sempre live nativo (macros q + filtros oficiais).
+    params.set("live", "1");
 
     try {
       const response = await fetch(`/api/bids?${params.toString()}`, { signal });
@@ -2436,14 +2438,18 @@
       setSummary(
         `${payload.matched || lastItems.length} resultado(s)${live}${modalityHint}${truncated}${poolSuffix}${emptyFilter}`
       );
-      if (payload.filter_empty_reason && !(lastItems && lastItems.length)) {
+      if (!(lastItems && lastItems.length)) {
+        const emptyMsg =
+          payload.filter_empty_reason ||
+          "Nenhum edital encontrado no PNCP para os filtros selecionados";
         if (els.body) {
           els.body.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">${escapeHtml(
-            payload.filter_empty_reason
+            emptyMsg
           )}</td></tr>`;
         }
-        // Preferir explicação de filtro (capital/interesse) ao aviso de PNCP.
-        showRadarSoft(payload.filter_empty_reason);
+        if (payload.filter_empty_reason || payload.live_fetch) {
+          showRadarSoft(emptyMsg);
+        }
       } else if (payload.fallback_reason) {
         const soft =
           /timeout|indispon|sqlite|cache|PNCP/i.test(
