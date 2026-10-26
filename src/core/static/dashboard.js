@@ -79,6 +79,14 @@
     servicos: "Serviços Gerais",
   };
 
+  /** Path do dossiê: troca `/` do ano por `@` (evita %2F quebrado em proxies). */
+  function biddingPath(control) {
+    const cleaned = String(control || "")
+      .trim()
+      .replaceAll("/", "@");
+    return `/bidding/${cleaned}`;
+  }
+
   const DEFAULT_ALERT_RULES = {
     enabled: true,
     margin_threshold_pct: 20,
@@ -860,7 +868,7 @@
       estimated_value: item.estimated_value,
       proposal_close_at: item.proposal_close_at || "",
       status: item.status || "active",
-      detail_path: item.detail_path || `/bidding/${encodeURIComponent(control)}`,
+      detail_path: item.detail_path || biddingPath(control),
       low_logistics_cost: !!item.low_logistics_cost,
       logistics_badge: item.logistics_badge || "",
       distance_km: item.distance_km != null ? item.distance_km : null,
@@ -970,7 +978,7 @@
       detail_path:
         source.detail_path ||
         prev.detail_path ||
-        `/bidding/${encodeURIComponent(control)}`,
+        biddingPath(control),
     };
     pipelineCache[control] = entry;
     fetch("/api/pipeline", {
@@ -1214,7 +1222,7 @@
   function rowActionsHtml(item, favs, variant) {
     const control = item.control_number || "";
     const path =
-      item.detail_path || `/bidding/${encodeURIComponent(control)}`;
+      item.detail_path || biddingPath(control);
     const starred = favs.has(control);
     const inPipe = isInPipeline(control);
     // Stacked cluster: primary Abrir, secondary Favoritar / Pipeline.
@@ -1235,7 +1243,7 @@
   function rowHtml(item, favs, variant) {
     const control = item.control_number || "";
     const path =
-      item.detail_path || `/bidding/${encodeURIComponent(control)}`;
+      item.detail_path || biddingPath(control);
     const statusClass = item.status === "active" ? "active" : "closed";
     const statusLabel = item.status === "active" ? "Ativa" : "Encerrada";
     const summary = item.executive_summary || "—";
@@ -1324,7 +1332,7 @@
         .map((entry) => {
           const control = entry.control_number || "";
           const path =
-            entry.detail_path || `/bidding/${encodeURIComponent(control)}`;
+            entry.detail_path || biddingPath(control);
           const stageIdx = PIPELINE_STAGES.indexOf(stage);
           const forward = PIPELINE_STAGES.slice(stageIdx + 1, stageIdx + 3);
           const back =
@@ -1539,7 +1547,7 @@
             const control = row.control_number || "";
             const path =
               row.detail_path ||
-              `/bidding/${encodeURIComponent(control)}`;
+              biddingPath(control);
             const place =
               [row.municipality, row.uf].filter(Boolean).join(" · ") || "—";
             const agency = row.agency_name || "Órgão não informado";
@@ -1714,6 +1722,12 @@
       });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok || !payload.ok) {
+        if (response.status === 404) {
+          throw new Error(
+            "API do Copiloto indisponível neste servidor (rota /api/analise/process). " +
+              "Reinicie o dashboard com o código atualizado da branch do Copiloto."
+          );
+        }
         throw new Error(
           payload.error || `Falha ao processar edital (HTTP ${response.status}).`
         );
@@ -1742,7 +1756,7 @@
       }
       const path =
         payload.detail_path ||
-        `/bidding/${encodeURIComponent(payload.control_number || "")}`;
+        biddingPath(payload.control_number || "");
       window.location.assign(`${path}?from=analise`);
     } catch (err) {
       if (errorEl) {
