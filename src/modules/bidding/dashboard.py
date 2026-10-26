@@ -35,6 +35,7 @@ from src.modules.bidding.pncp_client import (
     edital_public_url_for_control,
     filter_active_notices,
     parse_control_number,
+    parse_pncp_reference,
     sanitize_search_term,
     simulated_notices,
     window_bounds,
@@ -178,6 +179,11 @@ class NoticeDetail(BaseModel):
     distance_km: float | None = None
     low_logistics_cost: bool = False
     logistics_badge: str = ""
+    # Metadados do dossiê SQLite (PDF TR) — pintura offline-first.
+    pdf_analyzed: bool = False
+    pdf_attachment_title: str = ""
+    pdf_error: str | None = None
+    dossier_source: str = ""
 
 
 def notice_status(notice: BiddingNotice, *, today: date | None = None) -> StatusFilter:
@@ -290,10 +296,26 @@ def sort_notices(
     return items
 
 
-def detail_path_for(control_number: str) -> str:
+def encode_control_path_segment(control_number: str) -> str:
+    """Codifica o número de controle para path HTTP.
+
+    O controle PNCP contém ``/`` (ano). ``%2F`` no path é rejeitado/decodificado
+    por vários proxies — trocamos ``/`` por ``@`` (seguro em path).
+    """
     from urllib.parse import quote
 
-    return f"/bidding/{quote(control_number or '', safe='')}"
+    cleaned = (control_number or "").strip().replace("/", "@")
+    return quote(cleaned, safe="@")
+
+
+def decode_control_path_segment(raw: str) -> str:
+    """Inverso de ``encode_control_path_segment``."""
+    text = unquote((raw or "").strip())
+    return text.replace("@", "/")
+
+
+def detail_path_for(control_number: str) -> str:
+    return f"/bidding/{encode_control_path_segment(control_number)}"
 
 
 def remember_notices(notices: list[BiddingNotice]) -> None:
@@ -368,19 +390,62 @@ def serialize_notice_detail(
     arbitration: ArbitrationPanel | None = None,
     official_items: list[PncpLotItem] | tuple[PncpLotItem, ...] | None = None,
     pncp_client: PncpClient | None = None,
+    skip_market_quotes: bool = True,
+    allow_pncp_items: bool = True,
+    db_cache: BiddingDbCache | None = None,
+    prefer_dossier_arbitration: bool = True,
 ) -> NoticeDetail:
+    """Serializa o dossiê.
+
+    Por padrão ``skip_market_quotes=True``: metadados + margem preliminar
+    (fallback 70%) pintam na hora; o cliente busca cotações em
+    ``/api/bids/<id>/quotes``.
+
+    Com ``allow_pncp_items=False`` (offline-first), itens vêm só do SQLite —
+    nunca chama a API pública do PNCP nesta pintura.
+    """
     status = notice_status(notice, today=today)
     value: str | None = None
     if notice.estimated_value is not None:
         value = f"{notice.estimated_value:.2f}"
     summary = summarize_object(notice.object_text, grok_client=grok_client)
+
+    cache = db_cache if db_cache is not None else _default_db_cache()
+    dossier = _safe_dossier(cache, notice.control_number)
+    dossier_source = "sqlite" if dossier else ""
+
     items = official_items
     if items is None and arbitration is None:
-        items = _load_official_items(notice.control_number, pncp_client=pncp_client)
-    panel = arbitration or build_arbitration_panel(
-        notice,
-        official_items=items,
-    )
+        items = _load_official_items(
+            notice.control_number,
+            pncp_client=pncp_client if allow_pncp_items else None,
+            db_cache=cache,
+            allow_pncp=allow_pncp_items,
+            dossier=dossier,
+        )
+
+    panel_dict: dict | None = None
+    if arbitration is not None:
+        panel_dict = panel_to_dict(arbitration)
+    elif (
+        prefer_dossier_arbitration
+        and skip_market_quotes
+        and isinstance(dossier, dict)
+        and isinstance(dossier.get("arbitration"), dict)
+        and (dossier["arbitration"].get("line_items") or [])
+    ):
+        # Pintura instantânea com arbitragem já gravada pelo Copiloto/quotes.
+        panel_dict = dict(dossier["arbitration"])
+        panel_dict["quotes_pending"] = True
+        dossier_source = "sqlite"
+    else:
+        panel = build_arbitration_panel(
+            notice,
+            official_items=items,
+            skip_market_quotes=skip_market_quotes,
+        )
+        panel_dict = panel_to_dict(panel)
+
     logistics = logistics_fields_for_notice(
         municipality=notice.municipality,
         agency_name=notice.agency_name,
@@ -392,6 +457,11 @@ def serialize_notice_detail(
     edital_url = edital_public_url_for_control(notice.control_number)
     if edital_url:
         source_url = edital_url
+
+    pdf_analyzed = bool(dossier.get("pdf_analyzed")) if dossier else False
+    pdf_title = str(dossier.get("pdf_attachment_title") or "") if dossier else ""
+    pdf_error = dossier.get("pdf_error") if dossier else None
+
     return NoticeDetail(
         control_number=notice.control_number,
         executive_summary=summary.text,
@@ -413,19 +483,70 @@ def serialize_notice_detail(
         matched_terms=notice.matched_terms,
         detail_path=detail_path_for(notice.control_number),
         source=source,
-        arbitration=panel_to_dict(panel),
+        arbitration=panel_dict or {},
         distance_km=logistics["distance_km"],  # type: ignore[arg-type]
         low_logistics_cost=bool(logistics["low_logistics_cost"]),
         logistics_badge=str(logistics["logistics_badge"] or ""),
+        pdf_analyzed=pdf_analyzed,
+        pdf_attachment_title=pdf_title,
+        pdf_error=str(pdf_error) if pdf_error else None,
+        dossier_source=dossier_source,
     )
+
+
+def _safe_dossier(
+    cache: BiddingDbCache | None, control_number: str
+) -> dict | None:
+    if cache is None:
+        return None
+    try:
+        return cache.get_edital_dossier(control_number)
+    except Exception as exc:  # pragma: no cover
+        LOGGER.debug(
+            "dashboard.dossier_read_skip control=%s error=%s",
+            control_number,
+            exc,
+        )
+        return None
+
+
+def _items_from_dossier(dossier: dict | None) -> list[PncpLotItem] | None:
+    if not dossier:
+        return None
+    raw_items = dossier.get("official_items") or []
+    if not isinstance(raw_items, list) or not raw_items:
+        return None
+    try:
+        parsed = [
+            PncpLotItem.model_validate(row)
+            for row in raw_items
+            if isinstance(row, dict)
+        ]
+    except Exception as exc:  # pragma: no cover
+        LOGGER.debug("dashboard.dossier_items_invalid error=%s", exc)
+        return None
+    return parsed or None
 
 
 def _load_official_items(
     control_number: str,
     *,
     pncp_client: PncpClient | None = None,
+    db_cache: BiddingDbCache | None = None,
+    allow_pncp: bool = True,
+    dossier: dict | None = None,
 ) -> list[PncpLotItem] | None:
-    """Busca itens oficiais PNCP; falha graciosa (None) se controle inválido/rede."""
+    """Itens oficiais: dossiê SQLite primeiro; PNCP só se ``allow_pncp`` e faltar."""
+    cache = db_cache if db_cache is not None else _default_db_cache()
+    if dossier is None:
+        dossier = _safe_dossier(cache, control_number)
+    local_items = _items_from_dossier(dossier)
+    if local_items:
+        return local_items
+
+    if not allow_pncp:
+        return None
+
     if parse_control_number(control_number) is None:
         return None
     client = pncp_client or PncpClient(use_cache=True)
@@ -818,25 +939,41 @@ def load_notice_detail(
     data_final: str | None = None,
     grok_client: GrokClient | None = None,
     db_cache: BiddingDbCache | None = None,
+    skip_market_quotes: bool = True,
+    local_only: bool = False,
 ) -> NoticeDetail:
-    """Resolve um edital pelo número de controle para a página de detalhe."""
+    """Resolve um edital pelo número de controle para a página de detalhe.
+
+    ``skip_market_quotes`` default True — pintura rápida com margem preliminar.
+    ``local_only=True`` (padrão da API de dossiê): lê índice/SQLite/dossiê e
+    **nunca** chama o PNCP — evita «Tempo esgotado ao consultar o PNCP».
+    """
     key = unquote((control_number or "").strip())
     if not key:
         raise PncpError("control_number é obrigatório.")
 
-    client = pncp_client or PncpClient(use_cache=True)
+    cache = db_cache if db_cache is not None else _default_db_cache()
+    allow_pncp = not local_only
+
+    def _serialize_local(
+        notice: BiddingNotice, *, source: DataSource
+    ) -> NoticeDetail:
+        return serialize_notice_detail(
+            notice,
+            today=today,
+            source=source,
+            grok_client=grok_client,
+            pncp_client=pncp_client if allow_pncp else None,
+            skip_market_quotes=skip_market_quotes,
+            allow_pncp_items=allow_pncp,
+            db_cache=cache,
+            prefer_dossier_arbitration=True,
+        )
 
     indexed = get_indexed_notice(key)
     if indexed is not None:
-        return serialize_notice_detail(
-            indexed,
-            today=today,
-            source="cache",
-            grok_client=grok_client,
-            pncp_client=client,
-        )
+        return _serialize_local(indexed, source="cache")
 
-    cache = db_cache if db_cache is not None else _default_db_cache()
     if cache is not None:
         try:
             cached = cache.get_by_control(key)
@@ -844,13 +981,7 @@ def load_notice_detail(
             LOGGER.warning("dashboard.sqlite_detail_failed error=%s", exc)
             cached = None
         if cached is not None:
-            return serialize_notice_detail(
-                cached,
-                today=today,
-                source="sqlite",
-                grok_client=grok_client,
-                pncp_client=client,
-            )
+            return _serialize_local(cached, source="sqlite")
 
     filters = DashboardFilters(
         data_inicial=(data_inicial or "").strip(),
@@ -873,13 +1004,50 @@ def load_notice_detail(
                     today=today,
                     source="sim",
                     grok_client=grok_client,
-                    pncp_client=client,
+                    pncp_client=None,
                     official_items=None,
+                    skip_market_quotes=skip_market_quotes,
+                    allow_pncp_items=False,
+                    db_cache=cache,
                 )
-        if resolved == "sim":
+        if resolved == "sim" or local_only:
             raise PncpError(f"Edital não encontrado: {key}")
 
+    if local_only:
+        raise PncpError(
+            f"Edital não encontrado no cache local: {key}. "
+            "Processe-o na Análise de Edital ou aguarde a sincronização."
+        )
+
+    client = pncp_client or PncpClient(use_cache=True)
     try:
+        # Caminho direto do Copiloto: compra oficial com fallback /api/search.
+        if parse_control_number(key) is not None or parse_pncp_reference(key) is not None:
+            try:
+                direct = client.resolver_contratacao(key)
+                remember_notices([direct])
+                if cache is not None:
+                    try:
+                        cache.upsert_notices([direct])
+                    except Exception as exc:  # pragma: no cover
+                        LOGGER.debug("dashboard.detail_upsert_skip error=%s", exc)
+                return serialize_notice_detail(
+                    direct,
+                    today=today,
+                    source="live",
+                    grok_client=grok_client,
+                    pncp_client=client,
+                    skip_market_quotes=skip_market_quotes,
+                    allow_pncp_items=True,
+                    db_cache=cache,
+                )
+            except PncpError as exc:
+                LOGGER.info(
+                    "dashboard.detail_resolver_miss control=%s error=%s",
+                    key,
+                    exc,
+                )
+
         # Busca nativa pelo próprio número de controle (só q — sem datas no HTTP).
         scan = client.buscar_periodo(
             sanitize_search_term(key),
@@ -896,6 +1064,9 @@ def load_notice_detail(
                     source=_map_scan_source(scan.source),
                     grok_client=grok_client,
                     pncp_client=client,
+                    skip_market_quotes=skip_market_quotes,
+                    allow_pncp_items=True,
+                    db_cache=cache,
                 )
         # Fallback: consulta proposta (somente dataFinal no HTTP; sem dataInicial).
         # Horizonte sintético só no HTTP quando o usuário não informou data.
@@ -914,6 +1085,9 @@ def load_notice_detail(
                     source=_map_scan_source(scan.source),
                     grok_client=grok_client,
                     pncp_client=client,
+                    skip_market_quotes=skip_market_quotes,
+                    allow_pncp_items=True,
+                    db_cache=cache,
                 )
     except (PncpRateLimitError, PncpConnectionError, PncpError) as exc:
         # live/auto/cache: sem swap para sim. Só mode=sim ou chave SIM-* acima.
@@ -926,6 +1100,104 @@ def load_notice_detail(
         raise
 
     raise PncpError(f"Edital não encontrado: {key}")
+
+
+def _resolve_notice_local(
+    control_number: str,
+    *,
+    db_cache: BiddingDbCache | None = None,
+    today: date | None = None,
+    mode: DashboardMode | str | None = None,
+) -> BiddingNotice | None:
+    """Resolve notice só de índice/SQLite/SIM — sem rede."""
+    key = unquote((control_number or "").strip())
+    if not key:
+        return None
+    indexed = get_indexed_notice(key)
+    if indexed is not None:
+        return indexed
+    cache = db_cache if db_cache is not None else _default_db_cache()
+    if cache is not None:
+        try:
+            cached = cache.get_by_control(key)
+        except Exception:  # pragma: no cover
+            cached = None
+        if cached is not None:
+            return cached
+    resolved = resolve_dashboard_mode(
+        mode if isinstance(mode, str) or mode is None else str(mode)
+    )
+    if resolved == "sim" or key.startswith("SIM-"):
+        for notice in simulated_notices(today=today):
+            if notice.control_number == key:
+                return notice
+    return None
+
+
+def load_notice_quotes(
+    control_number: str,
+    *,
+    pncp_client: PncpClient | None = None,
+    today: date | None = None,
+    mode: DashboardMode | str | None = None,
+    data_inicial: str | None = None,
+    data_final: str | None = None,
+    grok_client: GrokClient | None = None,
+    db_cache: BiddingDbCache | None = None,
+) -> dict:
+    """Cotações de mercado locais (fetch parcial assíncrono do dossiê).
+
+    Offline-first: resolve o edital e os itens oficiais só do cache/SQLite,
+    aplica ``market_pricing`` (catálogo/Serper) e grava a arbitragem no dossiê.
+    Não chama o PNCP — evita timeout na atualização de R$ Mercado.
+    """
+    del pncp_client, data_inicial, data_final  # API estável; rede intencionalmente off.
+    cache = db_cache if db_cache is not None else _default_db_cache()
+    notice = _resolve_notice_local(
+        control_number, db_cache=cache, today=today, mode=mode
+    )
+    if notice is None:
+        raise PncpError(
+            f"Edital não encontrado no cache local: {control_number}. "
+            "Sem consulta ao PNCP neste endpoint."
+        )
+
+    dossier = _safe_dossier(cache, notice.control_number)
+    items = _items_from_dossier(dossier)
+    panel = build_arbitration_panel(
+        notice,
+        official_items=items,
+        skip_market_quotes=False,
+    )
+    arbitration = panel_to_dict(panel)
+
+    # Persiste arbitragem recalculada para a próxima pintura instantânea.
+    if cache is not None:
+        try:
+            cache.save_edital_dossier(
+                notice.control_number,
+                official_items=(
+                    [item.model_dump(mode="json") for item in items]
+                    if items
+                    else None
+                ),
+                arbitration=arbitration,
+            )
+        except Exception as exc:  # pragma: no cover
+            LOGGER.debug("dashboard.quotes_dossier_persist_skip error=%s", exc)
+
+    return {
+        "ok": True,
+        "control_number": notice.control_number,
+        "quotes_ready": True,
+        "quotes_pending": bool(arbitration.get("quotes_pending")),
+        "has_proportional_estimates": bool(
+            arbitration.get("has_proportional_estimates")
+        ),
+        "arbitration": arbitration,
+        "source": "sqlite" if dossier or cache else "cache",
+        "dossier_source": "sqlite" if dossier else "local",
+    }
 
 
 def _pncp_search_status(status: StatusFilter) -> str:

@@ -188,6 +188,25 @@ class PipelineCardRow(Base):
     )
 
 
+class EditalDossierRow(Base):
+    """Dossiê do Copiloto: PDF TR + itens + arbitragem (evita PNCP síncrono)."""
+
+    __tablename__ = "edital_dossiers"
+
+    control_number: Mapped[str] = mapped_column(String(128), primary_key=True)
+    pdf_text: Mapped[str] = mapped_column(Text, default="")
+    pdf_attachment_title: Mapped[str] = mapped_column(String(512), default="")
+    pdf_analyzed: Mapped[str] = mapped_column(String(8), default="0")
+    pdf_error: Mapped[str] = mapped_column(Text, default="")
+    official_items_json: Mapped[str] = mapped_column(Text, default="[]")
+    arbitration_json: Mapped[str] = mapped_column(Text, default="{}")
+    audit_json: Mapped[str] = mapped_column(Text, default="{}")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(BRASILIA),
+    )
+
+
 def default_db_path() -> Path:
     """Resolve o caminho do SQLite: `APEX_BIDDING_DB_PATH` ou `var/bidding_cache.sqlite3`."""
     configured = (os.getenv(DB_PATH_ENV) or "").strip()
@@ -354,6 +373,85 @@ class BiddingDbCache:
             if row is None:
                 return None
             return _row_to_notice(row)
+
+    def save_edital_dossier(
+        self,
+        control_number: str,
+        *,
+        pdf_text: str = "",
+        pdf_attachment_title: str = "",
+        pdf_analyzed: bool = False,
+        pdf_error: str | None = None,
+        official_items: list[dict[str, Any]] | None = None,
+        arbitration: dict[str, Any] | None = None,
+        audit: dict[str, Any] | None = None,
+    ) -> None:
+        """Persiste dossiê do Copiloto para auditorias offline/locais."""
+        key = (control_number or "").strip()
+        if not key:
+            return
+        now = datetime.now(BRASILIA)
+        with self.session() as session:
+            row = session.get(EditalDossierRow, key)
+            if row is None:
+                row = EditalDossierRow(control_number=key)
+                session.add(row)
+            if pdf_text:
+                row.pdf_text = pdf_text
+            if pdf_attachment_title:
+                row.pdf_attachment_title = pdf_attachment_title
+            row.pdf_analyzed = "1" if pdf_analyzed else "0"
+            if pdf_error is not None:
+                row.pdf_error = pdf_error or ""
+            if official_items is not None:
+                row.official_items_json = json.dumps(
+                    official_items, ensure_ascii=False, default=str
+                )
+            if arbitration is not None:
+                row.arbitration_json = json.dumps(
+                    arbitration, ensure_ascii=False, default=str
+                )
+            if audit is not None:
+                row.audit_json = json.dumps(audit, ensure_ascii=False, default=str)
+            row.updated_at = now
+            session.commit()
+
+    def get_edital_dossier(self, control_number: str) -> dict[str, Any] | None:
+        """Lê dossiê local (PDF/itens/arbitragem) sem chamar o PNCP."""
+        key = (control_number or "").strip()
+        if not key:
+            return None
+        with self.session() as session:
+            row = session.get(EditalDossierRow, key)
+            if row is None:
+                return None
+            try:
+                items = json.loads(row.official_items_json or "[]")
+            except (TypeError, ValueError):
+                items = []
+            try:
+                arbitration = json.loads(row.arbitration_json or "{}")
+            except (TypeError, ValueError):
+                arbitration = {}
+            try:
+                audit = json.loads(row.audit_json or "{}")
+            except (TypeError, ValueError):
+                audit = {}
+            return {
+                "control_number": row.control_number,
+                "pdf_text": row.pdf_text or "",
+                "pdf_attachment_title": row.pdf_attachment_title or "",
+                "pdf_analyzed": (row.pdf_analyzed or "0") == "1",
+                "pdf_error": row.pdf_error or None,
+                "official_items": items if isinstance(items, list) else [],
+                "arbitration": arbitration if isinstance(arbitration, dict) else {},
+                "audit": audit if isinstance(audit, dict) else {},
+                "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+            }
+
+    # Alias usado pelo Copiloto.
+    def save_grok_audit(self, control_number: str, audit: dict[str, Any]) -> None:
+        self.save_edital_dossier(control_number, audit=audit)
 
     def list_all(self, *, limit: int | None = None) -> list[BiddingNotice]:
         with self.session() as session:

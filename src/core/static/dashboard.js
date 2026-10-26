@@ -79,6 +79,14 @@
     servicos: "Serviços Gerais",
   };
 
+  /** Path do dossiê: troca `/` do ano por `@` (evita %2F quebrado em proxies). */
+  function biddingPath(control) {
+    const cleaned = String(control || "")
+      .trim()
+      .replaceAll("/", "@");
+    return `/bidding/${cleaned}`;
+  }
+
   const DEFAULT_ALERT_RULES = {
     enabled: true,
     margin_threshold_pct: 20,
@@ -860,7 +868,7 @@
       estimated_value: item.estimated_value,
       proposal_close_at: item.proposal_close_at || "",
       status: item.status || "active",
-      detail_path: item.detail_path || `/bidding/${encodeURIComponent(control)}`,
+      detail_path: item.detail_path || biddingPath(control),
       low_logistics_cost: !!item.low_logistics_cost,
       logistics_badge: item.logistics_badge || "",
       distance_km: item.distance_km != null ? item.distance_km : null,
@@ -970,7 +978,7 @@
       detail_path:
         source.detail_path ||
         prev.detail_path ||
-        `/bidding/${encodeURIComponent(control)}`,
+        biddingPath(control),
     };
     pipelineCache[control] = entry;
     fetch("/api/pipeline", {
@@ -1214,7 +1222,7 @@
   function rowActionsHtml(item, favs, variant) {
     const control = item.control_number || "";
     const path =
-      item.detail_path || `/bidding/${encodeURIComponent(control)}`;
+      item.detail_path || biddingPath(control);
     const starred = favs.has(control);
     const inPipe = isInPipeline(control);
     // Stacked cluster: primary Abrir, secondary Favoritar / Pipeline.
@@ -1235,7 +1243,7 @@
   function rowHtml(item, favs, variant) {
     const control = item.control_number || "";
     const path =
-      item.detail_path || `/bidding/${encodeURIComponent(control)}`;
+      item.detail_path || biddingPath(control);
     const statusClass = item.status === "active" ? "active" : "closed";
     const statusLabel = item.status === "active" ? "Ativa" : "Encerrada";
     const summary = item.executive_summary || "—";
@@ -1324,7 +1332,7 @@
         .map((entry) => {
           const control = entry.control_number || "";
           const path =
-            entry.detail_path || `/bidding/${encodeURIComponent(control)}`;
+            entry.detail_path || biddingPath(control);
           const stageIdx = PIPELINE_STAGES.indexOf(stage);
           const forward = PIPELINE_STAGES.slice(stageIdx + 1, stageIdx + 3);
           const back =
@@ -1539,7 +1547,7 @@
             const control = row.control_number || "";
             const path =
               row.detail_path ||
-              `/bidding/${encodeURIComponent(control)}`;
+              biddingPath(control);
             const place =
               [row.municipality, row.uf].filter(Boolean).join(" · ") || "—";
             const agency = row.agency_name || "Órgão não informado";
@@ -1634,6 +1642,7 @@
   function setDocumentTitle(view) {
     const titles = {
       home: "Dashboard · Apex Holding",
+      analise: "Análise de Edital · Apex Holding",
       radar: "Radar de Licitações · Apex Holding",
       favorites: "Favoritas · Apex Holding",
       pipeline: "Pipeline · Apex Holding",
@@ -1643,7 +1652,7 @@
   }
 
   function setView(view) {
-    const allowed = ["home", "radar", "favorites", "pipeline", "settings"];
+    const allowed = ["home", "analise", "radar", "favorites", "pipeline", "settings"];
     activeView = allowed.includes(view) ? view : "home";
     if (els.favoritesOnly) {
       els.favoritesOnly.checked = activeView === "favorites";
@@ -1661,7 +1670,17 @@
     });
     setDocumentTitle(activeView);
 
-    if (activeView === "home") {
+    if (activeView === "analise") {
+      history.replaceState(null, "", "/analise");
+      setSummary("Copiloto Tático");
+      const input = document.getElementById("copilot-input");
+      if (input) {
+        window.setTimeout(() => input.focus(), 40);
+      }
+    } else if (activeView === "home") {
+      if (location.pathname === "/analise" || location.pathname === "/copiloto") {
+        history.replaceState(null, "", "/");
+      }
       loadHomeOverview();
     } else if (activeView === "favorites") {
       renderFavorites();
@@ -1669,11 +1688,87 @@
       renderPipeline();
     } else if (activeView === "settings") {
       loadIntegrations();
+    } else if (activeView === "radar") {
+      setSummary("Radar · em pausa");
+      if (hasLoaded) renderRows(lastItems);
+      else showIdleState();
     } else if (hasLoaded) {
       renderRows(lastItems);
       setSummary("Radar · resultados em memória");
     } else {
       showIdleState();
+    }
+  }
+
+  const COPILOT_AUDIT_KEY = "apex.dashboard.copilot_audit";
+
+  async function processCopilotEdital(rawInput) {
+    const statusEl = document.getElementById("copilot-status");
+    const errorEl = document.getElementById("copilot-error");
+    const submitBtn = document.getElementById("copilot-submit");
+    if (errorEl) {
+      errorEl.hidden = true;
+      errorEl.textContent = "";
+    }
+    if (statusEl) {
+      statusEl.textContent = "Consultando PNCP e montando o dossiê…";
+    }
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const response = await fetch("/api/analise/process", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ input: rawInput, run_grok: true }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload.ok) {
+        if (response.status === 404) {
+          throw new Error(
+            "API do Copiloto indisponível neste servidor (rota /api/analise/process). " +
+              "Reinicie o dashboard com o código atualizado da branch do Copiloto."
+          );
+        }
+        throw new Error(
+          payload.error || `Falha ao processar edital (HTTP ${response.status}).`
+        );
+      }
+      try {
+        sessionStorage.setItem(
+          COPILOT_AUDIT_KEY,
+          JSON.stringify({
+            control_number: payload.control_number,
+            audit: payload.audit,
+            arbitration: payload.arbitration,
+            attachments: payload.attachments || [],
+            detail: payload.detail,
+            grok_ok: payload.grok_ok,
+            grok_error: payload.grok_error || null,
+            pdf_analyzed: !!payload.pdf_analyzed,
+            pdf_attachment_title: payload.pdf_attachment_title || "",
+            pdf_error: payload.pdf_error || null,
+            saved_at: Date.now(),
+          })
+        );
+      } catch (_err) {
+        /* quota / private mode */
+      }
+      if (statusEl) {
+        statusEl.textContent = payload.grok_ok
+          ? "Auditoria pronta — abrindo dossiê…"
+          : "Cadastro e arbitragem prontos — abrindo dossiê…";
+      }
+      const path =
+        payload.detail_path ||
+        biddingPath(payload.control_number || "");
+      window.location.assign(`${path}?from=analise`);
+    } catch (err) {
+      if (errorEl) {
+        errorEl.hidden = false;
+        errorEl.textContent = err.message || String(err);
+      }
+      if (statusEl) statusEl.textContent = "";
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
     }
   }
 
@@ -2282,13 +2377,51 @@
     });
   }
 
-  // Boot: migrate localStorage → SQLite once, then Dashboard home.
+  const copilotForm = document.getElementById("copilot-form");
+  if (copilotForm) {
+    copilotForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const input = document.getElementById("copilot-input");
+      const raw = (input && input.value ? input.value : "").trim();
+      if (!raw) return;
+      processCopilotEdital(raw);
+    });
+  }
+
+  // Radar congelado: intercepta submit da busca em massa.
+  if (els.heroSearch) {
+    els.heroSearch.addEventListener(
+      "submit",
+      (event) => {
+        if (!document.getElementById("view-radar")?.classList.contains("radar-frozen")) {
+          return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        setView("analise");
+      },
+      true
+    );
+  }
+
+  function initialViewFromLocation() {
+    const path = (location.pathname || "/").replace(/\/+$/, "") || "/";
+    if (path === "/analise" || path === "/copiloto") return "analise";
+    const hash = (location.hash || "").replace(/^#/, "").trim();
+    if (hash === "analise" || hash === "copiloto") return "analise";
+    if (hash && ["home", "radar", "favorites", "pipeline", "settings"].includes(hash)) {
+      return hash;
+    }
+    return "home";
+  }
+
+  // Boot: migrate localStorage → SQLite once, then view inicial.
   if (els.dataInicial) els.dataInicial.value = "";
   if (els.dataFinal) els.dataFinal.value = "";
   ensureUfSelect();
   syncHomeUfSelect();
   ensureMunicipalityOptions([]);
   bootstrapServerState().finally(() => {
-    setView("home");
+    setView(initialViewFromLocation());
   });
 })();

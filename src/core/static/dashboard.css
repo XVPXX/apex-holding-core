@@ -2818,24 +2818,51 @@ body.view-detail {
   .detail-facts {
     grid-template-columns: 1fr;
   }
-
-  .detail-actions {
-    flex-direction: column;
-    align-items: stretch;
-  }
 }
 
-/* —— Detail actions + accordion items —— */
-.detail-actions {
+/* —— Detail actions (barra horizontal no topo do dossiê) —— */
+.detail-actions,
+.detail-actions-top {
   display: flex;
+  flex-direction: row;
   flex-wrap: wrap;
   gap: 0.55rem;
   align-items: center;
-  margin: 1.25rem 0 0.75rem;
+  margin: 1rem 0 0;
 }
 
-.detail-actions .row-cta.primary {
-  min-width: 11rem;
+.detail-actions-top {
+  padding-top: 0.85rem;
+  border-top: 1px solid color-mix(in srgb, var(--edge, #c9c2b8) 65%, transparent);
+}
+
+/* .row-cta global usa width:100% (lista Radar) — na barra do dossiê força auto. */
+.detail-actions-top .row-cta,
+.detail-actions.detail-actions-top .row-cta {
+  width: auto;
+  max-width: none;
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.detail-actions .row-cta.primary,
+.detail-actions-top .row-cta.primary {
+  min-width: 10rem;
+}
+
+@media (max-width: 640px) {
+  .detail-actions-top {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+
+  .detail-actions-top .row-cta {
+    width: auto;
+    flex: 0 1 auto;
+    font-size: 0.72rem;
+    padding: 0.4rem 0.55rem;
+  }
 }
 
 .arb-items-block {
@@ -2918,6 +2945,96 @@ body.view-detail {
   color: var(--muted);
 }
 
+.pdf-tr-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0 0 0.85rem;
+  padding: 0.4rem 0.75rem;
+  border-radius: 0.35rem;
+  border: 1px solid color-mix(in srgb, var(--edge, #c9c2b8) 80%, transparent);
+  background: color-mix(in srgb, var(--surface, #f7f4ef) 88%, #d8e6d4);
+  color: var(--ink, #1c1916);
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.pdf-tr-badge::before {
+  content: "PDF";
+  display: inline-block;
+  padding: 0.1rem 0.35rem;
+  border-radius: 0.25rem;
+  background: color-mix(in srgb, #2f6b3a 18%, transparent);
+  color: #1f4d28;
+  font-size: 0.65rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.arb-items-table-wrap {
+  overflow-x: auto;
+  margin: 0 0 0.85rem;
+}
+
+.arb-items-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.86rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.arb-items-table th,
+.arb-items-table td {
+  padding: 0.45rem 0.55rem;
+  text-align: left;
+  border-bottom: 1px solid color-mix(in srgb, var(--edge, #c9c2b8) 70%, transparent);
+  vertical-align: top;
+}
+
+.arb-items-table th {
+  font-size: 0.68rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted, #6b645c);
+  font-weight: 600;
+}
+
+.arb-items-table td:nth-child(2),
+.arb-items-table td:nth-child(3),
+.arb-items-table td:nth-child(4),
+.arb-items-table td:nth-child(5),
+.arb-items-table th:nth-child(2),
+.arb-items-table th:nth-child(3),
+.arb-items-table th:nth-child(4),
+.arb-items-table th:nth-child(5) {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.arb-items-table tr.is-estimated td {
+  color: var(--ink-muted, #6b645c);
+}
+
+.arb-est-tag {
+  font-size: 0.65rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted, #6b645c);
+}
+
+.arb-cost-estimate-flag {
+  margin: 0 0 0.65rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--ink-muted, #6b645c);
+}
+
+.arb-item.is-estimated summary .arb-item-meta {
+  color: var(--ink-muted, #6b645c);
+}
+
 .arb-item-kpis dd {
   margin: 0.15rem 0 0;
   font-size: 0.86rem;
@@ -2930,3 +3047,161 @@ body.view-detail {
   }
 }
 
+
+/* —— Copiloto Tático / Análise de Edital —— */
+.copilot-stage {
+  max-width: 52rem;
+  margin: 0 auto;
+  padding: 1.5rem 1.25rem 3rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+  animation: copilot-rise 0.55s ease-out both;
+}
+
+@keyframes copilot-rise {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.copilot-hero {
+  text-align: center;
+}
+
+.copilot-title {
+  font-family: "Source Serif 4", Georgia, serif;
+  font-weight: 600;
+  font-size: clamp(1.55rem, 3.2vw, 2.15rem);
+  line-height: 1.2;
+  margin: 0.35rem 0 0.75rem;
+  letter-spacing: -0.02em;
+}
+
+.copilot-lede {
+  max-width: 38rem;
+  margin: 0 auto;
+}
+
+.copilot-form {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  padding: 1.35rem 1.4rem 1.5rem;
+  animation: copilot-rise 0.7s 0.08s ease-out both;
+}
+
+.copilot-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.copilot-field .field-label {
+  font-size: 0.72rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.copilot-field input {
+  width: 100%;
+  min-height: 3.1rem;
+  padding: 0.85rem 1rem;
+  border-radius: 0.65rem;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(8, 12, 18, 0.45);
+  color: inherit;
+  font-size: 1rem;
+  font-family: inherit;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.copilot-field input:focus {
+  outline: none;
+  border-color: rgba(212, 175, 55, 0.55);
+  box-shadow: 0 0 0 3px rgba(212, 175, 55, 0.15);
+}
+
+.copilot-submit {
+  align-self: stretch;
+  min-height: 3rem;
+  font-size: 1.02rem;
+}
+
+.copilot-status {
+  min-height: 1.25rem;
+  margin: 0;
+  font-size: 0.9rem;
+}
+
+.copilot-error {
+  margin: 0;
+}
+
+.copilot-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.45rem;
+  font-size: 0.88rem;
+  animation: copilot-rise 0.75s 0.16s ease-out both;
+}
+
+.copilot-steps li {
+  padding-left: 1.15rem;
+  position: relative;
+}
+
+.copilot-steps li::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0.55em;
+  width: 0.4rem;
+  height: 0.4rem;
+  border-radius: 50%;
+  background: rgba(212, 175, 55, 0.75);
+}
+
+.radar-freeze-banner {
+  margin: 0 0 1rem;
+  padding: 0.9rem 1.1rem;
+  border: 1px solid rgba(212, 175, 55, 0.28);
+  background: rgba(212, 175, 55, 0.08);
+}
+
+.radar-freeze-banner p {
+  margin: 0;
+  font-size: 0.92rem;
+  line-height: 1.45;
+}
+
+.radar-frozen .radar-search {
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.text-link {
+  display: inline;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: none;
+  color: var(--gold, #d4af37);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+@media (max-width: 720px) {
+  .copilot-stage {
+    padding-inline: 0.75rem;
+  }
+}

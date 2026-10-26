@@ -21,9 +21,25 @@ PROPOSTA_URL = "https://pncp.gov.br/api/consulta/v1/contratacoes/proposta"
 SEARCH_URL = "https://pncp.gov.br/api/search/"
 # Manual PNCP §11.13 — itens oficiais da contratação (lista JSON).
 # Nota: `/api/pncp/v1/contratacoespublicas/{cnpj}/{ano}/{sequencial}/itens` retorna 404;
-# o contrato vivo é `/orgaos/{cnpj}/compras/{ano}/{sequencial}/itens`.
+# Itens/arquivos seguem em `/api/pncp/v1/orgaos/...`; o **cadastro** da compra
+# migrou para `/api/consulta/v1/orgaos/...` (a rota antiga responde HTTP 301 JSON
+# sem header Location — requests não segue sozinho).
 ITENS_URL_TEMPLATE = (
     "https://pncp.gov.br/api/pncp/v1/orgaos/{cnpj}/compras/{ano}/{sequencial}/itens"
+)
+COMPRA_URL_TEMPLATE = (
+    "https://pncp.gov.br/api/consulta/v1/orgaos/{cnpj}/compras/{ano}/{sequencial}"
+)
+# Legado (301 JSON) — mantido só para detectar/migrar respostas antigas.
+COMPRA_URL_LEGACY_TEMPLATE = (
+    "https://pncp.gov.br/api/pncp/v1/orgaos/{cnpj}/compras/{ano}/{sequencial}"
+)
+ARQUIVOS_URL_TEMPLATE = (
+    "https://pncp.gov.br/api/pncp/v1/orgaos/{cnpj}/compras/{ano}/{sequencial}/arquivos"
+)
+_MOVED_ENDPOINT_RE = re.compile(
+    r"movido para:\s*(https://pncp\.gov\.br/api/[^\s\"'}]+)",
+    re.IGNORECASE,
 )
 # Alias documentado em handoffs (não funcional no portal atual).
 ITENS_URL_ALIAS_TEMPLATE = (
@@ -35,6 +51,12 @@ EDITAL_PUBLIC_URL_TEMPLATE = (
 # numeroControlePNCP: {cnpj}-{modalidade}-{sequencial}/{ano}
 CONTROL_NUMBER_RE = re.compile(
     r"^(?P<cnpj>\d{14})-(?P<modality>\d+)-(?P<sequencial>\d{1,6})/(?P<ano>\d{4})$"
+)
+# Link público: /app/editais|compras/{cnpj}/{ano}/{sequencial}
+PNCP_EDITAL_PATH_RE = re.compile(
+    r"/(?:app/)?(?:editais|compras)/(?P<cnpj>\d{14})/(?P<ano>\d{4})/(?P<sequencial>\d{1,6})"
+    r"(?:/|$|\?|#)",
+    re.IGNORECASE,
 )
 MIN_PAGE_SIZE = 10
 MAX_PAGE_SIZE = 50
@@ -139,6 +161,17 @@ class PncpLotItem(BaseModel):
     material_or_service: str = ""
     complementary_info: str = ""
     short_label: str = ""
+
+
+class PncpAttachment(BaseModel):
+    """Anexo / documento da contratação (PDF, termo de referência, …)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    title: str = ""
+    url: str = ""
+    document_type: str = ""
+    sequence: int | None = None
 
 
 class BiddingNotice(BaseModel):
@@ -265,6 +298,46 @@ def cache_ttl_from_env() -> float:
     return max(0.0, value)
 
 
+def _relocated_endpoint_url(response: object, current_url: str) -> str | None:
+    """Extrai a nova URL de um 301 JSON do PNCP (sem header Location)."""
+    headers = getattr(response, "headers", None) or {}
+    location = ""
+    if hasattr(headers, "get"):
+        location = str(headers.get("Location") or headers.get("location") or "").strip()
+    if location:
+        if location.startswith("/"):
+            return f"https://pncp.gov.br{location}"
+        return location
+    body: dict | list | None = None
+    try:
+        raw_json = getattr(response, "json", None)
+        if callable(raw_json):
+            parsed = raw_json()
+            if isinstance(parsed, dict):
+                body = parsed
+    except Exception:
+        body = None
+    message = ""
+    if isinstance(body, dict):
+        message = str(body.get("message") or body.get("error") or "")
+    if not message:
+        text = getattr(response, "text", None)
+        if isinstance(text, str):
+            message = text
+        else:
+            content = getattr(response, "content", b"") or b""
+            if isinstance(content, (bytes, bytearray)):
+                message = bytes(content).decode("utf-8", errors="ignore")
+    match = _MOVED_ENDPOINT_RE.search(message or "")
+    if not match:
+        # Atalho conhecido: /api/pncp/v1/orgaos/.../compras → /api/consulta/v1/...
+        legacy = "/api/pncp/v1/orgaos/"
+        if legacy in current_url and "/compras/" in current_url:
+            return current_url.replace(legacy, "/api/consulta/v1/orgaos/", 1)
+        return None
+    return match.group(1).rstrip(".,;)")
+
+
 def parse_retry_after(header_value: str | None, *, now: float | None = None) -> float | None:
     """Interpreta Retry-After (segundos ou HTTP-date). Retorna segundos a aguardar."""
     if header_value is None:
@@ -340,6 +413,92 @@ def parse_control_number(control_number: str) -> ControlNumberParts | None:
         ano=ano,
         sequencial=sequencial,
         modality=modality,
+    )
+
+
+def parse_pncp_reference(raw: str) -> ControlNumberParts | None:
+    """Aceita ID de controle PNCP ou URL pública ``/app/editais/{cnpj}/{ano}/{seq}``.
+
+    URLs sem modalidade devolvem ``modality=None`` — a API de compra completa o
+    ``numeroControlePNCP`` depois.
+    """
+    text = (raw or "").strip()
+    if not text:
+        return None
+    # Cole às vezes cola o ID no final de uma frase ou com espaços.
+    compact = re.sub(r"\s+", "", text)
+    parts = parse_control_number(compact)
+    if parts is not None:
+        return parts
+    # ID solto no meio do texto (ex.: "ver 0016…-1-000005/2026 no portal").
+    embedded = CONTROL_NUMBER_RE.search(compact)
+    if embedded:
+        return parse_control_number(embedded.group(0))
+    path_match = PNCP_EDITAL_PATH_RE.search(text)
+    if path_match is None:
+        path_match = PNCP_EDITAL_PATH_RE.search(compact)
+    if path_match is None:
+        return None
+    try:
+        sequencial = int(path_match.group("sequencial"))
+        ano = int(path_match.group("ano"))
+    except ValueError:
+        return None
+    if sequencial <= 0 or ano < 2000:
+        return None
+    return ControlNumberParts(
+        cnpj=path_match.group("cnpj"),
+        ano=ano,
+        sequencial=sequencial,
+        modality=None,
+    )
+
+
+def match_notice_to_parts(
+    notices: list[BiddingNotice],
+    parts: ControlNumberParts,
+) -> BiddingNotice | None:
+    """Escolhe o edital cujo controle/URL casa com CNPJ + ano + sequencial."""
+    target_control = None
+    if parts.modality is not None:
+        target_control = (
+            f"{parts.cnpj}-{parts.modality}-"
+            f"{parts.sequencial:06d}/{parts.ano}"
+        )
+    needle_path = f"/{parts.cnpj}/{parts.ano}/{parts.sequencial}"
+    for notice in notices:
+        control = (notice.control_number or "").strip()
+        if target_control and control == target_control:
+            return notice
+        parsed = parse_control_number(control)
+        if parsed is not None:
+            if (
+                parsed.cnpj == parts.cnpj
+                and parsed.ano == parts.ano
+                and parsed.sequencial == parts.sequencial
+            ):
+                return notice
+        hay = f"{control} {notice.source_url or ''}"
+        if needle_path in hay.replace(" ", ""):
+            return notice
+    return None
+
+
+def compra_api_url(cnpj: str, ano: int, sequencial: int) -> str:
+    """URL da contratação (cadastro + órgão + valores)."""
+    return COMPRA_URL_TEMPLATE.format(
+        cnpj=str(cnpj).strip(),
+        ano=int(ano),
+        sequencial=int(sequencial),
+    )
+
+
+def arquivos_api_url(cnpj: str, ano: int, sequencial: int) -> str:
+    """URL da lista de anexos (PDF / termo de referência)."""
+    return ARQUIVOS_URL_TEMPLATE.format(
+        cnpj=str(cnpj).strip(),
+        ano=int(ano),
+        sequencial=int(sequencial),
     )
 
 
@@ -448,6 +607,92 @@ def parse_lot_items(payload: object) -> list[PncpLotItem]:
     ]
     items.sort(key=lambda row: row.item_number)
     return items
+
+
+def parse_compra_notice(
+    item: dict,
+    *,
+    parts: ControlNumberParts | None = None,
+) -> BiddingNotice:
+    """Normaliza o JSON de ``/orgaos/.../compras/{ano}/{sequencial}``."""
+    notice = parse_notice(item)
+    control = notice.control_number
+    if not control and parts is not None:
+        modality = parts.modality if parts.modality is not None else 1
+        control = (
+            f"{parts.cnpj}-{modality}-"
+            f"{parts.sequencial:06d}/{parts.ano}"
+        )
+    source_url = notice.source_url
+    if not source_url and parts is not None:
+        source_url = edital_public_url(parts.cnpj, parts.ano, parts.sequencial)
+    elif not source_url and control:
+        source_url = edital_public_url_for_control(control)
+    if control != notice.control_number or source_url != notice.source_url:
+        return notice.model_copy(
+            update={"control_number": control, "source_url": source_url}
+        )
+    return notice
+
+
+def parse_attachments(
+    payload: object,
+    *,
+    cnpj: str,
+    ano: int,
+    sequencial: int,
+) -> list[PncpAttachment]:
+    """Normaliza a lista de arquivos oficiais da contratação."""
+    raw_items: list = []
+    if isinstance(payload, list):
+        raw_items = payload
+    elif isinstance(payload, dict):
+        for key in ("data", "arquivos", "items", "documentos"):
+            candidate = payload.get(key)
+            if isinstance(candidate, list):
+                raw_items = candidate
+                break
+    attachments: list[PncpAttachment] = []
+    for index, raw in enumerate(raw_items):
+        if not isinstance(raw, dict):
+            continue
+        title = str(
+            raw.get("titulo")
+            or raw.get("nome")
+            or raw.get("tituloDocumento")
+            or raw.get("tipoDocumentoNome")
+            or f"Anexo {index + 1}"
+        ).strip()
+        seq = _as_int(raw.get("sequencialDocumento"), default=index + 1)
+        href = str(
+            raw.get("url")
+            or raw.get("uri")
+            or raw.get("link")
+            or raw.get("urlDocumento")
+            or ""
+        ).strip()
+        if not href:
+            href = (
+                f"https://pncp.gov.br/api/pncp/v1/orgaos/{cnpj}/compras/"
+                f"{ano}/{sequencial}/arquivos/{seq}"
+            )
+        elif href.startswith("/"):
+            href = f"https://pncp.gov.br{href}"
+        doc_type = str(
+            raw.get("tipoDocumentoNome")
+            or raw.get("tipoDocumentoDescricao")
+            or raw.get("tipo")
+            or ""
+        ).strip()
+        attachments.append(
+            PncpAttachment(
+                title=title or f"Anexo {seq}",
+                url=href,
+                document_type=doc_type,
+                sequence=seq if seq > 0 else None,
+            )
+        )
+    return attachments
 
 
 def normalize_uf(uf: str | None) -> str:
@@ -702,6 +947,224 @@ class PncpClient:
             return []
         return parse_lot_items(payload)
 
+    def consultar_compra(
+        self,
+        control_number: str = "",
+        *,
+        cnpj: str | None = None,
+        ano: int | None = None,
+        sequencial: int | None = None,
+    ) -> BiddingNotice:
+        """Cadastro oficial da contratação (órgão, valores, datas, objeto).
+
+        Endpoint::
+
+            GET /api/pncp/v1/orgaos/{cnpj}/compras/{ano}/{sequencial}
+        """
+        parts = self._resolve_compra_parts(
+            control_number, cnpj=cnpj, ano=ano, sequencial=sequencial
+        )
+        url = compra_api_url(parts.cnpj, parts.ano, parts.sequencial)
+        payload, _source = self._get_json(url, {})
+        if not isinstance(payload, dict) or not payload:
+            raise PncpError(
+                f"Contratação não encontrada no PNCP: "
+                f"{parts.cnpj}/{parts.ano}/{parts.sequencial}."
+            )
+        notice = parse_compra_notice(payload, parts=parts)
+        if not notice.control_number:
+            raise PncpError(
+                "PNCP devolveu a contratação sem numeroControlePNCP."
+            )
+        return notice
+
+    def resolver_contratacao(
+        self,
+        control_number: str = "",
+        *,
+        cnpj: str | None = None,
+        ano: int | None = None,
+        sequencial: int | None = None,
+    ) -> BiddingNotice:
+        """Resolve um edital por ID/link com fallback resiliente.
+
+        1. API de compra ``/orgaos/.../compras/{ano}/{seq}`` (cadastro completo)
+        2. Busca portal ``/api/search/?q=...`` (mais estável; ignora filtro de
+           status/ativas — o Copiloto analisa o edital mesmo se já encerrado)
+        """
+        parts = self._resolve_compra_parts(
+            control_number, cnpj=cnpj, ano=ano, sequencial=sequencial
+        )
+        compra_error: Exception | None = None
+        # A API /compras costuma travar (30s+); falha rápida → search.
+        previous_timeout = self._timeout
+        self._timeout = min(float(previous_timeout), 12.0)
+        try:
+            return self.consultar_compra(
+                cnpj=parts.cnpj,
+                ano=parts.ano,
+                sequencial=parts.sequencial,
+            )
+        except (PncpConnectionError, PncpRateLimitError, PncpError) as exc:
+            compra_error = exc
+            LOGGER.warning(
+                "pncp.compra_resolver_fallback cnpj=%s ano=%s seq=%s error=%s",
+                parts.cnpj,
+                parts.ano,
+                parts.sequencial,
+                exc,
+            )
+        finally:
+            self._timeout = previous_timeout
+
+        notice = self._buscar_contratacao_por_partes(parts)
+        if notice is not None:
+            return notice
+        detail = f"{parts.cnpj}/{parts.ano}/{parts.sequencial}"
+        if compra_error is not None:
+            raise PncpError(
+                f"Edital não encontrado no PNCP ({detail}). "
+                f"Falha na API de compra: {compra_error}"
+            )
+        raise PncpError(f"Edital não encontrado no PNCP ({detail}).")
+
+    def _buscar_contratacao_por_partes(
+        self, parts: ControlNumberParts
+    ) -> BiddingNotice | None:
+        """Localiza o edital via `/api/search` por controle ou CNPJ+sequencial."""
+        modality = parts.modality if parts.modality is not None else 1
+        control = (
+            f"{parts.cnpj}-{modality}-"
+            f"{parts.sequencial:06d}/{parts.ano}"
+        )
+        queries = [
+            control,
+            f"{parts.cnpj}-{modality}-{parts.sequencial}/{parts.ano}",
+            f"{parts.cnpj}/{parts.ano}/{parts.sequencial}",
+            parts.cnpj,
+        ]
+        # Dedup preservando ordem
+        seen: set[str] = set()
+        ordered: list[str] = []
+        for q in queries:
+            key = q.casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            ordered.append(q)
+
+        for query in ordered:
+            for with_status in (False, True):
+                try:
+                    page = self._search_raw_page(
+                        query,
+                        pagina=1,
+                        tamanho_pagina=MAX_PAGE_SIZE,
+                        include_status=with_status,
+                    )
+                except (PncpConnectionError, PncpRateLimitError, PncpError) as exc:
+                    LOGGER.info(
+                        "pncp.search_resolver_skip q=%s status=%s error=%s",
+                        query,
+                        with_status,
+                        exc,
+                    )
+                    continue
+                matched = match_notice_to_parts(page.items, parts)
+                if matched is not None:
+                    return matched
+        return None
+
+    def _search_raw_page(
+        self,
+        q: str,
+        *,
+        pagina: int = 1,
+        tamanho_pagina: int = MAX_PAGE_SIZE,
+        include_status: bool = False,
+    ) -> BiddingPage:
+        """Busca portal sem filtrar ativas; status opcional (Copiloto)."""
+        query = sanitize_search_term(q)
+        if not query:
+            raise PncpError("Informe q (termo) para a busca nativa do PNCP.")
+        self._validate_pagination(pagina, tamanho_pagina)
+        params: dict[str, str | int] = {
+            "q": query,
+            "pagina": pagina,
+            "tam_pagina": tamanho_pagina,
+            "tipos_documento": DEFAULT_SEARCH_DOC_TYPE,
+            "ordenacao": "-data",
+        }
+        if include_status:
+            params["status"] = DEFAULT_SEARCH_STATUS
+        payload, source = self._get(SEARCH_URL, params)
+        if payload is None:
+            return BiddingPage(
+                items=[],
+                page=pagina,
+                page_size=tamanho_pagina,
+                empty=True,
+                source=source,
+            )
+        page = parse_search_page(
+            payload,
+            page=pagina,
+            page_size=tamanho_pagina,
+            query=query,
+        )
+        return page.model_copy(update={"source": source})
+
+    def consultar_arquivos(
+        self,
+        control_number: str = "",
+        *,
+        cnpj: str | None = None,
+        ano: int | None = None,
+        sequencial: int | None = None,
+    ) -> list[PncpAttachment]:
+        """Anexos oficiais (edital PDF, termo de referência, etc.)."""
+        parts = self._resolve_compra_parts(
+            control_number, cnpj=cnpj, ano=ano, sequencial=sequencial
+        )
+        url = arquivos_api_url(parts.cnpj, parts.ano, parts.sequencial)
+        try:
+            payload, _source = self._get_json(url, {})
+        except PncpError:
+            return []
+        return parse_attachments(
+            payload,
+            cnpj=parts.cnpj,
+            ano=parts.ano,
+            sequencial=parts.sequencial,
+        )
+
+    def _resolve_compra_parts(
+        self,
+        control_number: str = "",
+        *,
+        cnpj: str | None = None,
+        ano: int | None = None,
+        sequencial: int | None = None,
+    ) -> ControlNumberParts:
+        text = (control_number or "").strip()
+        if text:
+            parts = parse_pncp_reference(text) or parse_control_number(text)
+            if parts is None:
+                raise PncpError(
+                    f"Número de controle ou link PNCP inválido: {control_number!r}."
+                )
+            return parts
+        if not cnpj or ano is None or sequencial is None:
+            raise PncpError(
+                "Informe control_number/link ou cnpj + ano + sequencial."
+            )
+        return ControlNumberParts(
+            cnpj=str(cnpj).strip(),
+            ano=int(ano),
+            sequencial=int(sequencial),
+            modality=None,
+        )
+
     def _walk_pages(
         self,
         first: BiddingPage,
@@ -835,7 +1298,9 @@ class PncpClient:
         """GET JSON (dict **ou** list) com cache, retries e backoff em 429."""
         last_retry_after: float | None = None
         attempts = self._max_retries + 1
-        for attempt in range(attempts):
+        relocate_hops = 0
+        attempt = 0
+        while attempt < attempts:
             try:
                 response = self._session.get(
                     url,
@@ -878,10 +1343,25 @@ class PncpClient:
                     last_retry_after,
                 )
                 self._sleeper(delay)
+                attempt += 1
                 continue
 
             if response.status_code == 204 or not response.content:
                 return None, "live"
+            if response.status_code in (301, 302, 307, 308):
+                relocated = _relocated_endpoint_url(response, url)
+                if relocated and relocated != url and relocate_hops < 2:
+                    LOGGER.info(
+                        "pncp.endpoint_relocated from=%s to=%s", url, relocated
+                    )
+                    url = relocated
+                    relocate_hops += 1
+                    # Não consome tentativa de retry — só troca o endpoint.
+                    continue
+                raise PncpError(
+                    f"PNCP recusou a consulta (HTTP {response.status_code}).",
+                    status_code=response.status_code,
+                )
             if response.status_code != 200:
                 raise PncpError(
                     f"PNCP recusou a consulta (HTTP {response.status_code}).",

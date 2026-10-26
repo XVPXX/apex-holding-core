@@ -19,10 +19,13 @@ from src.modules.bidding.analyzer import (
 )
 from src.modules.bidding.filters import filter_it_opportunities, select_best_opportunities
 from src.modules.bidding.arbitrage_engine import (
+    PROPORTIONAL_COST_LABEL,
+    PROPORTIONAL_COST_RATIO,
     compute_item_margin_pct,
     evaluate_lot_arbitrage,
     isolate_lot_items,
     isolate_official_items,
+    proportional_market_cost,
 )
 from src.modules.bidding.market_matcher import (
     arbitration_from_audit,
@@ -51,6 +54,7 @@ from src.modules.bidding.pncp_client import (
     PncpClient,
     PncpConnectionError,
     PncpError,
+    PncpLotItem,
     PncpRateLimitError,
     PncpResponseCache,
     compute_backoff_seconds,
@@ -1420,6 +1424,128 @@ class PncpOfficialItemsTests(unittest.TestCase):
                 row["official_description"].casefold(),
                 row["product_key"],
             )
+
+    def test_proportional_fallback_never_leaves_cost_or_margin_empty(self) -> None:
+        """Itens sem cotação de catálogo usam 70% do valor → margem ~30%."""
+        items = [
+            PncpLotItem(
+                item_number=1,
+                description=(
+                    "MATERIAL ESPECIAL BOMBEIROS - TIPO: "
+                    "SUPORTE ARTICULADO PARA TABLET USO OPERACIONAL"
+                ),
+                quantity=Decimal("50"),
+                unit_estimate=Decimal("89.90"),
+                line_total=Decimal("4495.00"),
+                short_label="Suporte",
+            ),
+            PncpLotItem(
+                item_number=2,
+                description=(
+                    "ACESSORIO OPERACIONAL - TIPO: "
+                    "MALETA TERMICA TRANSPORTE AMOSTRAS"
+                ),
+                quantity=Decimal("30"),
+                unit_estimate=Decimal("249.00"),
+                line_total=Decimal("7470.00"),
+                short_label="Maleta",
+            ),
+            PncpLotItem(
+                item_number=3,
+                description=(
+                    "FERRAMENTA ESPECIAL - TIPO: "
+                    "ALICATE CRIMPADOR CONECTOR RJ45 PROFISSIONAL"
+                ),
+                quantity=Decimal("10"),
+                unit_estimate=Decimal("399.00"),
+                line_total=Decimal("3990.00"),
+                short_label="Alicate",
+            ),
+        ]
+        edital_total = sum(
+            (i.line_total for i in items if i.line_total is not None),
+            Decimal("0"),
+        )
+        notice = BiddingNotice(
+            control_number="00161847000158-1-000099/2026",
+            object_text="Aquisição de materiais operacionais — Corpo de Bombeiros",
+            estimated_value=edital_total,
+            agency_name="CBMMG",
+            uf="MG",
+        )
+        result = evaluate_lot_arbitrage(notice, official_items=items)
+        self.assertEqual(len(result.line_items), 3)
+        for line, official in zip(result.line_items, items, strict=True):
+            self.assertIsNotNone(line.market_line_cost)
+            self.assertIsNotNone(line.margin_pct)
+            assert line.market_line_cost is not None
+            assert official.line_total is not None
+            expected_cost = (official.line_total * PROPORTIONAL_COST_RATIO).quantize(
+                Decimal("0.01")
+            )
+            # Sem match de catálogo → proporcional; se houver match raro, margem ainda preenchida.
+            if line.cost_basis == "proportional":
+                self.assertEqual(line.market_line_cost, expected_cost)
+                self.assertAlmostEqual(float(line.margin_pct or 0), 30.0, places=1)
+                self.assertIn(PROPORTIONAL_COST_LABEL, line.note)
+        self.assertIsNotNone(result.estimated_acquisition_cost)
+        self.assertIsNotNone(result.estimated_gross_margin_pct)
+        self.assertTrue(result.has_proportional_estimates)
+        self.assertIn(PROPORTIONAL_COST_LABEL, result.note)
+
+        payload = panel_to_dict(build_arbitration_panel(notice, official_items=items))
+        self.assertIsNotNone(payload["estimated_acquisition_cost"])
+        self.assertIsNotNone(payload["estimated_gross_margin_pct"])
+        self.assertTrue(payload["has_proportional_estimates"])
+        for row in payload["line_items"]:
+            self.assertIsNotNone(row["line_total"])
+            self.assertIsNotNone(row["margin_pct"])
+
+    def test_skip_market_quotes_marks_pending_and_uses_proportional(self) -> None:
+        items = [
+            PncpLotItem(
+                item_number=1,
+                description="SSD 500GB NVMe M.2",
+                quantity=Decimal("2"),
+                unit_estimate=Decimal("400.00"),
+                line_total=Decimal("800.00"),
+            )
+        ]
+        notice = BiddingNotice(
+            control_number="SIM-SKIP-QUOTES",
+            object_text="2 SSD",
+            estimated_value=Decimal("800.00"),
+        )
+        fast = evaluate_lot_arbitrage(
+            notice, official_items=items, skip_market_quotes=True
+        )
+        self.assertTrue(fast.quotes_pending)
+        self.assertEqual(fast.line_items[0].cost_basis, "proportional")
+        self.assertEqual(fast.line_items[0].market_line_cost, Decimal("560.00"))
+        self.assertEqual(fast.estimated_gross_margin_pct, Decimal("30.00"))
+
+        full = evaluate_lot_arbitrage(
+            notice, official_items=items, skip_market_quotes=False
+        )
+        self.assertFalse(full.quotes_pending)
+        # SSD está no catálogo — base de mercado real, não proporcional.
+        self.assertEqual(full.line_items[0].cost_basis, "market")
+
+    def test_proportional_market_cost_helper(self) -> None:
+        unit, line = proportional_market_cost(
+            estimated_unit_value=Decimal("100.00"),
+            estimated_line_value=Decimal("500.00"),
+            quantity=Decimal("5"),
+        )
+        self.assertEqual(line, Decimal("350.00"))
+        self.assertEqual(unit, Decimal("70.00"))
+        unit2, line2 = proportional_market_cost(
+            estimated_unit_value=Decimal("100.00"),
+            estimated_line_value=None,
+            quantity=Decimal("0"),
+        )
+        self.assertEqual(unit2, Decimal("70.00"))
+        self.assertEqual(line2, Decimal("70.00"))
 
 
 if __name__ == "__main__":

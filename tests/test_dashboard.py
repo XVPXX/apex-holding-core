@@ -20,6 +20,7 @@ from src.modules.bidding.dashboard import (
     apply_dashboard_filters,
     clear_notice_index,
     default_date_window,
+    encode_control_path_segment,
     load_dashboard,
     load_notice_detail,
     matches_search,
@@ -156,6 +157,8 @@ class _BrokenPncp:
     def __init__(self, error: Exception) -> None:
         self.error = error
         self.calls = 0
+        self.item_calls = 0
+        self.file_calls = 0
 
     def consultar_periodo(self, *args, **kwargs):
         self.calls += 1
@@ -166,6 +169,18 @@ class _BrokenPncp:
         raise self.error
 
     def buscar_periodo(self, *args, **kwargs):
+        self.calls += 1
+        raise self.error
+
+    def consultar_itens(self, *args, **kwargs):
+        self.item_calls += 1
+        raise self.error
+
+    def consultar_arquivos(self, *args, **kwargs):
+        self.file_calls += 1
+        raise self.error
+
+    def resolver_contratacao(self, *args, **kwargs):
         self.calls += 1
         raise self.error
 
@@ -1140,7 +1155,7 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertNotIn("DEFAULT_END_HORIZON_DAYS", js)
         self.assertNotIn("defaultEndYmd", js)
         self.assertIn("setView(", js)
-        self.assertIn('setView("home")', js)
+        self.assertIn("initialViewFromLocation()", js)
         self.assertIn("renderPipeline", js)
         self.assertIn("BRAZIL_UFS", js)
         self.assertIn("oportunidades", js)
@@ -1185,7 +1200,9 @@ class DashboardHttpTests(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertIn("bootstrapServerState()", static_js)
-        self.assertIn('setView("home")', static_js)
+        self.assertIn("initialViewFromLocation()", static_js)
+        self.assertIn("setView(initialViewFromLocation())", static_js)
+        self.assertIn("/api/analise/process", static_js)
         self.assertIn("/api/favorites", static_js)
         self.assertIn("/api/pipeline", static_js)
         self.assertNotIn("Dashboard vazio", static_js)
@@ -1211,15 +1228,28 @@ class DashboardHttpTests(unittest.TestCase):
         html = body.decode("utf-8")
         self.assertIn("Auditar Edital", html)
         self.assertIn("Resumo do lote", html)
-        self.assertIn("Despachar para o Slack", html)
+        self.assertNotIn("Despachar para o Slack", html)
+        self.assertNotIn("dispatch-btn", html)
         self.assertIn("Adicionar às Favoritas", html)
         self.assertIn("Enviar ao Pipeline", html)
         self.assertIn("favorite-btn", html)
         self.assertIn("pipeline-add-btn", html)
-        self.assertIn("arb-accordion", html)
-        self.assertIn("oficial", html.casefold())
+        self.assertIn("detail-actions-top", html)
+        self.assertIn("itens oficiais", html.casefold())
         self.assertIn("detail.js", html)
-        self.assertIn("detail-secondary", html)
+        # Layout reformado: sem rodapé "Dados complementares" / accordion vertical.
+        self.assertNotIn("Dados complementares do edital", html)
+        self.assertNotIn("detail-secondary", html)
+        css = (
+            Path(__file__).resolve().parents[1] / "src/core/static/dashboard.css"
+        ).read_text(encoding="utf-8")
+        # Barra de CTAs horizontal: não herda width:100% do .row-cta da lista.
+        self.assertIn(".detail-actions-top .row-cta", css)
+        self.assertRegex(
+            css,
+            r"\.detail-actions-top\s+\.row-cta[\s\S]*?width:\s*auto",
+        )
+        self.assertIn("flex-direction: row", css)
         detail_js = (
             Path(__file__).resolve().parents[1] / "src/core/static/detail.js"
         ).read_text(encoding="utf-8")
@@ -1228,6 +1258,20 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("addNoticeToPipeline", detail_js)
         self.assertIn("runFavoriteToggle", detail_js)
         self.assertIn("apex.dashboard.pipeline", detail_js)
+        self.assertIn("refreshQuotes", detail_js)
+        self.assertIn('apiBidsPath(control, "quotes")', detail_js)
+        self.assertIn("prefer_local", detail_js)
+        self.assertIn("cache local", detail_js)
+        self.assertIn("Custo Estimado por Proporção de Mercado", detail_js)
+        self.assertNotIn("runDispatch", detail_js)
+        self.assertIn("arb-items-table", html)
+        self.assertIn("R$ Órgão", html)
+        self.assertIn("R$ Mercado", html)
+        self.assertIn("Margem Real (%)", html)
+        self.assertIn("Auditoria Grok", html)
+        self.assertIn("pdf-tr-badge", html)
+        self.assertIn("Termo de Referência (PDF) Analisado com Sucesso", html)
+        self.assertIn("setPdfTrBadge", detail_js)
         ctype = dict(headers).get("Content-Type", "")
         self.assertIn("text/html", ctype)
 
@@ -1603,6 +1647,138 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("estimated_acquisition_cost", arb)
         self.assertIn("viability_label", arb)
         self.assertIn(arb["viability"], ("alta", "media", "risco"))
+        # Pintura rápida: cotações de fornecedor adiadas (quotes_pending).
+        self.assertTrue(arb.get("quotes_pending"))
+        self.assertIsNotNone(arb.get("estimated_acquisition_cost"))
+        self.assertIsNotNone(arb.get("estimated_gross_margin_pct"))
+
+    def test_bid_quotes_partial_fetch(self) -> None:
+        """Fetch parcial assíncrono recalcula arbitragem com cotações de mercado."""
+        status, payload, _ = self._request(
+            f"/api/bids/{quote('SIM-PNCP-002')}/quotes",
+            mode="sim",
+        )
+        self.assertEqual(status, 200)
+        assert isinstance(payload, dict)
+        self.assertTrue(payload.get("ok"))
+        self.assertTrue(payload.get("quotes_ready"))
+        self.assertEqual(payload["control_number"], "SIM-PNCP-002")
+        arb = payload["arbitration"]
+        self.assertFalse(arb.get("quotes_pending"))
+        self.assertIsNotNone(arb.get("estimated_acquisition_cost"))
+        self.assertIsNotNone(arb.get("estimated_gross_margin_pct"))
+
+    def test_bid_detail_local_only_skips_broken_pncp(self) -> None:
+        """GET /api/bids/:id (padrão) não consulta PNCP — só cache/SQLite."""
+        broken = _BrokenPncp(
+            PncpConnectionError("Tempo esgotado ao consultar o PNCP.")
+        )
+        db_path = Path(self._tmpdir.name) / "offline_detail.sqlite3"
+        prev_db = os.environ.get("APEX_BIDDING_DB_PATH")
+        prev_disable = os.environ.get("APEX_BIDDING_DB_DISABLE")
+        os.environ["APEX_BIDDING_DB_PATH"] = str(db_path)
+        os.environ.pop("APEX_BIDDING_DB_DISABLE", None)
+        reset_engines()
+        control = "00161847000158-1-000119/2026"
+        try:
+            cache = BiddingDbCache(db_path)
+            cache.upsert_notices(
+                [
+                    _notice(
+                        control,
+                        "Aquisição de kit teclado e mouse sem fio e pilha alcalina AA",
+                        value="80000.00",
+                        agency="Pref Offline",
+                        uf="MG",
+                    )
+                ]
+            )
+            cache.save_edital_dossier(
+                control,
+                pdf_text="Prazo de entrega: 10 dias úteis.",
+                pdf_attachment_title="Termo de Referência",
+                pdf_analyzed=True,
+                official_items=[
+                    {
+                        "item_number": 1,
+                        "description": (
+                            "TECLADO PARA INFORMATICA - TIPO: KIT TECLADO E "
+                            "MOUSE SEM FIO MULTIMIDIA ABNT2"
+                        ),
+                        "quantity": "50",
+                        "unit_measure": "UN",
+                        "unit_estimate": "220.00",
+                        "line_total": "11000.00",
+                    },
+                    {
+                        "item_number": 2,
+                        "description": "PILHA ALCALINA AA 1.5V",
+                        "quantity": "1000",
+                        "unit_measure": "UN",
+                        "unit_estimate": "4.50",
+                        "line_total": "4500.00",
+                    },
+                ],
+                arbitration={
+                    "estimated_gross_margin_pct": "30.00",
+                    "estimated_acquisition_cost": "10850.00",
+                    "line_items": [
+                        {
+                            "product_key": "kit teclado e mouse",
+                            "item_number": 1,
+                            "quantity": 50,
+                            "unit_cost": "180.00",
+                            "organ_unit_estimate": "220.00",
+                            "margin_pct": "18.18",
+                            "cost_basis": "market",
+                            "official_description": "KIT TECLADO E MOUSE SEM FIO",
+                        }
+                    ],
+                    "quotes_pending": False,
+                },
+            )
+            segment = encode_control_path_segment(control)
+            status, payload, _ = self._request(
+                f"/api/bids/{segment}",
+                pncp=broken,  # type: ignore[arg-type]
+            )
+            quotes_status, quotes, _ = self._request(
+                f"/api/bids/{segment}/quotes",
+                pncp=broken,  # type: ignore[arg-type]
+            )
+        finally:
+            reset_engines()
+            if prev_db is None:
+                os.environ.pop("APEX_BIDDING_DB_PATH", None)
+            else:
+                os.environ["APEX_BIDDING_DB_PATH"] = prev_db
+            if prev_disable is None:
+                os.environ["APEX_BIDDING_DB_DISABLE"] = "1"
+            else:
+                os.environ["APEX_BIDDING_DB_DISABLE"] = prev_disable
+
+        self.assertEqual(status, 200)
+        assert isinstance(payload, dict)
+        self.assertEqual(payload["control_number"], control)
+        self.assertEqual(payload.get("source"), "sqlite")
+        self.assertTrue(payload.get("pdf_analyzed"))
+        self.assertEqual(broken.calls, 0)
+        self.assertEqual(broken.item_calls, 0)
+        arb = payload.get("arbitration") or {}
+        self.assertGreaterEqual(len(arb.get("line_items") or []), 1)
+        self.assertNotIn(
+            "Tempo esgotado ao consultar o PNCP",
+            json.dumps(payload, ensure_ascii=False),
+        )
+
+        self.assertEqual(quotes_status, 200)
+        assert isinstance(quotes, dict)
+        self.assertTrue(quotes.get("ok"))
+        q_lines = (quotes.get("arbitration") or {}).get("line_items") or []
+        self.assertGreaterEqual(len(q_lines), 2)
+        priced = [row for row in q_lines if row.get("unit_cost") not in (None, "", "0")]
+        self.assertGreaterEqual(len(priced), 2)
+        self.assertEqual(broken.item_calls, 0)
 
     def test_bid_detail_api_not_found(self) -> None:
         status, payload, _ = self._request("/api/bids/MISSING-ID", mode="sim")
@@ -1653,6 +1829,101 @@ class DashboardHttpTests(unittest.TestCase):
         assert isinstance(payload, dict)
         self.assertFalse(payload["ok"])
         self.assertIn("XAI_API_KEY", payload["error"])
+
+    def test_audit_prefer_local_skips_broken_pncp(self) -> None:
+        """prefer_local=True não chama PNCP — evita falha de conexão na auditoria."""
+        broken = _BrokenPncp(
+            PncpConnectionError("Falha de conexão com o servidor público do PNCP.")
+        )
+        db_path = Path(self._tmpdir.name) / "dossier_audit.sqlite3"
+        prev_db = os.environ.get("APEX_BIDDING_DB_PATH")
+        prev_disable = os.environ.get("APEX_BIDDING_DB_DISABLE")
+        os.environ["APEX_BIDDING_DB_PATH"] = str(db_path)
+        os.environ.pop("APEX_BIDDING_DB_DISABLE", None)
+        reset_engines()
+        try:
+            cache = BiddingDbCache(db_path)
+            control = "00161847000158-1-000005/2026"
+            cache.upsert_notices(
+                [
+                    _notice(
+                        control,
+                        "Aquisição de kit teclado e mouse sem fio",
+                        value="50000.00",
+                        agency="Pref Local",
+                        uf="MG",
+                    )
+                ]
+            )
+            cache.save_edital_dossier(
+                control,
+                pdf_text=(
+                    "Prazo de entrega: 15 dias úteis após empenho. "
+                    "Local: almoxarifado central."
+                ),
+                pdf_attachment_title="Termo de Referência",
+                pdf_analyzed=True,
+                official_items=[
+                    {
+                        "item_number": 1,
+                        "description": (
+                            "TECLADO PARA INFORMATICA - TIPO: KIT TECLADO E "
+                            "MOUSE SEM FIO MULTIMIDIA ABNT2"
+                        ),
+                        "quantity": "100",
+                        "unit_measure": "UN",
+                        "unit_estimate": "250.00",
+                        "line_total": "25000.00",
+                    }
+                ],
+            )
+            status, payload, _ = self._request(
+                "/api/audit",
+                pncp=broken,  # type: ignore[arg-type]
+                method="POST",
+                body={
+                    "control_number": control,
+                    "object_text": "Aquisição de kit teclado e mouse sem fio",
+                    "estimated_value": "50000",
+                    "agency_name": "Pref Local",
+                    "uf": "MG",
+                    "prefer_local": True,
+                },
+                grok_factory=lambda: _AuditGrok(),
+            )
+        finally:
+            reset_engines()
+            if prev_db is None:
+                os.environ.pop("APEX_BIDDING_DB_PATH", None)
+            else:
+                os.environ["APEX_BIDDING_DB_PATH"] = prev_db
+            if prev_disable is None:
+                os.environ["APEX_BIDDING_DB_DISABLE"] = "1"
+            else:
+                os.environ["APEX_BIDDING_DB_DISABLE"] = prev_disable
+
+        self.assertEqual(status, 200)
+        assert isinstance(payload, dict)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload.get("dossier_source"), "sqlite")
+        self.assertEqual(broken.item_calls, 0)
+        self.assertEqual(broken.file_calls, 0)
+        self.assertNotIn(
+            "Falha de conexão com o servidor público do PNCP",
+            json.dumps(payload, ensure_ascii=False),
+        )
+        arb = payload.get("arbitration") or {}
+        lines = arb.get("line_items") or []
+        self.assertGreaterEqual(len(lines), 1)
+        # Cotação de mercado preenche R$ Mercado / custo do lote.
+        priced = [
+            row
+            for row in lines
+            if row.get("unit_cost") not in (None, "", 0, "0")
+        ]
+        self.assertGreaterEqual(len(priced), 1)
+        self.assertIsNotNone(arb.get("estimated_acquisition_cost"))
+        self.assertIsNotNone(arb.get("estimated_gross_margin_pct"))
 
     def test_dispatch_endpoint_mocked_webhook(self) -> None:
         calls: list[dict] = []

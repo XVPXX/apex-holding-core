@@ -27,7 +27,6 @@
     complement: document.getElementById("detail-complement"),
     countdown: document.getElementById("detail-countdown"),
     auditBtn: document.getElementById("audit-btn"),
-    dispatchBtn: document.getElementById("dispatch-btn"),
     favoriteBtn: document.getElementById("favorite-btn"),
     pipelineAddBtn: document.getElementById("pipeline-add-btn"),
     pipelineStatus: document.getElementById("pipeline-status"),
@@ -42,8 +41,12 @@
     arbAnchor: document.getElementById("arb-anchor"),
     arbBreakdown: document.getElementById("arb-breakdown"),
     arbLines: document.getElementById("arb-lines"),
+    arbItemsTable: document.getElementById("arb-items-table"),
+    arbItemsTbody: document.getElementById("arb-items-tbody"),
     arbSources: document.getElementById("arb-sources"),
-    dispatchStatus: document.getElementById("dispatch-status"),
+    backLink: document.getElementById("back-link"),
+    quotesStatus: document.getElementById("quotes-status"),
+    pdfTrBadge: document.getElementById("pdf-tr-badge"),
     error: document.getElementById("error"),
   };
 
@@ -95,7 +98,19 @@
     const prefix = "/bidding/";
     const path = decodeURIComponent(window.location.pathname || "");
     if (!path.startsWith(prefix)) return "";
-    return path.slice(prefix.length).replace(/\/$/, "");
+    // Path usa @ no lugar da barra do ano (ex.: ...-000119@2026).
+    return path
+      .slice(prefix.length)
+      .replace(/\/$/, "")
+      .replaceAll("@", "/");
+  }
+
+  function apiBidsPath(control, suffix) {
+    const cleaned = String(control || "")
+      .trim()
+      .replaceAll("/", "@");
+    const base = `/api/bids/${cleaned}`;
+    return suffix ? `${base}/${suffix}` : base;
   }
 
   function itemDisplayName(item) {
@@ -301,50 +316,70 @@
     }
   }
 
-  function renderItemAccordion(lines) {
-    if (!els.arbLines) return;
+  function setPdfTrBadge(analyzed, title) {
+    if (!els.pdfTrBadge) return;
+    if (analyzed) {
+      els.pdfTrBadge.hidden = false;
+      const label = (title || "").trim();
+      els.pdfTrBadge.textContent = label
+        ? `📄 Termo de Referência (PDF) Analisado com Sucesso · ${label}`
+        : "📄 Termo de Referência (PDF) Analisado com Sucesso";
+    } else {
+      els.pdfTrBadge.hidden = true;
+      els.pdfTrBadge.textContent =
+        "📄 Termo de Referência (PDF) Analisado com Sucesso";
+    }
+  }
+
+  function renderItemsTable(lines) {
+    if (!els.arbItemsTable || !els.arbItemsTbody) return;
     if (!lines.length) {
-      els.arbLines.innerHTML = "";
+      els.arbItemsTable.hidden = true;
+      els.arbItemsTbody.innerHTML = "";
       return;
     }
-    els.arbLines.innerHTML = lines
-      .map((item, idx) => {
+    els.arbItemsTable.hidden = false;
+    els.arbItemsTbody.innerHTML = lines
+      .map((item) => {
         const name = itemDisplayName(item);
-        const short = truncate(name, 110);
+        const short = truncate(name, 72);
         const qty = item.quantity != null ? item.quantity : "—";
-        const organUnit = money(
+        const organ = money(
           item.organ_unit_estimate != null
             ? item.organ_unit_estimate
             : item.estimated_unit_value
         );
-        const organTotal = money(
-          item.organ_line_total != null
-            ? item.organ_line_total
-            : item.estimated_line_value
-        );
-        const marketUnit = money(item.unit_cost);
-        const marketTotal = money(item.line_total);
+        const market = money(item.unit_cost);
         const mPct = pct(item.margin_pct);
-        const open = idx === 0 ? " open" : "";
-        return `<details class="arb-item" role="listitem"${open}>
-          <summary>
-            <span class="arb-item-title" title="${escapeHtml(name)}">${escapeHtml(short)}</span>
-            <span class="arb-item-meta">${escapeHtml(String(qty))} · margem ${escapeHtml(mPct)}</span>
-          </summary>
-          <div class="arb-item-body">
-            <p class="arb-item-full">${escapeHtml(name)}</p>
-            <dl class="arb-item-kpis">
-              <div><dt>Qtd</dt><dd>${escapeHtml(String(qty))}</dd></div>
-              <div><dt>Unit. órgão</dt><dd>${escapeHtml(organUnit)}</dd></div>
-              <div><dt>Total órgão</dt><dd>${escapeHtml(organTotal)}</dd></div>
-              <div><dt>Unit. mercado</dt><dd>${escapeHtml(marketUnit)}</dd></div>
-              <div><dt>Total mercado</dt><dd>${escapeHtml(marketTotal)}</dd></div>
-              <div><dt>Margem</dt><dd>${escapeHtml(mPct)}</dd></div>
-            </dl>
-          </div>
-        </details>`;
+        const proportional = item.cost_basis === "proportional";
+        return `<tr class="${proportional ? "is-estimated" : ""}">
+          <td title="${escapeHtml(name)}">${escapeHtml(short)}</td>
+          <td>${escapeHtml(String(qty))}</td>
+          <td>${escapeHtml(organ)}</td>
+          <td>${escapeHtml(market)}${
+            proportional
+              ? ' <span class="arb-est-tag" title="Custo Estimado por Proporção de Mercado">est.</span>'
+              : ""
+          }</td>
+          <td>${escapeHtml(mPct)}</td>
+        </tr>`;
       })
       .join("");
+  }
+
+  function renderItemAccordion(lines) {
+    // Tabela oficial (Qtd | R$ Órgão | R$ Mercado | Margem Real) é a fonte visual.
+    renderItemsTable(lines);
+  }
+
+  /** @type {object | null} */
+  let copilotStashMeta = null;
+
+  function setQuotesStatus(message, kind) {
+    if (!els.quotesStatus) return;
+    els.quotesStatus.hidden = !message;
+    els.quotesStatus.textContent = message || "";
+    els.quotesStatus.className = `dispatch-status${kind ? ` ${kind}` : ""}`;
   }
 
   function renderArbitration(panel) {
@@ -365,7 +400,12 @@
     const label = data.viability_label || "Risco";
     els.arbViability.textContent = label;
     els.arbViability.className = `viability-pill ${escapeHtml(code)}`;
-    els.arbNote.textContent = data.note || "";
+    const noteBits = [];
+    if (data.note) noteBits.push(data.note);
+    if (data.has_proportional_estimates) {
+      noteBits.push("[Custo Estimado por Proporção de Mercado] em um ou mais itens.");
+    }
+    els.arbNote.textContent = noteBits.join(" ");
 
     const lines = Array.isArray(data.line_items) ? data.line_items : [];
     const sources = Array.isArray(data.market_sources) ? data.market_sources : [];
@@ -455,11 +495,17 @@
       els.pncpLink.hidden = true;
     }
     renderArbitration(item.arbitration || null);
+    if (item.pdf_analyzed) {
+      setPdfTrBadge(true, item.pdf_attachment_title || "");
+    }
     syncActionButtons();
   }
 
   function renderAudit(payload) {
     els.auditPanel.hidden = false;
+    if (payload.pdf_analyzed) {
+      setPdfTrBadge(true, payload.pdf_attachment_title || "");
+    }
     if (!payload.ok) {
       const hint = payload.hint
         ? `<p class="muted">${escapeHtml(payload.hint)}</p>`
@@ -488,18 +534,32 @@
               : ""
           }</p>`
         : "";
+    const pagamento = payload.condicoes_pagamento
+      ? `<article>
+          <h3>Condições de Pagamento</h3>
+          <p>${escapeHtml(payload.condicoes_pagamento)}</p>
+        </article>`
+      : "";
+    const localExec = payload.local_execucao
+      ? `<article>
+          <h3>Local de Execução</h3>
+          <p>${escapeHtml(payload.local_execucao)}</p>
+        </article>`
+      : "";
     els.auditBody.innerHTML = `
       <div class="audit-grid">
         <article>
-          <h3>Requisitos Técnicos</h3>
+          <h3>Exigências Técnicas</h3>
           <p>${escapeHtml(payload.requisitos_tecnicos || "—")}</p>
         </article>
         <article>
           <h3>Prazos de Entrega</h3>
           <p>${escapeHtml(payload.prazos_entrega || "—")}</p>
         </article>
+        ${pagamento}
+        ${localExec}
         <article>
-          <h3>Riscos</h3>
+          <h3>Riscos Ocultos</h3>
           <p>${escapeHtml(payload.riscos || "—")}</p>
           ${alertsHtml}
         </article>
@@ -537,32 +597,37 @@
     }
   }
 
-  function setDispatchStatus(message, kind) {
-    els.dispatchStatus.hidden = !message;
-    els.dispatchStatus.textContent = message || "";
-    els.dispatchStatus.className = `dispatch-status${kind ? ` ${kind}` : ""}`;
-  }
-
   async function runAudit() {
     if (!notice) return;
     els.auditPanel.hidden = false;
     els.auditBody.innerHTML = '<p class="empty">Consultando Grok…</p>';
     try {
+      const body = {
+        control_number: notice.control_number,
+        object_text: notice.object_text,
+        complementary_info: notice.complementary_info,
+        agency_name: notice.agency_name,
+        uf: notice.uf,
+        modality_name: notice.modality_name,
+        status_name: notice.status_name,
+        estimated_value: notice.estimated_value,
+        source_url: notice.source_url,
+        matched_terms: notice.matched_terms || [],
+        // Preferir dossiê/SQLite local — evita falha síncrona no PNCP.
+        prefer_local: true,
+      };
+      if (arbitration && arbitration.estimated_acquisition_cost != null) {
+        body.market_estimate = arbitration.estimated_acquisition_cost;
+      }
+      if (copilotStashMeta) {
+        body.pdf_analyzed = !!copilotStashMeta.pdf_analyzed;
+        body.pdf_attachment_title = copilotStashMeta.pdf_attachment_title || "";
+        if (copilotStashMeta.pdf_error) body.pdf_error = copilotStashMeta.pdf_error;
+      }
       const response = await fetch("/api/audit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          control_number: notice.control_number,
-          object_text: notice.object_text,
-          complementary_info: notice.complementary_info,
-          agency_name: notice.agency_name,
-          uf: notice.uf,
-          modality_name: notice.modality_name,
-          status_name: notice.status_name,
-          estimated_value: notice.estimated_value,
-          source_url: notice.source_url,
-          matched_terms: notice.matched_terms || [],
-        }),
+        body: JSON.stringify(body),
       });
       const payload = await response.json();
       if (response.status === 503 || payload.ok === false) {
@@ -584,47 +649,89 @@
     }
   }
 
-  async function runDispatch() {
-    if (!notice) return;
-    els.dispatchBtn.disabled = true;
-    setDispatchStatus("Enviando para o Slack…", "pending");
+  async function refreshQuotes(control) {
+    if (!control) return;
+    setQuotesStatus("Atualizando cotações de mercado (cache local)…", "pending");
     try {
-      const body = {
-        control_number: notice.control_number,
-        object_text: notice.object_text,
-        complementary_info: notice.complementary_info,
-        agency_name: notice.agency_name,
-        uf: notice.uf,
-        modality_name: notice.modality_name,
-        status_name: notice.status_name,
-        estimated_value: notice.estimated_value,
-        proposal_open_at: notice.proposal_open_at,
-        proposal_close_at: notice.proposal_close_at,
-        source_url: notice.source_url,
-        matched_terms: notice.matched_terms || [],
-        public_base_url: window.location.origin,
-      };
-      if (arbitration && arbitration.estimated_acquisition_cost != null) {
-        body.estimated_acquisition_cost = arbitration.estimated_acquisition_cost;
-      }
-      const response = await fetch("/api/dispatch", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
+      const response = await fetch(apiBidsPath(control, "quotes"));
       const payload = await response.json();
       if (!response.ok || payload.ok === false) {
-        setDispatchStatus(
-          payload.error || "Não foi possível despachar para o Slack.",
-          "error"
-        );
+        const msg = payload.error || "Não foi possível atualizar as cotações.";
+        // Não assusta com timeout PNCP — este endpoint é só local.
+        if (/tempo esgotado|consultar o pncp/i.test(msg)) {
+          setQuotesStatus(
+            "Cotações locais indisponíveis para este edital. Reprocesse na Análise.",
+            "error"
+          );
+        } else {
+          setQuotesStatus(msg, "error");
+        }
         return;
       }
-      setDispatchStatus("Oportunidade despachada para o Slack.", "ok");
+      if (payload.arbitration) {
+        renderArbitration(payload.arbitration);
+      }
+      if (payload.has_proportional_estimates) {
+        setQuotesStatus(
+          "Cotações prontas — alguns itens usam [Custo Estimado por Proporção de Mercado].",
+          "ok"
+        );
+      } else {
+        setQuotesStatus("Cotações de mercado atualizadas (local).", "ok");
+      }
     } catch (err) {
-      setDispatchStatus(err.message || String(err), "error");
-    } finally {
-      els.dispatchBtn.disabled = false;
+      setQuotesStatus(err.message || String(err), "error");
+    }
+  }
+
+  const COPILOT_AUDIT_KEY = "apex.dashboard.copilot_audit";
+
+  function consumeCopilotStash(control) {
+    try {
+      const raw = sessionStorage.getItem(COPILOT_AUDIT_KEY);
+      if (!raw) return null;
+      const stash = JSON.parse(raw);
+      if (!stash || stash.control_number !== control) return null;
+      sessionStorage.removeItem(COPILOT_AUDIT_KEY);
+      return stash;
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  function applyCopilotStash(stash) {
+    if (!stash) return;
+    copilotStashMeta = {
+      pdf_analyzed: !!(
+        stash.pdf_analyzed ||
+        (stash.audit && stash.audit.pdf_analyzed)
+      ),
+      pdf_attachment_title:
+        stash.pdf_attachment_title ||
+        (stash.audit && stash.audit.pdf_attachment_title) ||
+        "",
+      pdf_error: stash.pdf_error || (stash.audit && stash.audit.pdf_error) || null,
+      prefer_local: true,
+    };
+    if (els.backLink) {
+      els.backLink.href = "/analise";
+      els.backLink.textContent = "← Voltar à Análise de Edital";
+    }
+    setPdfTrBadge(
+      copilotStashMeta.pdf_analyzed,
+      copilotStashMeta.pdf_attachment_title
+    );
+    if (stash.arbitration) {
+      renderArbitration(stash.arbitration);
+    }
+    if (stash.audit) {
+      renderAudit({ ...stash.audit, ok: stash.audit.ok !== false, arbitration: stash.arbitration });
+    } else if (stash.grok_error) {
+      renderAudit({
+        ok: false,
+        error: stash.grok_error,
+        hint: "Cadastro e arbitragem local já estão no dossiê.",
+      });
     }
   }
 
@@ -635,14 +742,48 @@
       els.error.textContent = "Número de controle ausente na URL.";
       return;
     }
+    const fromAnalise = /(?:\?|&)from=analise(?:&|$)/.test(location.search || "");
+    const stash = consumeCopilotStash(control);
+
+    // Offline-first: pinta stash do Copiloto imediatamente (zero espera de rede).
+    if (stash && stash.detail) {
+      renderDetail(stash.detail);
+      applyCopilotStash(stash);
+    }
+
     try {
-      const response = await fetch(`/api/bids/${encodeURIComponent(control)}`);
+      // API local-only (SQLite/índice) — sem PNCP síncrono.
+      const response = await fetch(apiBidsPath(control));
       const payload = await response.json();
       if (!response.ok) {
-        throw new Error(payload.error || `HTTP ${response.status}`);
+        if (stash && stash.detail) {
+          refreshQuotes(control);
+          return;
+        }
+        const msg = payload.error || `HTTP ${response.status}`;
+        if (/tempo esgotado|consultar o pncp/i.test(msg)) {
+          throw new Error(
+            "Edital ainda não está no cache local. Processe-o na Análise de Edital."
+          );
+        }
+        throw new Error(msg);
       }
       renderDetail(payload);
+      if (payload.pdf_analyzed) {
+        setPdfTrBadge(true, payload.pdf_attachment_title || "");
+      }
+      if (stash) applyCopilotStash(stash);
+      else if (fromAnalise && els.backLink) {
+        els.backLink.href = "/analise";
+        els.backLink.textContent = "← Voltar à Análise de Edital";
+      }
+      // Assíncrono: cotações de mercado (catálogo/Serper) sem bloquear a UI.
+      refreshQuotes(control);
     } catch (err) {
+      if (stash && stash.detail) {
+        refreshQuotes(control);
+        return;
+      }
       els.summary.textContent = "Edital não encontrado";
       els.error.hidden = false;
       els.error.textContent = err.message || String(err);
@@ -690,8 +831,9 @@
     );
   }
 
-  els.auditBtn.addEventListener("click", runAudit);
-  els.dispatchBtn.addEventListener("click", runDispatch);
+  if (els.auditBtn) {
+    els.auditBtn.addEventListener("click", runAudit);
+  }
   if (els.favoriteBtn) {
     els.favoriteBtn.addEventListener("click", runFavoriteToggle);
   }
