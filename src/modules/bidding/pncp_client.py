@@ -37,26 +37,30 @@ CONTROL_NUMBER_RE = re.compile(
     r"^(?P<cnpj>\d{14})-(?P<modality>\d+)-(?P<sequencial>\d{1,6})/(?P<ano>\d{4})$"
 )
 MIN_PAGE_SIZE = 10
-MAX_PAGE_SIZE = 50
+# Portal `/api/search/` aceita até 100 (validado); 50 é o default live estável.
+MAX_PAGE_SIZE = 100
 BRASILIA = timezone(timedelta(hours=-3))
 
 DEFAULT_MAX_RETRIES = 4
 DEFAULT_BACKOFF_BASE_SECONDS = 1.0
 DEFAULT_BACKOFF_CAP_SECONDS = 30.0
 DEFAULT_CACHE_TTL_SECONDS = 300
-# Timeout agressivo por request HTTP (Radar: alvo 3–5s total).
-# Falha rápida → soft-fallback SQLite / cache HTTP — nunca trava a UI.
-DEFAULT_HTTP_TIMEOUT = 4.5
+# Timeout por request HTTP — páginas grandes (`tam_pagina=50/100`) precisam
+# de folga; falha → soft-fallback SQLite / cache HTTP.
+DEFAULT_HTTP_TIMEOUT = 8.0
 DEFAULT_SEARCH_STATUS = "recebendo_proposta"
 DEFAULT_SEARCH_DOC_TYPE = "edital"
 # Varredura profunda na busca nativa do portal (`?q=`): sync worker / batch.
 DEEP_QUERY_MAX_PAGES = 5
+# Radar live: páginas 1..N em paralelo no `/api/search/` (fidelidade vs site).
+LIVE_SEARCH_PAGE_SIZE = 50
+LIVE_SEARCH_MAX_PAGES = 3
 # UF-only / browse em `/contratacoes/proposta` (sync worker): até 10 páginas.
 PROPOSTA_MAX_PAGES = 10
-# Radar interativo ("Buscar no PNCP"): 1 página curta — evita 10×timeout.
+# Radar interativo sem termo: 1 página em /proposta (filtros nativos).
 LIVE_PROPOSTA_MAX_PAGES = 1
-# Orçamento total de wall-clock para uma varredura live do Radar.
-LIVE_SCAN_BUDGET_SECONDS = 5.0
+# Orçamento total de wall-clock para varredura live do Radar (portal paralelo).
+LIVE_SCAN_BUDGET_SECONDS = 20.0
 
 # 27 UFs brasileiras (estados + DF) — fonte canônica para o select do dashboard.
 BRAZIL_UFS: tuple[str, ...] = (
@@ -311,6 +315,32 @@ def _payload_item_count(body: dict | list) -> int:
     return 0
 
 
+def _payload_total_records(body: dict | list) -> int | None:
+    """Total declarado pelo PNCP (`total` / `totalRegistros`), se presente."""
+    if not isinstance(body, dict):
+        return None
+    for key in ("total", "totalRegistros", "total_registros"):
+        raw = body.get(key)
+        if raw is None or raw == "":
+            continue
+        try:
+            return int(raw)
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def format_pncp_request_url(url: str, params: dict[str, str | int] | None) -> str:
+    """URL completa com query string (log de comparabilidade vs site PNCP)."""
+    from urllib.parse import urlencode
+
+    if not params:
+        return url
+    # Ordenação estável para diff fácil nos logs.
+    pairs = sorted((str(k), str(v)) for k, v in params.items())
+    return f"{url}?{urlencode(pairs)}"
+
+
 def _pncp_money_param(value: float | int | str) -> str:
     """Serializa capital para query param PNCP (ponto decimal, sem milhar)."""
     text = str(value).strip().replace(" ", "").replace(",", ".")
@@ -347,8 +377,22 @@ def format_pncp_date(value: str) -> str:
 
 
 def sanitize_search_term(q: str) -> str:
-    """Normaliza termo de busca nativa: strip, lower, colapsa espaços."""
-    return " ".join((q or "").strip().lower().split())
+    """Normaliza termo de busca nativa para o PNCP.
+
+    Strip, colapsa espaços, remove acentuação e faz casefold
+    (ex.: ``"Memória"`` → ``"memoria"``). A API pública indexa sem acento;
+    enviar acentuado omite a maioria dos editais.
+    """
+    import unicodedata
+
+    collapsed = " ".join((q or "").strip().split())
+    if not collapsed:
+        return ""
+    decomposed = unicodedata.normalize("NFKD", collapsed)
+    without_marks = "".join(
+        char for char in decomposed if not unicodedata.combining(char)
+    )
+    return without_marks.casefold()
 
 
 def parse_control_number(control_number: str) -> ControlNumberParts | None:
@@ -692,13 +736,40 @@ class PncpClient:
         max_pages: int | None = None,
         somente_ativas: bool = True,
         today: date | None = None,
+        parallel: bool = False,
     ) -> BiddingScan:
-        """Percorre até `DEEP_QUERY_MAX_PAGES` (padrão) da busca nativa `q` e/ou `uf`."""
-        page_cap = DEEP_QUERY_MAX_PAGES if max_pages is None else max(1, int(max_pages))
+        """Percorre páginas da busca nativa `q` e/ou `uf`.
+
+        Com ``parallel=True`` (Radar live): fetch concorrente das páginas
+        ``1..max_pages`` (default ``LIVE_SEARCH_MAX_PAGES``).
+        """
+        page_cap = (
+            LIVE_SEARCH_MAX_PAGES
+            if max_pages is None and parallel
+            else (DEEP_QUERY_MAX_PAGES if max_pages is None else max(1, int(max_pages)))
+        )
+        page_size = (
+            max(MIN_PAGE_SIZE, min(int(tamanho_pagina or LIVE_SEARCH_PAGE_SIZE), MAX_PAGE_SIZE))
+            if parallel
+            else tamanho_pagina
+        )
+        if parallel and page_cap > 1:
+            return self._buscar_paginas_paralelas(
+                q,
+                tamanho_pagina=page_size,
+                status=status,
+                tipos_documento=tipos_documento,
+                data_inicio=data_inicio,
+                data_fim=data_fim,
+                uf=uf,
+                max_pages=page_cap,
+                somente_ativas=somente_ativas,
+                today=today,
+            )
         first = self.buscar(
             q,
             pagina=1,
-            tamanho_pagina=tamanho_pagina,
+            tamanho_pagina=page_size,
             status=status,
             tipos_documento=tipos_documento,
             data_inicio=data_inicio,
@@ -712,7 +783,7 @@ class PncpClient:
             fetch_page=lambda pagina: self.buscar(
                 q,
                 pagina=pagina,
-                tamanho_pagina=tamanho_pagina,
+                tamanho_pagina=page_size,
                 status=status,
                 tipos_documento=tipos_documento,
                 data_inicio=data_inicio,
@@ -722,6 +793,105 @@ class PncpClient:
                 today=today,
             ),
             max_pages=page_cap,
+        )
+
+    def _buscar_paginas_paralelas(
+        self,
+        q: str,
+        *,
+        tamanho_pagina: int,
+        status: str,
+        tipos_documento: str,
+        data_inicio: str | None,
+        data_fim: str | None,
+        uf: str | None,
+        max_pages: int,
+        somente_ativas: bool,
+        today: date | None,
+    ) -> BiddingScan:
+        """Fetch paralelo das páginas 1..N do `/api/search/`."""
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        page_cap = max(1, int(max_pages))
+        pages_wanted = list(range(1, page_cap + 1))
+
+        def _fetch(pagina: int) -> BiddingPage:
+            return self.buscar(
+                q,
+                pagina=pagina,
+                tamanho_pagina=tamanho_pagina,
+                status=status,
+                tipos_documento=tipos_documento,
+                data_inicio=data_inicio,
+                data_fim=data_fim,
+                uf=uf,
+                somente_ativas=somente_ativas,
+                today=today,
+            )
+
+        by_page: dict[int, BiddingPage] = {}
+        errors: list[BaseException] = []
+        with ThreadPoolExecutor(max_workers=min(4, len(pages_wanted))) as pool:
+            futures = {pool.submit(_fetch, p): p for p in pages_wanted}
+            for fut in as_completed(futures):
+                pagina = futures[fut]
+                try:
+                    by_page[pagina] = fut.result()
+                except (PncpRateLimitError, PncpConnectionError, PncpError) as exc:
+                    errors.append(exc)
+                    LOGGER.warning(
+                        "pncp.parallel_page_failed q=%s pagina=%s error=%s",
+                        sanitize_search_term(q)[:80],
+                        pagina,
+                        exc,
+                    )
+
+        if not by_page:
+            if errors:
+                raise errors[0]
+            return BiddingScan(items=[], pages_read=0, source="live", total_records=0)
+
+        # Se página 1 revelar menos páginas totais, descarta extras vazias.
+        first = by_page.get(1) or next(iter(by_page.values()))
+        total_pages = int(first.total_pages or 0) or page_cap
+        keep_upto = min(page_cap, total_pages) if total_pages > 0 else page_cap
+
+        merged: list[BiddingNotice] = []
+        seen: set[str] = set()
+        sources: set[str] = set()
+        pages_read = 0
+        for pagina in range(1, keep_upto + 1):
+            page = by_page.get(pagina)
+            if page is None:
+                continue
+            pages_read += 1
+            sources.add(page.source)
+            for notice in page.items:
+                if notice.control_number in seen:
+                    continue
+                seen.add(notice.control_number)
+                merged.append(notice)
+
+        source = (
+            "cache"
+            if sources == {"cache"}
+            else ("mixed" if len(sources) > 1 else next(iter(sources), "live"))
+        )
+        LOGGER.info(
+            "pncp.parallel_search q=%s uf=%s pages=%s/%s raw_items=%s total=%s",
+            sanitize_search_term(q)[:80],
+            (uf or "").upper(),
+            pages_read,
+            keep_upto,
+            len(merged),
+            first.total_records,
+        )
+        return BiddingScan(
+            items=merged,
+            truncated=bool(first.total_pages and first.total_pages > pages_read),
+            pages_read=max(1, pages_read),
+            source=source,
+            total_records=first.total_records or len(merged),
         )
 
     def consultar_itens(
@@ -999,22 +1169,31 @@ class PncpClient:
                 continue
 
             elapsed_ms = (time.monotonic() - started) * 1000.0
+            request_url = format_pncp_request_url(url, params)
             if response.status_code == 204 or not response.content:
                 LOGGER.info(
-                    "pncp.http_ok url=%s params=%s status=%s elapsed_ms=%.0f items=0",
-                    url,
-                    params,
+                    "pncp.http_ok request_url=%s status=%s elapsed_ms=%.0f "
+                    "raw_items=0 total=None",
+                    request_url,
                     response.status_code,
                     elapsed_ms,
+                )
+                print(
+                    f"[PNCP] GET {request_url} → raw_items=0 total=None "
+                    f"status={response.status_code}",
+                    flush=True,
                 )
                 return None, "live"
             if response.status_code != 200:
                 LOGGER.error(
-                    "pncp.http_reject url=%s params=%s status=%s elapsed_ms=%.0f",
-                    url,
-                    params,
+                    "pncp.http_reject request_url=%s status=%s elapsed_ms=%.0f",
+                    request_url,
                     response.status_code,
                     elapsed_ms,
+                )
+                print(
+                    f"[PNCP] GET {request_url} → REJECT status={response.status_code}",
+                    flush=True,
                 )
                 raise PncpError(
                     f"PNCP recusou a consulta (HTTP {response.status_code}).",
@@ -1030,12 +1209,19 @@ class PncpClient:
             if not isinstance(body, (dict, list)):
                 raise PncpError("PNCP devolveu um JSON inesperado.")
             item_count = _payload_item_count(body)
+            total_records = _payload_total_records(body)
             LOGGER.info(
-                "pncp.http_ok url=%s params=%s status=200 elapsed_ms=%.0f items=%s",
-                url,
-                params,
+                "pncp.http_ok request_url=%s status=200 elapsed_ms=%.0f "
+                "raw_items=%s total=%s",
+                request_url,
                 elapsed_ms,
                 item_count,
+                total_records,
+            )
+            print(
+                f"[PNCP] GET {request_url} → raw_items={item_count} "
+                f"total={total_records}",
+                flush=True,
             )
             self._store_json_cache(url, params, body)
             return body, "live"

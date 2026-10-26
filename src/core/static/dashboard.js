@@ -2181,8 +2181,8 @@
 
   const LIVE_PNCP_MSG =
     "Consultando Portal do Governo Federal em Tempo Real...";
-  /** Hard abort do fetch — nunca deixa o spinner infinito (backend alvo ≤5s). */
-  const LIVE_FETCH_CLIENT_TIMEOUT_MS = 12000;
+  /** Hard abort do fetch — varredura portal páginas 1–3 (tam_pagina=50). */
+  const LIVE_FETCH_CLIENT_TIMEOUT_MS = 25000;
 
   function mayHitLivePncp() {
     const q = (els.search && els.search.value ? els.search.value : "").trim();

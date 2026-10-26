@@ -169,10 +169,15 @@ class _Pncp:
         data_fim: str | None = None,
         uf: str | None = None,
         max_pages: int | None = None,
+        parallel: bool = False,
         **_kwargs,
     ):
         self.search_calls.append(
-            (q, data_inicio, data_fim, tamanho_pagina, uf or "", max_pages)
+            (q, data_inicio, data_fim, tamanho_pagina, uf or "", max_pages, parallel)
+        )
+        # Compat com asserts em buscar_calls (varredura profunda = portal).
+        self.buscar_calls.append(
+            (q, data_inicio, data_fim, tamanho_pagina, uf or "", 1)
         )
         return self.scan
 
@@ -779,7 +784,9 @@ class DashboardFilterTests(unittest.TestCase):
         self.assertIn("RJ", result.available_ufs)
 
     def test_load_dashboard_uses_portal_term_search_when_query_present(self) -> None:
-        """Termo → `/api/search/?q=` primário (OpenAPI: /proposta não tem `q`)."""
+        """Termo → `/api/search/?q=` paralelo (OpenAPI: /proposta não tem `q`)."""
+        from src.modules.bidding.pncp_client import LIVE_SEARCH_MAX_PAGES, LIVE_SEARCH_PAGE_SIZE
+
         notice = _notice("NB-1", "Aquisição de notebooks para escolas")
         pncp = _Pncp(BiddingScan(items=[notice], pages_read=1))
         result = load_dashboard(
@@ -796,9 +803,12 @@ class DashboardFilterTests(unittest.TestCase):
             prefer_sqlite=False,
         )
         self.assertEqual(result.matched, 1)
-        self.assertEqual(pncp.search_calls, [])
         self.assertEqual(pncp.buscar_calls[0][0], "notebook")
         self.assertEqual(pncp.calls, [])
+        self.assertEqual(
+            pncp.search_calls[0],
+            ("notebook", None, None, LIVE_SEARCH_PAGE_SIZE, "", LIVE_SEARCH_MAX_PAGES, True),
+        )
 
     def test_load_dashboard_uf_only_uses_proposta_pagination(self) -> None:
         """UF sem keyword → `/contratacoes/proposta` 1 página live (não portal search)."""
@@ -862,10 +872,10 @@ class DashboardFilterTests(unittest.TestCase):
         self.assertEqual(result.metrics.active, 15)
         self.assertEqual(result.matched, 15)
         self.assertEqual(result.scanned, 15)
-        self.assertEqual(pncp.search_calls, [])
         self.assertEqual(pncp.buscar_calls[0][0], "notebook")
         self.assertEqual(pncp.buscar_calls[0][4], "MG")
         self.assertEqual(pncp.calls, [])
+        self.assertTrue(pncp.search_calls[0][-1])  # parallel=True
 
     def test_default_date_window(self) -> None:
         # UI/API: ambas as datas vazias (sem inventar +60d).
@@ -964,9 +974,9 @@ class DashboardFilterTests(unittest.TestCase):
             {row.control_number for row in result.items},
             {"hd-far", "hd-near"},
         )
-        self.assertEqual(pncp.search_calls, [])
         self.assertEqual(pncp.buscar_calls[0][0], "hd")
         self.assertEqual(pncp.calls, [])
+        self.assertTrue(pncp.search_calls[0][-1])  # parallel=True
 
     def test_parse_filters_defaults_multisector_empty_start(self) -> None:
         filters = parse_dashboard_filters(
@@ -1835,9 +1845,9 @@ class DashboardHttpTests(unittest.TestCase):
         assert isinstance(payload, dict)
         self.assertEqual(payload["matched"], 1)
         self.assertEqual(payload["items"][0]["control_number"], "PNCP-9")
-        self.assertEqual(pncp.search_calls, [])
         self.assertEqual(pncp.buscar_calls[0][0], "notebook")
         self.assertEqual(pncp.calls, [])
+        self.assertTrue(pncp.search_calls[0][-1])  # parallel=True
 
     def test_bids_endpoint_rejects_bad_status(self) -> None:
         status, payload, _ = self._request(

@@ -24,6 +24,9 @@ from src.modules.bidding.pncp_client import (
     BRAZIL_UFS,
     DEFAULT_SEARCH_STATUS,
     LIVE_PROPOSTA_MAX_PAGES,
+    LIVE_SEARCH_MAX_PAGES,
+    LIVE_SEARCH_PAGE_SIZE,
+    MAX_PAGE_SIZE,
     MIN_PAGE_SIZE,
     PROPOSTA_MAX_PAGES,
     BiddingNotice,
@@ -1420,8 +1423,7 @@ def _pncp_search_status(status: StatusFilter) -> str:
     return DEFAULT_SEARCH_STATUS
 
 
-# Termo via `/contratacoes/proposta`: 1 página (Radar interativo ≤5s).
-# Não paginar o portal `/api/search` morto antes disso.
+# Termo livre / tags → portal `/api/search/` com páginas paralelas.
 TERM_PROPOSTA_MAX_PAGES = LIVE_PROPOSTA_MAX_PAGES
 
 
@@ -1435,9 +1437,11 @@ def _fetch_scan(
 ) -> BiddingScan:
     """Live nativo alinhado à UI/OpenAPI do PNCP.
 
-    - Texto / tags → ``q`` em ``/api/search/`` (macros OR; fallback termo a termo).
+    - Texto / tags → ``q`` em ``/api/search/`` (páginas 1..3 em paralelo,
+      ``tam_pagina`` 50–100; sem re-filtro local que descarte hits do governo).
     - ``/contratacoes/proposta``: ``uf``, ``codigoMunicipioIbge``,
-      ``codigoModalidadeContratacao``, ``valorMinimo``/``valorMaximo``.
+      ``codigoModalidadeContratacao``, ``valorMinimo``/``valorMaximo``
+      **somente** quando o usuário selecionou teto/modalidade/município.
     """
     import time as _time
     from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -1449,32 +1453,43 @@ def _fetch_scan(
     uf_parts = [p for p in uf_filter.split(",") if p] if uf_filter else []
     uf = uf_parts[0] if len(uf_parts) == 1 else ""
     data_final = filters.data_final or proposta_http_data_final(today=today)
-    page_size = min(
-        max(int(filters.tamanho_pagina or MIN_PAGE_SIZE), MIN_PAGE_SIZE),
-        20,
-    )
+    # Busca textual: página grande (50–100). Sem termo: /proposta menor.
+    requested = int(filters.tamanho_pagina or 0)
+    if http_q or macro_terms:
+        page_size = (
+            LIVE_SEARCH_PAGE_SIZE
+            if requested <= MIN_PAGE_SIZE
+            else min(max(requested, LIVE_SEARCH_PAGE_SIZE), MAX_PAGE_SIZE)
+        )
+    else:
+        page_size = min(
+            max(requested or MIN_PAGE_SIZE, MIN_PAGE_SIZE),
+            MAX_PAGE_SIZE,
+        )
     codigo_modalidade = resolve_live_modality_code(filters)
     municipio_ibge = resolve_municipio_ibge(uf or (uf_parts[0] if uf_parts else ""), filters.municipality)
+    # Capital: só quando o usuário escolheu teto — nunca default implícito.
     valor_min = filters.min_value
     valor_max = filters.max_value
     started = _time.monotonic()
 
     LOGGER.info(
         "dashboard.pncp_native_params q=%r uf=%s municipio_ibge=%s modalidade=%s "
-        "valor_min=%s valor_max=%s interests=%s",
+        "valor_min=%s valor_max=%s page_size=%s interests=%s",
         http_q[:160],
-        uf or ",".join(uf_parts) or "",
+        uf or ",".join(uf_parts) or "BR",
         municipio_ibge,
         codigo_modalidade,
         valor_min,
         valor_max,
+        page_size,
         list(filters.interests or ()),
     )
 
     def _proposta_kwargs(target_uf: str | None) -> dict:
         return {
             "uf": target_uf or None,
-            "tamanho_pagina": page_size,
+            "tamanho_pagina": min(page_size, 50),
             "data_inicial": filters.data_inicial or None,
             "max_pages": LIVE_PROPOSTA_MAX_PAGES,
             "codigo_modalidade": codigo_modalidade,
@@ -1485,70 +1500,83 @@ def _fetch_scan(
 
     # 1) Texto/interesse → portal /api/search/ (única rota oficial com `q`).
     if http_q or macro_terms:
-        portal_terms = [http_q] if http_q else []
-        # Fallback estável: primeiras macros individuais (portal costuma rejeitar OR).
-        for term in macro_terms[:4]:
-            if term and term not in portal_terms:
-                portal_terms.append(term)
+        # Termo aberto primeiro; macros individuais só se o OR composto vier vazio.
+        portal_terms: list[str] = []
+        if http_q:
+            portal_terms.append(http_q)
+        if filters.interests:
+            for term in macro_terms[:4]:
+                if term and term not in portal_terms:
+                    portal_terms.append(term)
         merged: list[BiddingNotice] = []
         pages = 0
         sources: set[str] = set()
         seen: set[str] = set()
         last_error: BaseException | None = None
+        declared_total = 0
+        target_uf = uf or (uf_parts[0] if len(uf_parts) == 1 else None)
         for term in portal_terms[:4]:
             try:
-                portal = _portal_term_once(
+                portal = _portal_term_deep(
                     client,
                     query=term,
-                    uf=uf or (uf_parts[0] if len(uf_parts) == 1 else None),
+                    uf=target_uf,
                     tamanho_pagina=page_size,
                     status=filters.status,
                     today=today,
+                    max_pages=LIVE_SEARCH_MAX_PAGES,
                 )
             except (PncpRateLimitError, PncpConnectionError, PncpError) as exc:
                 last_error = exc
                 LOGGER.warning(
                     "dashboard.portal_term_failed q=%s uf=%s error=%s",
                     term,
-                    uf or "",
+                    uf or "BR",
                     exc,
                 )
                 continue
             pages += portal.pages_read
             sources.add(portal.source)
+            declared_total = max(declared_total, int(portal.total_records or 0))
             for notice in portal.items:
                 if notice.control_number in seen:
                     continue
-                # Pós-filtro OR das macros (+ ban concessão/imóvel nas tags TI/…).
-                if filters.interests:
-                    if not _matches_interests(notice, filters.interests):
-                        continue
-                elif macro_terms and not matches_interest_macro(
-                    notice, None, extra_terms=macro_terms
+                # Tags de interesse: pós-filtro local (ban concessão/imóvel).
+                # Termo digitado: confiar no ranking do PNCP — sem matches_search.
+                if filters.interests and not _matches_interests(
+                    notice, filters.interests
                 ):
                     continue
                 seen.add(notice.control_number)
                 merged.append(notice)
             if merged:
-                break  # 1ª leva útil basta para o Radar (≤5s)
+                break
         if merged:
             LOGGER.info(
-                "dashboard.portal_macro_hit q=%r api_items=%s pages=%s elapsed_ms=%.0f",
+                "dashboard.portal_macro_hit q=%r api_items=%s declared_total=%s "
+                "pages=%s elapsed_ms=%.0f",
                 http_q[:80],
                 len(merged),
+                declared_total,
                 pages,
                 (_time.monotonic() - started) * 1000.0,
             )
+            print(
+                f"[Radar] portal q={http_q!r} uf={uf or 'BR'} "
+                f"raw_items={len(merged)} declared_total={declared_total} "
+                f"pages={pages}",
+                flush=True,
+            )
             return BiddingScan(
                 items=merged,
-                truncated=False,
+                truncated=bool(declared_total and declared_total > len(merged)),
                 pages_read=max(1, pages),
                 source=(
                     "cache"
                     if sources == {"cache"}
                     else ("mixed" if len(sources) > 1 else next(iter(sources), "live"))
                 ),
-                total_records=len(merged),
+                total_records=declared_total or len(merged),
             )
         LOGGER.info(
             "dashboard.portal_macro_empty fallback_proposta q=%r error=%s",
@@ -1664,6 +1692,48 @@ def _proposta_term_scan(
     )
 
 
+def _portal_term_deep(
+    client: PncpClient,
+    *,
+    query: str,
+    uf: str | None,
+    tamanho_pagina: int,
+    status: StatusFilter,
+    today: date | None,
+    max_pages: int = LIVE_SEARCH_MAX_PAGES,
+) -> BiddingScan:
+    """Varredura fidedigna: `/api/search/?q=` com páginas 1..N em paralelo.
+
+    Confia nos itens brutos do PNCP (sem `matches_search` local que descarta
+    hits legítimos do governo). ``somente_ativas`` respeita o status da UI.
+    """
+    page_size = min(
+        max(int(tamanho_pagina or LIVE_SEARCH_PAGE_SIZE), MIN_PAGE_SIZE),
+        MAX_PAGE_SIZE,
+    )
+    scan = client.buscar_periodo(
+        query,
+        tamanho_pagina=page_size,
+        status=_pncp_search_status(status),
+        data_inicio=None,
+        data_fim=None,
+        uf=uf,
+        max_pages=max(1, int(max_pages)),
+        somente_ativas=status == "active",
+        today=today,
+        parallel=True,
+    )
+    LOGGER.info(
+        "dashboard.portal_term_deep q=%s uf=%s raw_items=%s declared_total=%s pages=%s",
+        sanitize_search_term(query)[:80],
+        uf or "BR",
+        len(scan.items),
+        scan.total_records,
+        scan.pages_read,
+    )
+    return scan
+
+
 def _portal_term_once(
     client: PncpClient,
     *,
@@ -1673,38 +1743,15 @@ def _portal_term_once(
     status: StatusFilter,
     today: date | None,
 ) -> BiddingScan:
-    """Secundário: uma única página `/api/search` — sem paginação profunda."""
-    page = client.buscar(
-        query,
-        pagina=1,
-        tamanho_pagina=tamanho_pagina,
-        status=_pncp_search_status(status),
-        data_inicio=None,
-        data_fim=None,
+    """Compat: delega à varredura profunda (páginas paralelas)."""
+    return _portal_term_deep(
+        client,
+        query=query,
         uf=uf,
-        somente_ativas=status == "active",
+        tamanho_pagina=tamanho_pagina,
+        status=status,
         today=today,
-    )
-    matched = [notice for notice in page.items if matches_search(notice, query)]
-    if not matched and page.items:
-        matched = list(page.items)
-    LOGGER.info(
-        "dashboard.portal_term_once q=%s uf=%s matched=%s",
-        query,
-        uf or "",
-        len(matched),
-    )
-    remaining = getattr(page, "remaining_pages", 0) or 0
-    try:
-        truncated = int(remaining) > 0
-    except (TypeError, ValueError):
-        truncated = False
-    return BiddingScan(
-        items=matched,
-        truncated=truncated,
-        pages_read=1,
-        source=page.source if page.source in ("live", "cache", "mixed") else "live",
-        total_records=len(matched),
+        max_pages=LIVE_SEARCH_MAX_PAGES,
     )
 
 

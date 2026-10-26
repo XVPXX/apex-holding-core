@@ -204,9 +204,9 @@ class PncpClientTests(unittest.TestCase):
         self.assertIn("DF", BRAZIL_UFS)
 
     def test_default_http_timeout_is_aggressive(self) -> None:
-        self.assertEqual(DEFAULT_HTTP_TIMEOUT, 4.5)
+        self.assertEqual(DEFAULT_HTTP_TIMEOUT, 8.0)
         client = PncpClient(use_cache=False)
-        self.assertEqual(client._timeout, 4.5)
+        self.assertEqual(client._timeout, 8.0)
 
     def test_uf_only_proposta_pagination_builds_sequential_pages(self) -> None:
         """UF sem keyword: pagina `/contratacoes/proposta` 1..N até PROPOSTA_MAX_PAGES."""
@@ -319,7 +319,7 @@ class PncpClientTests(unittest.TestCase):
         with self.assertRaises(PncpError):
             client.consultar_propostas("20261022", pagina=0)
         with self.assertRaises(PncpError):
-            client.consultar_propostas("20261022", tamanho_pagina=51)
+            client.consultar_propostas("20261022", tamanho_pagina=101)
         with self.assertRaises(PncpError):
             client.consultar_propostas("20261022", uf="XX")
         self.assertEqual(session.calls, [])
@@ -472,6 +472,57 @@ class PncpClientTests(unittest.TestCase):
         self.assertEqual(sanitize_search_term("NoteBook"), "notebook")
         self.assertEqual(sanitize_search_term("  impressora   laser "), "impressora laser")
         self.assertEqual(sanitize_search_term(""), "")
+        # Acentos removidos antes do HTTP — "memória" no site = q=memoria na API.
+        self.assertEqual(sanitize_search_term("memória"), "memoria")
+        self.assertEqual(sanitize_search_term("  Memória RAM "), "memoria ram")
+        self.assertEqual(sanitize_search_term("AÇÃO"), "acao")
+
+    def test_buscar_periodo_parallel_fetches_pages_and_logs_url(self) -> None:
+        """Radar live: páginas 1..3 em paralelo, tam_pagina=50, q sem acento."""
+        from src.modules.bidding.pncp_client import (
+            LIVE_SEARCH_MAX_PAGES,
+            LIVE_SEARCH_PAGE_SIZE,
+            SEARCH_URL,
+            format_pncp_request_url,
+        )
+
+        def handler(params):
+            self.assertEqual(params["q"], "memoria")
+            self.assertEqual(params["tam_pagina"], LIVE_SEARCH_PAGE_SIZE)
+            page = int(params["pagina"])
+            return _Response(
+                200,
+                {
+                    "items": [
+                        {
+                            "numero_controle_pncp": f"MEM-{page}-{i}",
+                            "description": f"Memória DDR4 página {page} item {i}",
+                            "uf": "MG",
+                            "data_fim_vigencia": "2026-12-15T18:00:00",
+                        }
+                        for i in range(1, 3)
+                    ],
+                    "total": 1345,
+                },
+            )
+
+        session = _Session(handler)
+        scan = PncpClient(session, use_cache=False).buscar_periodo(
+            "memória",
+            tamanho_pagina=LIVE_SEARCH_PAGE_SIZE,
+            max_pages=LIVE_SEARCH_MAX_PAGES,
+            parallel=True,
+            today=datetime(2026, 10, 22).date(),
+        )
+        self.assertEqual(len(session.calls), LIVE_SEARCH_MAX_PAGES)
+        pages = sorted(call["params"]["pagina"] for call in session.calls)
+        self.assertEqual(pages, [1, 2, 3])
+        self.assertEqual(len(scan.items), 6)
+        self.assertEqual(scan.total_records, 1345)
+        sample = format_pncp_request_url(SEARCH_URL, session.calls[0]["params"])
+        self.assertIn("q=memoria", sample)
+        self.assertIn(f"tam_pagina={LIVE_SEARCH_PAGE_SIZE}", sample)
+        self.assertTrue(sample.startswith(SEARCH_URL))
 
     def test_native_search_requires_query_or_uf(self) -> None:
         session = _Session(lambda params: _Response(200, {"items": [], "total": 0}))
