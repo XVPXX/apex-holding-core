@@ -1091,7 +1091,10 @@
 
     try {
       // 2) Resposta rápida (SQLite/índice, sem consultar_itens PNCP).
-      const response = await fetch(`/api/bids/${encodeURIComponent(control)}`);
+      let response = await fetch(`/api/bids/${encodeURIComponent(control)}`);
+      if (response.status === 404) {
+        response = await fetch(`/api/bids/${encodeURIComponent(control)}?live=1`);
+      }
       const payload = await response.json();
       if (!response.ok) {
         throw new Error(payload.error || `HTTP ${response.status}`);
@@ -1188,8 +1191,72 @@
       runAudit({ forceRefresh: true });
     });
   }
+  function noticeControl() {
+    return controlFromPath().replaceAll("@", "/");
+  }
+
+  async function refreshSupplierQuotes() {
+    const control = noticeControl();
+    const list = document.getElementById("quote-list");
+    if (!list || !control) return;
+    const response = await fetch(`/api/supplier-quotes?control_number=${encodeURIComponent(control)}`);
+    const payload = await response.json().catch(() => ({}));
+    const items = payload.items || [];
+    list.innerHTML = items.length
+      ? items
+          .map(
+            (row) =>
+              `<li>${escapeHtml(row.supplier_name)} · item ${escapeHtml(
+                String(row.item_number)
+              )} · R$ ${escapeHtml(row.unit_cost)} + frete R$ ${escapeHtml(row.freight || "0")}</li>`
+          )
+          .join("")
+      : `<li class="muted">Nenhuma cotação salva. A coluna Em Cotação usa estes valores.</li>`;
+  }
+
+  const quoteForm = document.getElementById("supplier-quote-form");
+  if (quoteForm) {
+    quoteForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const control = noticeControl();
+      const status = document.getElementById("quote-status");
+      const response = await fetch("/api/supplier-quotes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          control_number: control,
+          item_number: Number(document.getElementById("quote-item").value || 1),
+          supplier_name: document.getElementById("quote-supplier").value,
+          unit_cost: document.getElementById("quote-unit").value,
+          freight: document.getElementById("quote-freight").value,
+        }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (status) {
+        status.hidden = false;
+        status.textContent = response.ok
+          ? "Cotação salva. Recalculando a margem…"
+          : payload.error || "Falha ao salvar.";
+      }
+      if (response.ok) {
+        await fetch("/api/pipeline", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            control_number: control,
+            stage: "em_cotacao",
+            action: "upsert",
+          }),
+        }).catch(() => {});
+        await refreshSupplierQuotes();
+        loadDetail();
+      }
+    });
+  }
+
   // Load the edital immediately — don't block on favorites/pipeline hydrate.
   loadDetail();
+  refreshSupplierQuotes().catch(() => {});
   refreshPipelineCache().catch(() => {});
   refreshFavoritesCache()
     .catch(() => {})

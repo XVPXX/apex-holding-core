@@ -367,7 +367,7 @@
     writeSidebarCollapsed(next);
   }
 
-  /* —— Alert rules (localStorage) —— */
+  /* —— Alert rules: espelho local + perfil SQLite (o scanner lê o perfil). —— */
   function readAlertRules() {
     try {
       const raw = localStorage.getItem(ALERT_RULES_KEY);
@@ -390,6 +390,26 @@
 
   function writeAlertRules(rules) {
     localStorage.setItem(ALERT_RULES_KEY, JSON.stringify(rules));
+    fetch("/api/profile")
+      .then((response) => response.json())
+      .then((payload) => {
+        const profile = payload.profile || {};
+        const alerts = { ...(profile.alerts || {}) };
+        alerts.enabled = rules.enabled !== false;
+        alerts.margin_threshold_pct = rules.margin_threshold_pct;
+        alerts.keywords = rules.keywords || "";
+        alerts.ufs = String(rules.ufs || "")
+          .split(",")
+          .map((part) => part.trim().toUpperCase())
+          .filter(Boolean);
+        profile.alerts = alerts;
+        return fetch("/api/profile", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(profile),
+        });
+      })
+      .catch(() => {});
   }
 
   function fillAlertForm(rules) {
@@ -497,10 +517,10 @@
   function readInterests() {
     try {
       const raw = localStorage.getItem(INTERESTS_KEY);
-      // Sem chave ainda → default Tecnologia. Array vazio explícito = Nenhum.
-      if (raw == null) return ["tecnologia"];
+      // Sem chave: não força "Tecnologia". O perfil (CNAEs) dirige a busca.
+      if (raw == null) return [];
       const parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed)) return ["tecnologia"];
+      if (!Array.isArray(parsed)) return [];
       if (parsed.some((k) => String(k || "").trim().toLowerCase() === "none")) {
         return [];
       }
@@ -508,7 +528,7 @@
         .map((k) => String(k || "").trim().toLowerCase())
         .filter((k) => INTEREST_LABELS[k]);
     } catch {
-      return ["tecnologia"];
+      return [];
     }
   }
 
@@ -1532,6 +1552,11 @@
         ${badge}
       </div>
       <p class="opp-place">${escapeHtml(place)}</p>
+      ${
+        item.relevance_score
+          ? `<p class="relevance-pill" data-band="${escapeHtml(item.relevance_band || "")}">Relevância ${escapeHtml(String(item.relevance_score))}</p>`
+          : ""
+      }
       ${cat}
       <a class="opp-summary" href="${escapeHtml(path)}" title="${escapeHtml(
         item.object_preview || item.executive_summary || item.object_text || ""
@@ -2154,6 +2179,7 @@
   function setDocumentTitle(view) {
     const titles = {
       home: "Dashboard · Apex Holding",
+      analise: "Análise de Edital · Apex Holding",
       radar: "Radar de Oportunidades · Apex Holding",
       favorites: "Favoritas · Apex Holding",
       pipeline: "Pipeline · Apex Holding",
@@ -2163,7 +2189,7 @@
   }
 
   function setView(view) {
-    const allowed = ["home", "radar", "favorites", "pipeline", "settings"];
+    const allowed = ["home", "analise", "radar", "favorites", "pipeline", "settings"];
     activeView = allowed.includes(view) ? view : "home";
     if (els.favoritesOnly) {
       els.favoritesOnly.checked = activeView === "favorites";
@@ -2198,6 +2224,9 @@
       renderPipeline();
     } else if (activeView === "settings") {
       loadIntegrations();
+      loadCompanyProfile();
+    } else if (activeView === "analise") {
+      setSummary("Análise de Edital");
     } else if (activeView === "radar") {
       syncInterestChips();
       syncCapitalChips();
@@ -3044,9 +3073,141 @@
   ensureUfSelect();
   syncHomeUfSelect();
   ensureMunicipalityOptions([]);
+  async function loadCompanyProfile() {
+    const box = document.getElementById("profile-cnaes");
+    if (!box) return;
+    try {
+      const response = await fetch("/api/profile");
+      const payload = await response.json();
+      const profile = payload.profile || {};
+      const set = (id, value) => {
+        const el = document.getElementById(id);
+        if (el && "value" in el) el.value = value == null ? "" : String(value);
+      };
+      set("profile-name", profile.display_name || "");
+      set("profile-city", profile.city || "");
+      set("profile-uf", profile.uf || "");
+      set("profile-radius", profile.radius_km || 150);
+      set("profile-ufs", (profile.ufs || []).join(", "));
+      set("profile-tax", profile.tax_percent || "0");
+      set("profile-regime", profile.tax_regime || "mei");
+      set("profile-keywords", (profile.alerts && profile.alerts.keywords) || "");
+      set("profile-margin", (profile.alerts && profile.alerts.margin_threshold_pct) || "20");
+      const enabled = document.getElementById("profile-alerts");
+      if (enabled) enabled.checked = !profile.alerts || profile.alerts.enabled !== false;
+      const selected = new Set(profile.cnaes || []);
+      box.innerHTML = (profile.catalog || [])
+        .map((row) => {
+          const on = selected.has(row.code);
+          return `<label class="cnae-option"><input type="checkbox" value="${escapeHtml(row.code)}" ${
+            on ? "checked" : ""
+          }><span><strong>${escapeHtml(row.code)}</strong> ${escapeHtml(row.label || "")}</span></label>`;
+        })
+        .join("");
+    } catch (err) {
+      const status = document.getElementById("profile-status");
+      if (status) {
+        status.hidden = false;
+        status.textContent = err.message || String(err);
+      }
+    }
+  }
+
+  async function saveCompanyProfile(event) {
+    event.preventDefault();
+    const cnaes = [...document.querySelectorAll("#profile-cnaes input:checked")].map(
+      (el) => el.value
+    );
+    const body = {
+      display_name: document.getElementById("profile-name").value,
+      city: document.getElementById("profile-city").value,
+      uf: document.getElementById("profile-uf").value,
+      radius_km: Number(document.getElementById("profile-radius").value || 150),
+      ufs: document
+        .getElementById("profile-ufs")
+        .value.split(",")
+        .map((part) => part.trim().toUpperCase())
+        .filter(Boolean),
+      tax_regime: document.getElementById("profile-regime").value,
+      tax_percent: document.getElementById("profile-tax").value,
+      cnaes,
+      primary_cnae: cnaes[0] || "",
+      alerts: {
+        enabled: document.getElementById("profile-alerts").checked,
+        keywords: document.getElementById("profile-keywords").value,
+        margin_threshold_pct: document.getElementById("profile-margin").value,
+        ufs: document
+          .getElementById("profile-ufs")
+          .value.split(",")
+          .map((part) => part.trim().toUpperCase())
+          .filter(Boolean),
+      },
+    };
+    const status = document.getElementById("profile-status");
+    const response = await fetch("/api/profile", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (status) {
+      status.hidden = false;
+      status.textContent = response.ok
+        ? "Perfil salvo. Busca e scanner passam a usar estes CNAEs."
+        : payload.error || "Falha ao salvar o perfil.";
+    }
+  }
+
+  async function processCopilotEdital(rawInput) {
+    const statusEl = document.getElementById("copilot-status");
+    const errorEl = document.getElementById("copilot-error");
+    const submitBtn = document.getElementById("copilot-submit");
+    if (errorEl) {
+      errorEl.hidden = true;
+      errorEl.textContent = "";
+    }
+    if (statusEl) statusEl.textContent = "Consultando o PNCP e montando o dossiê…";
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const response = await fetch("/api/analise/process", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ input: rawInput, run_grok: true }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || payload.ok === false) {
+        throw new Error(payload.error || `Falha ao processar edital (HTTP ${response.status}).`);
+      }
+      const control = payload.control_number || "";
+      if (statusEl) statusEl.textContent = "Dossiê pronto. Abrindo o edital…";
+      window.location.assign(`/bidding/${encodeURIComponent(control)}`);
+    } catch (err) {
+      if (errorEl) {
+        errorEl.hidden = false;
+        errorEl.textContent = err.message || String(err);
+      }
+      if (statusEl) statusEl.textContent = "";
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  }
+
+  const profileForm = document.getElementById("profile-form");
+  if (profileForm) profileForm.addEventListener("submit", saveCompanyProfile);
+  const copilotForm = document.getElementById("copilot-form");
+  if (copilotForm) {
+    copilotForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const input = document.getElementById("copilot-input");
+      processCopilotEdital(input ? input.value : "");
+    });
+  }
+
   function viewFromHash() {
+    const path = (location.pathname || "/").replace(/\/+$/, "") || "/";
+    if (path === "/analise" || path === "/copiloto") return "analise";
     const hash = (window.location.hash || "").replace(/^#/, "").toLowerCase();
-    const allowed = ["home", "radar", "favorites", "pipeline", "settings"];
+    const allowed = ["home", "analise", "radar", "favorites", "pipeline", "settings"];
     return allowed.includes(hash) ? hash : "home";
   }
 

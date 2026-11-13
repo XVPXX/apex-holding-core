@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 import logging
+import os
 import sys
 from decimal import Decimal, InvalidOperation
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -18,11 +20,14 @@ from src.modules.bidding.analyzer import (
 )
 from src.modules.bidding.dashboard import (
     DashboardMode,
+    decode_control_path_segment,
     load_dashboard,
     load_notice_detail,
+    load_notice_quotes,
     parse_dashboard_filters,
     resolve_dashboard_mode,
 )
+from src.modules.bidding.edital_copilot import process_edital_analysis
 from src.modules.bidding.db_cache import BiddingDbCache, cache_ttl_days
 from src.modules.bidding.market_matcher import (
     arbitration_from_audit,
@@ -58,29 +63,81 @@ SlackDispatcher = Callable[..., SlackDispatchResult]
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
-    """Rotas: `/`, `/bidding/<id>`, `/api/bids`, `/api/bids/<id>`, `/api/audit`, `/api/dispatch`."""
+    """Rotas: `/`, `/analise`, `/bidding/<id>`, `/api/bids`, `/api/analise/process`, `/api/audit`."""
 
     pncp_client: PncpClient | None = None
     dashboard_mode: DashboardMode | None = None
     grok_factory: GrokFactory | None = None
     slack_dispatcher: SlackDispatcher | None = None
     public_base_url: str | None = None
+    auth_token: str | None = None
     protocol_version = "HTTP/1.1"
+
+    def _authorized(self) -> bool:
+        expected = getattr(self, "auth_token", None) or ""
+        if not expected:
+            return True
+        header = (self.headers.get("X-Apex-Token") or "").strip()
+        auth = (self.headers.get("Authorization") or "").strip()
+        if auth.lower().startswith("bearer "):
+            header = auth[7:].strip() or header
+        cookie = self.headers.get("Cookie") or ""
+        cookie_token = ""
+        for part in cookie.split(";"):
+            piece = part.strip()
+            if piece.startswith("apex_token="):
+                cookie_token = piece.split("=", 1)[1].strip()
+        candidate = header or cookie_token
+        if not candidate:
+            return False
+        try:
+            return hmac.compare_digest(candidate, expected)
+        except Exception:
+            return False
+
+    def _reject_unauthorized(self, path: str) -> None:
+        if path.startswith("/api/"):
+            self._send_json(
+                {"ok": False, "error": "token ausente ou inválido"},
+                status=401,
+            )
+            return
+        body = (
+            "<!DOCTYPE html><html lang='pt-BR'><head><meta charset='utf-8'>"
+            "<title>Acesso · Apex</title></head><body>"
+            "<form method='post' action='/api/session'>"
+            "<label>Token de acesso <input name='token' type='password' required></label>"
+            "<button type='submit'>Entrar</button></form></body></html>"
+        ).encode("utf-8")
+        self.send_response(401)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         path = parsed.path or "/"
+        if not self._authorized():
+            self._reject_unauthorized(path)
+            return
         try:
-            if path == "/":
+            if path == "/" or path in ("/analise", "/copiloto"):
                 self._send_dashboard_html()
                 return
             if path.startswith("/bidding/"):
                 # Página de detalhe — o id é resolvido no cliente via /api/bids/<id>
-                control = unquote(path[len("/bidding/") :]).strip()
+                control = decode_control_path_segment(path[len("/bidding/") :])
                 if not control:
                     self._send_json({"error": "control_number ausente"}, status=400)
                     return
                 self._send_file(STATIC_DIR / "detail.html", "text/html; charset=utf-8")
+                return
+            if path == "/api/profile":
+                self._handle_profile_get()
+                return
+            if path == "/api/supplier-quotes":
+                self._handle_supplier_quotes_get(parse_qs(parsed.query))
                 return
             if path == "/api/health":
                 mode = self.dashboard_mode or resolve_dashboard_mode()
@@ -111,8 +168,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._handle_bids(parse_qs(parsed.query))
                 return
             if path.startswith("/api/bids/"):
-                control = unquote(path[len("/api/bids/") :]).strip()
-                self._handle_bid_detail(control, parse_qs(parsed.query))
+                rest = path[len("/api/bids/") :].rstrip("/")
+                query = parse_qs(parsed.query)
+                # Fetch parcial: cotações de mercado em background.
+                if rest.endswith("/quotes"):
+                    control_raw = rest[: -len("/quotes")].rstrip("/")
+                    control = decode_control_path_segment(control_raw)
+                    self._handle_bid_quotes(control, query)
+                    return
+                control = decode_control_path_segment(rest)
+                self._handle_bid_detail(control, query)
                 return
             if path.startswith("/static/"):
                 self._serve_static(path[len("/static/") :])
@@ -133,7 +198,22 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         path = parsed.path or "/"
+        if path != "/api/session" and not self._authorized():
+            self._reject_unauthorized(path)
+            return
         try:
+            if path == "/api/session":
+                self._handle_session()
+                return
+            if path == "/api/profile":
+                self._handle_profile_save()
+                return
+            if path == "/api/supplier-quotes":
+                self._handle_supplier_quote_save()
+                return
+            if path == "/api/analise/process":
+                self._handle_analise_process()
+                return
             if path == "/api/audit":
                 self._handle_audit()
                 return
@@ -165,6 +245,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def do_DELETE(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         path = parsed.path or "/"
+        if not self._authorized():
+            self._reject_unauthorized(path)
+            return
         query = parse_qs(parsed.query)
         try:
             if path == "/api/favorites":
@@ -222,6 +305,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def do_PATCH(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         path = parsed.path or "/"
+        if not self._authorized():
+            self._reject_unauthorized(path)
+            return
         try:
             if path == "/api/pipeline":
                 self._handle_pipeline_move()
@@ -235,6 +321,65 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A003
         LOGGER.info("%s - %s", self.address_string(), format % args)
+
+    def _handle_profile_get(self) -> None:
+        from src.modules.bidding.company_profile import load_active_profile
+
+        self._send_json({"ok": True, "profile": load_active_profile()})
+
+    def _handle_profile_save(self) -> None:
+        from src.modules.bidding.company_profile import save_active_profile
+
+        payload = self._read_json_body()
+        profile = save_active_profile(payload.get("profile") or payload)
+        self._send_json({"ok": True, "profile": profile})
+
+    def _handle_supplier_quotes_get(self, query: dict[str, list[str]]) -> None:
+        from src.modules.bidding.company_profile import list_supplier_quotes
+
+        control = (_first(query, "control_number", "") or "").strip()
+        if not control:
+            self._send_json({"ok": False, "error": "control_number ausente"}, status=400)
+            return
+        self._send_json(
+            {"ok": True, "control_number": control, "items": list_supplier_quotes(control)}
+        )
+
+    def _handle_supplier_quote_save(self) -> None:
+        from src.modules.bidding.company_profile import save_supplier_quote
+
+        payload = self._read_json_body()
+        try:
+            saved = save_supplier_quote(payload)
+        except ValueError as exc:
+            self._send_json({"ok": False, "error": str(exc)}, status=400)
+            return
+        self._send_json({"ok": True, "quote": saved})
+
+    def _handle_session(self) -> None:
+        expected = getattr(self, "auth_token", None) or ""
+        token = ""
+        content_type = (self.headers.get("Content-Type") or "").lower()
+        if "application/json" in content_type:
+            token = str(self._read_json_body().get("token") or "")
+        else:
+            length = int(self.headers.get("Content-Length") or "0")
+            raw = self.rfile.read(length).decode("utf-8", errors="replace")
+            form = parse_qs(raw)
+            token = (form.get("token") or [""])[0]
+        if not expected or not hmac.compare_digest(token.strip(), expected):
+            self._send_json({"ok": False, "error": "token inválido"}, status=401)
+            return
+        body = json.dumps({"ok": True}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header(
+            "Set-Cookie",
+            f"apex_token={token.strip()}; HttpOnly; SameSite=Lax; Path=/",
+        )
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def _handle_integrations(self) -> None:
         """Status de integrações (Slack mascarado — nunca expõe o segredo completo)."""
@@ -620,6 +765,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             mode = resolve_dashboard_mode(mode_param)
         enrich_raw = (_first(query, "enrich", "") or "").strip().casefold()
         fetch_official = enrich_raw in {"1", "true", "yes", "on", "enrich"}
+        # Pintura rápida offline-first: só SQLite/índice (quotes em /quotes).
+        # ``live=1`` ou ``enrich=1`` libera consulta PNCP.
+        live_param = (_first(query, "live", "") or "").strip().casefold()
+        local_only = live_param not in {"1", "true", "yes", "on"} and not fetch_official
+        quotes_param = (_first(query, "quotes", "") or "").strip().casefold()
+        skip_quotes = quotes_param not in {"1", "true", "full", "yes", "on"}
         try:
             detail = load_notice_detail(
                 control,
@@ -629,6 +780,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 data_final=_first(query, "data_final", "") or None,
                 grok_client=self._optional_grok(),
                 fetch_official_items=fetch_official,
+                skip_market_quotes=skip_quotes,
+                local_only=local_only,
             )
         except (PncpRateLimitError, PncpConnectionError) as exc:
             self._send_json(
@@ -648,8 +801,82 @@ class DashboardHandler(BaseHTTPRequestHandler):
         body["enriched"] = fetch_official
         self._send_json(body)
 
+    def _handle_bid_quotes(self, control: str, query: dict[str, list[str]]) -> None:
+        """Fetch parcial local: cotações de mercado + margem (sem PNCP)."""
+        if not control:
+            self._send_json({"error": "control_number ausente"}, status=400)
+            return
+        mode_param = _first(query, "mode", "")
+        mode = self.dashboard_mode
+        if mode_param:
+            mode = resolve_dashboard_mode(mode_param)
+        try:
+            payload = load_notice_quotes(
+                control,
+                pncp_client=None,
+                mode=mode,
+                data_inicial=_first(query, "data_inicial", "") or None,
+                data_final=_first(query, "data_final", "") or None,
+                grok_client=self._optional_grok(),
+            )
+        except PncpError as exc:
+            message = str(exc)
+            status = 404 if "não encontrado" in message.casefold() else 400
+            self._send_json(
+                {"error": message, "ok": False, "source": "local"},
+                status=status,
+            )
+            return
+        self._send_json(payload)
+
+    def _handle_analise_process(self) -> None:
+        """Copiloto Tático: link/ID PNCP → compra + anexos + arbitragem + Grok."""
+        payload = self._read_json_body()
+        raw = str(
+            payload.get("input")
+            or payload.get("q")
+            or payload.get("url")
+            or payload.get("control_number")
+            or ""
+        ).strip()
+        if not raw:
+            raise PncpError(
+                "Informe o link do PNCP ou o ID da contratação no campo input."
+            )
+        run_grok = payload.get("run_grok", True)
+        if isinstance(run_grok, str):
+            run_grok = run_grok.strip().casefold() not in ("0", "false", "no", "off")
+        else:
+            run_grok = bool(run_grok)
+
+        grok: GrokClient | None = None
+        if run_grok:
+            try:
+                grok = self._build_grok()
+            except SettingsError as exc:
+                # Pipeline segue com arbitragem local; front mostra o aviso.
+                LOGGER.info("analise.grok_unavailable error=%s", exc)
+                grok = None
+
+        result = process_edital_analysis(
+            raw,
+            pncp_client=self.pncp_client or PncpClient(use_cache=True),
+            grok_client=grok,
+            run_grok=run_grok,
+        )
+        body = result.to_api_dict()
+        if run_grok and grok is None and not body.get("grok_error"):
+            body["grok_error"] = (
+                "XAI_API_KEY não configurada — dossiê com arbitragem local."
+            )
+        self._send_json(body)
+
     def _handle_audit(self) -> None:
-        """Analisar Margem: cache SQLite por controle → senão Grok (503 sem chave)."""
+        """Analisar Margem: cache Grok → dossiê local → PNCP só se pedido.
+
+        Sem ``XAI_API_KEY`` responde 503 (sem SIM silencioso).
+        ``prefer_local`` (padrão) evita falha síncrona de conexão com o PNCP.
+        """
         payload = self._read_json_body()
         notice = notice_from_audit_payload(payload)
         market = _optional_decimal(payload.get("market_estimate"))
@@ -664,8 +891,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         cache_only = cache_only_raw is True or str(
             cache_only_raw or ""
         ).strip().casefold() in {"1", "true", "yes", "on"}
+        prefer_local = bool(payload.get("prefer_local", True))
 
-        # Cache hit: devolve auditoria persistida sem gastar créditos Grok.
         if not force_refresh:
             try:
                 cached = BiddingDbCache().get_grok_audit(notice.control_number)
@@ -703,45 +930,112 @@ class DashboardHandler(BaseHTTPRequestHandler):
             )
             return
 
-        # Local arbitration first (official items when available).
         local_panel = None
         local_margin = None
         local_cost = market
         local_viability = ""
         arb_summary = ""
+        pdf_text = str(payload.get("pdf_text") or "").strip()
+        pdf_title = str(payload.get("pdf_attachment_title") or "").strip()
+        pdf_analyzed = bool(payload.get("pdf_analyzed")) and bool(pdf_text)
+        pdf_error = str(payload.get("pdf_error") or "").strip() or None
+        official_items = None
+        dossier_source = "payload"
+        skip_cogs = False
+
         try:
-            official_items = None
-            skip_cogs = False
+            from src.modules.bidding.arbitrage_engine import (
+                classify_object_nature,
+                nature_skips_goods_cogs,
+            )
+            from src.modules.bidding.pncp_client import PncpLotItem
+
+            nature = classify_object_nature(
+                notice.object_text,
+                modality_name=notice.modality_name or "",
+                complementary_info=notice.complementary_info or "",
+            )
+            skip_cogs = nature_skips_goods_cogs(nature)
+            cache = BiddingDbCache()
+            cached_notice = cache.get_by_control(notice.control_number)
+            if cached_notice is not None:
+                updates = {}
+                if not (notice.object_text or "").strip() and cached_notice.object_text:
+                    updates["object_text"] = cached_notice.object_text
+                if not (notice.agency_name or "").strip() and cached_notice.agency_name:
+                    updates["agency_name"] = cached_notice.agency_name
+                if not (notice.uf or "").strip() and cached_notice.uf:
+                    updates["uf"] = cached_notice.uf
+                if notice.estimated_value is None and cached_notice.estimated_value is not None:
+                    updates["estimated_value"] = cached_notice.estimated_value
+                if updates:
+                    notice = notice.model_copy(update=updates)
+            dossier = cache.get_edital_dossier(notice.control_number)
+            if dossier:
+                dossier_source = "sqlite"
+                if not pdf_text and dossier.get("pdf_text"):
+                    pdf_text = str(dossier["pdf_text"])
+                    pdf_title = str(dossier.get("pdf_attachment_title") or pdf_title)
+                    pdf_analyzed = bool(dossier.get("pdf_analyzed")) and bool(pdf_text)
+                    pdf_error = dossier.get("pdf_error")
+                raw_items = dossier.get("official_items") or []
+                if isinstance(raw_items, list) and raw_items:
+                    try:
+                        official_items = [
+                            PncpLotItem.model_validate(row)
+                            for row in raw_items
+                            if isinstance(row, dict)
+                        ]
+                    except Exception as exc:  # pragma: no cover
+                        LOGGER.debug("audit.dossier_items_invalid error=%s", exc)
+        except Exception as exc:  # pragma: no cover
+            LOGGER.debug("audit.local_dossier_skip error=%s", exc)
+
+        if not prefer_local and not skip_cogs:
             try:
-                from src.modules.bidding.arbitrage_engine import (
-                    classify_object_nature,
-                    nature_skips_goods_cogs,
-                )
+                from src.modules.bidding.pncp_client import parse_control_number
 
-                nature = classify_object_nature(
-                    notice.object_text,
-                    modality_name=notice.modality_name or "",
-                    complementary_info=notice.complementary_info or "",
-                )
-                skip_cogs = nature_skips_goods_cogs(nature)
-            except Exception:  # pragma: no cover
-                skip_cogs = False
-            if not skip_cogs:
-                try:
-                    from src.modules.bidding.pncp_client import parse_control_number
+                parsed = parse_control_number(notice.control_number)
+                if parsed is not None:
+                    client_pncp = self.pncp_client or PncpClient(use_cache=True)
+                    if official_items is None:
+                        try:
+                            official_items = client_pncp.consultar_itens(
+                                notice.control_number
+                            )
+                        except (PncpConnectionError, PncpRateLimitError, PncpError) as exc:
+                            LOGGER.info("audit.itens_pncp_soft_fail error=%s", exc)
+                    if not pdf_text:
+                        try:
+                            from src.modules.bidding.pdf_ingest import ingest_reference_pdf
 
-                    parsed = parse_control_number(notice.control_number)
-                    if parsed is not None:
-                        client_pncp = self.pncp_client or PncpClient(use_cache=True)
-                        official_items = client_pncp.consultar_itens(
-                            notice.control_number
-                        )
-                except Exception as exc:  # pragma: no cover - soft
-                    LOGGER.debug("audit.official_items_skip error=%s", exc)
+                            attachments = client_pncp.consultar_arquivos(
+                                notice.control_number
+                            )
+                            pdf_result = ingest_reference_pdf(
+                                attachments,
+                                session=getattr(client_pncp, "_session", None),
+                            )
+                            if pdf_result.analyzed:
+                                pdf_analyzed = True
+                                pdf_text = pdf_result.text
+                                pdf_title = pdf_result.attachment_title
+                                pdf_error = None
+                                dossier_source = "live"
+                            else:
+                                pdf_error = pdf_result.error
+                        except (PncpConnectionError, PncpRateLimitError, PncpError) as exc:
+                            LOGGER.info("audit.pdf_pncp_soft_fail error=%s", exc)
+                            if pdf_error is None:
+                                pdf_error = "PNCP indisponível — usando só dados locais."
+            except Exception as exc:  # pragma: no cover
+                LOGGER.debug("audit.pncp_skip error=%s", exc)
+
+        try:
             local_panel = build_arbitration_panel(
                 notice,
                 market_estimate=market,
-                official_items=official_items,
+                official_items=None if skip_cogs else official_items,
             )
             local_margin = local_panel.estimated_gross_margin_pct
             local_cost = local_panel.estimated_acquisition_cost or market
@@ -751,13 +1045,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 name = getattr(line, "official_description", None) or getattr(
                     line, "product_key", "item"
                 )
-                line_bits.append(
-                    f"{name}: margem={getattr(line, 'margin_pct', None)}"
-                )
+                line_bits.append(f"{name}: margem={getattr(line, 'margin_pct', None)}")
             arb_summary = (
                 f"viabilidade={local_panel.viability_label}; "
                 f"margem_lote={local_margin}; custo={local_cost}; "
                 f"natureza={getattr(local_panel, 'object_nature', 'goods')}; "
+                f"fonte_dossie={dossier_source}; "
                 + "; ".join(line_bits)
             )
         except Exception as exc:
@@ -771,6 +1064,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 local_margin_pct=local_margin,
                 local_cost=local_cost,
                 arbitration_summary=arb_summary,
+                pdf_text=pdf_text if pdf_analyzed else "",
+                pdf_attachment_title=pdf_title,
+                pdf_analyzed=pdf_analyzed,
+                pdf_error=pdf_error,
             )
             audit = merge_audit_with_local(
                 audit,
@@ -794,9 +1091,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if local_panel is not None and (
                 local_panel.line_items or getattr(local_panel, "skip_goods_cogs", False)
             ):
-                # Prefer local line breakdown / concession skip when available
-                merged = panel_to_dict(local_panel)
-                body["arbitration"] = merged
+                body["arbitration"] = panel_to_dict(local_panel)
             else:
                 body["arbitration"] = panel_to_dict(panel)
         else:
@@ -806,6 +1101,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             body["arbitration"] = panel_to_dict(panel)
         body["unified"] = True
         body["from_cache"] = False
+        body["dossier_source"] = dossier_source
         if audit.ok:
             try:
                 BiddingDbCache().save_grok_audit(
@@ -816,6 +1112,18 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 )
             except Exception as exc:  # pragma: no cover
                 LOGGER.warning("audit.cache_write_failed error=%s", exc)
+        try:
+            BiddingDbCache().save_edital_dossier(
+                notice.control_number,
+                pdf_text=pdf_text if pdf_analyzed else "",
+                pdf_attachment_title=pdf_title,
+                pdf_analyzed=pdf_analyzed,
+                pdf_error=pdf_error,
+                arbitration=body.get("arbitration") or {},
+                audit=body,
+            )
+        except Exception as exc:  # pragma: no cover
+            LOGGER.debug("audit.dossier_persist_skip error=%s", exc)
         status = 200 if audit.ok else 502
         self._send_json(body, status=status)
 
@@ -1026,6 +1334,19 @@ def create_handler(
     return BoundHandler
 
 
+def auth_token_for_host(host: str) -> str | None:
+    """Loopback fica aberto. Qualquer outro bind exige ``APEX_AUTH_TOKEN``."""
+    normalized = (host or "").strip().lower()
+    if normalized in {"127.0.0.1", "localhost", "::1"}:
+        return None
+    token = (os.getenv("APEX_AUTH_TOKEN") or "").strip()
+    if not token:
+        raise RuntimeError(
+            "Bind fora de 127.0.0.1 exige APEX_AUTH_TOKEN no ambiente."
+        )
+    return token
+
+
 def run_server(
     host: str = DEFAULT_HOST,
     port: int = DEFAULT_PORT,
@@ -1037,6 +1358,7 @@ def run_server(
     public_base_url: str | None = None,
 ) -> ThreadingHTTPServer:
     resolved = mode or resolve_dashboard_mode()
+    token = auth_token_for_host(host)
     handler = create_handler(
         pncp_client,
         mode=resolved,
@@ -1044,6 +1366,7 @@ def run_server(
         slack_dispatcher=slack_dispatcher,
         public_base_url=public_base_url,
     )
+    handler.auth_token = token
     server = ThreadingHTTPServer((host, port), handler)
     LOGGER.info(
         "dashboard.listen http://%s:%s pncp_mode=%s",

@@ -6,7 +6,7 @@ import json
 import os
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
@@ -68,12 +68,16 @@ def _notice(
     objeto: str,
     *,
     value: str | None = "1000.00",
-    close_at: str = "2026-10-30T18:00:00",
-    open_at: str = "2026-10-01T08:00:00",
+    close_at: str | None = None,
+    open_at: str | None = None,
     agency: str = "Órgão Teste",
     uf: str = "SP",
     modality_name: str = "Pregão - Eletrônico",
 ) -> BiddingNotice:
+    if close_at is None:
+        close_at = (date.today() + timedelta(days=24)).isoformat() + "T18:00:00"
+    if open_at is None:
+        open_at = "2026-10-01T08:00:00"
     return BiddingNotice(
         control_number=control,
         object_text=objeto,
@@ -1677,7 +1681,11 @@ class DashboardHttpTests(unittest.TestCase):
 
     def test_bids_endpoint_sim_mode_query(self) -> None:
         status, payload, _ = self._request(
-            "/api/bids?data_inicial=20261001&data_final=20261022&mode=sim&status=active"
+            "/api/bids?data_inicial="
+            + (date.today() - timedelta(days=2)).strftime("%Y%m%d")
+            + "&data_final="
+            + (date.today() + timedelta(days=40)).strftime("%Y%m%d")
+            + "&mode=sim&status=active"
         )
         self.assertEqual(status, 200)
         assert isinstance(payload, dict)
@@ -1788,15 +1796,15 @@ class DashboardHttpTests(unittest.TestCase):
 
     def test_bids_endpoint_value_filter_and_sort(self) -> None:
         notices = [
-            _notice("V1", "Aquisição de notebooks", value="1000.00", close_at="2026-10-28T12:00:00"),
-            _notice("V2", "Aquisição de notebooks", value="8000.00", close_at="2026-10-26T12:00:00"),
-            _notice("V3", "Aquisição de notebooks", value="3000.00", close_at="2026-10-29T12:00:00"),
+            _notice("V1", "Aquisição de notebooks", value="1000.00", close_at=(date.today() + timedelta(days=10)).isoformat() + "T12:00:00"),
+            _notice("V2", "Aquisição de notebooks", value="8000.00", close_at=(date.today() + timedelta(days=8)).isoformat() + "T12:00:00"),
+            _notice("V3", "Aquisição de notebooks", value="3000.00", close_at=(date.today() + timedelta(days=12)).isoformat() + "T12:00:00"),
         ]
         pncp = _Pncp(BiddingScan(items=notices, pages_read=1))
         query = urlencode(
             {
-                "data_inicial": "20261001",
-                "data_final": "20261022",
+                "data_inicial": (date.today() - timedelta(days=1)).strftime("%Y%m%d"),
+                "data_final": (date.today() + timedelta(days=30)).strftime("%Y%m%d"),
                 "status": "active",
                 "it_only": "1",
                 "min_value": "2000",
@@ -1824,8 +1832,8 @@ class DashboardHttpTests(unittest.TestCase):
         )
         query = urlencode(
             {
-                "data_inicial": "20261001",
-                "data_final": "20261022",
+                "data_inicial": (date.today() - timedelta(days=5)).strftime("%Y%m%d"),
+                "data_final": (date.today() + timedelta(days=40)).strftime("%Y%m%d"),
                 "status": "active",
                 "search": "notebook",
                 "it_only": "1",
@@ -1894,7 +1902,7 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("estimated_gross_margin_pct", arb)
         self.assertIn("estimated_acquisition_cost", arb)
         self.assertIn("viability_label", arb)
-        self.assertIn(arb["viability"], ("alta", "media", "risco"))
+        self.assertIn(arb["viability"], ("alta", "media", "risco", "cotacao"))
 
     def test_bid_detail_api_not_found(self) -> None:
         status, payload, _ = self._request("/api/bids/MISSING-ID", mode="sim")
@@ -1926,7 +1934,12 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("arbitration", payload)
         self.assertIn(
             payload["arbitration"]["viability_label"],
-            ("Margem Alta", "Média", "Risco"),
+            (
+                "Margem Alta",
+                "Média",
+                "Risco",
+                "Estimativa de catálogo — informe o custo do fornecedor",
+            ),
         )
         # Grok market estimate still exposed on the audit payload.
         self.assertEqual(Decimal(str(payload.get("market_estimate"))), Decimal("70000"))

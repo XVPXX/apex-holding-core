@@ -21,6 +21,7 @@ from src.modules.bidding.arbitrage_engine import (
     VIABILITY_MEDIUM_PCT,
     ArbitrageLineItem,
     ArbitrageResult,
+    CostBasis,
     classify_viability,
     compute_item_margin_pct,
     evaluate_lot_arbitrage,
@@ -35,7 +36,7 @@ from src.modules.bidding.market_pricing import (
 )
 from src.modules.bidding.pncp_client import BiddingNotice, PncpLotItem
 
-ViabilityCode = Literal["alta", "media", "risco"]
+ViabilityCode = Literal["alta", "media", "risco", "cotacao"]
 ArbitrationSource = Literal["catalog", "grok", "manual"]
 
 # Re-export thresholds for auto_scanner / tests.
@@ -82,6 +83,8 @@ class MarketLineItem(BaseModel):
     item_number: int = 0
     budget_secret: bool = False
     winner_source: MarketSourceRef | None = None
+    cost_basis: CostBasis = "none"
+    note: str = ""
 
 
 class MarketSourceRef(BaseModel):
@@ -134,6 +137,8 @@ class ArbitrationPanel(BaseModel):
     suggested_bid_value: Decimal | None = None
     object_nature: str = "goods"
     skip_goods_cogs: bool = False
+    quotes_pending: bool = False
+    has_proportional_estimates: bool = False
 
 
 def unit_cost_for_product(product: str) -> Decimal | None:
@@ -195,16 +200,25 @@ def build_arbitration_panel(
     market_estimate: Decimal | None = None,
     source: ArbitrationSource | None = None,
     official_items: list[PncpLotItem] | tuple[PncpLotItem, ...] | None = None,
+    skip_market_quotes: bool = False,
+    supplier_quotes: list | None = None,
+    tax_percent: Decimal | None = None,
 ) -> ArbitrationPanel:
     """Monta o painel com margem **item-a-item** (arbitrage_engine).
 
     Não compara o valor total do lote ao custo de um único item de mercado.
     Com ``official_items`` (API PNCP), usa qty / unitário / total do órgão.
+
+    ``skip_market_quotes=True`` devolve margens preliminares (70% proporcional)
+    para pintura rápida; o cliente busca cotações completas em seguida.
     """
     result = evaluate_lot_arbitrage(
         notice,
         market_estimate_override=market_estimate,
         official_items=official_items,
+        skip_market_quotes=skip_market_quotes,
+        supplier_quotes=supplier_quotes,
+        tax_percent=tax_percent,
     )
     resolved_source: ArbitrationSource
     if market_estimate is not None:
@@ -236,6 +250,10 @@ def build_arbitration_panel(
         suggested_bid_value=getattr(result, "suggested_bid_value", None),
         object_nature=str(getattr(result, "object_nature", "goods") or "goods"),
         skip_goods_cogs=bool(getattr(result, "skip_goods_cogs", False)),
+        quotes_pending=bool(getattr(result, "quotes_pending", False)),
+        has_proportional_estimates=bool(
+            getattr(result, "has_proportional_estimates", False)
+        ),
     )
 
 
@@ -309,6 +327,8 @@ def panel_to_dict(panel: ArbitrationPanel) -> dict:
         "viability_label": panel.viability_label,
         "source": panel.source,
         "budget_secret": secret,
+        "quotes_pending": bool(panel.quotes_pending),
+        "has_proportional_estimates": bool(panel.has_proportional_estimates),
         "line_items": [
             {
                 "product_key": item.product_key,
@@ -330,6 +350,8 @@ def panel_to_dict(panel: ArbitrationPanel) -> dict:
                 ),
                 "margin_pct": _dec_str(item.margin_pct),
                 "budget_secret": bool(getattr(item, "budget_secret", False)),
+                "cost_basis": item.cost_basis,
+                "note": item.note,
                 # Display name for UI — exact PNCP descricao when from official items.
                 "official_description": item.official_description
                 or item.query_string
@@ -404,6 +426,8 @@ def _arb_line_to_market(line: ArbitrageLineItem) -> MarketLineItem:
         item_number=line.item_number,
         budget_secret=secret,
         winner_source=winner,
+        cost_basis=line.cost_basis,
+        note=line.note,
     )
 
 

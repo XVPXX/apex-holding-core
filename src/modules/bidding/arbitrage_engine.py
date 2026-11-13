@@ -6,10 +6,16 @@ Margem bruta por item::
 
 Para lotes multi-item (ex.: equipamento fotográfico + SSD), isola o valor
 estimado de cada linha **antes** do lookup de mercado e só então calcula a margem.
+
+Quando o catálogo/fornecedores não devolvem cotação unitária, aplica-se o
+**fallback inteligente de margem**: custo = 70% do valor estimado da linha
+(margem preliminar ~30%), sinalizado como
+``[Custo Estimado por Proporção de Mercado]``.
 """
 
 from __future__ import annotations
 
+import logging
 import re
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Literal
@@ -29,7 +35,10 @@ from src.modules.bidding.market_pricing import (
 )
 from src.modules.bidding.pncp_client import BiddingNotice, PncpLotItem
 
-ViabilityCode = Literal["alta", "media", "risco"]
+LOGGER = logging.getLogger("src.modules.bidding.arbitrage_engine")
+
+ViabilityCode = Literal["alta", "media", "risco", "cotacao"]
+CostBasis = Literal["market", "proportional", "supplier", "none"]
 ObjectNature = Literal["goods", "concession", "rental", "license", "intangible_service"]
 
 # Concessão / locação / permissão / intangíveis — sem COGS de mercadoria.
@@ -92,6 +101,10 @@ VIABILITY_LABELS: dict[ViabilityCode, str] = {
     "media": "Média",
     "risco": "Risco",
 }
+
+# Fallback: custo base = 70% do valor do órgão → margem preliminar ~30%.
+PROPORTIONAL_COST_RATIO = Decimal("0.70")
+PROPORTIONAL_COST_LABEL = "[Custo Estimado por Proporção de Mercado]"
 
 _WS = re.compile(r"\s+")
 # Quantidade + produto (com cauda de atributos até separador).
@@ -157,6 +170,7 @@ class ArbitrageLineItem(BaseModel):
     note: str = ""
     item_number: int = 0
     budget_secret: bool = False
+    cost_basis: CostBasis = "none"
 
 
 class ArbitrageResult(BaseModel):
@@ -178,6 +192,8 @@ class ArbitrageResult(BaseModel):
     suggested_bid_value: Decimal | None = None
     object_nature: ObjectNature = "goods"
     skip_goods_cogs: bool = False
+    quotes_pending: bool = False
+    has_proportional_estimates: bool = False
 
 
 def classify_object_nature(
@@ -273,15 +289,74 @@ def classify_viability(margin_pct: Decimal | None) -> tuple[ViabilityCode, str]:
     return "risco", VIABILITY_LABELS["risco"]
 
 
+def proportional_market_cost(
+    *,
+    estimated_unit_value: Decimal | None,
+    estimated_line_value: Decimal | None,
+    quantity: Decimal,
+) -> tuple[Decimal | None, Decimal | None]:
+    """Estima custo de mercado como 70% do valor estimado do órgão.
+
+    Preferência: total da linha; senão unitário × quantidade (mín. 1).
+    Nunca deixa custo/margem vazios quando há valor estimado utilizável.
+    """
+    qty = quantity if quantity > 0 else Decimal("1")
+    if estimated_line_value is not None and estimated_line_value > 0:
+        market_line = (estimated_line_value * PROPORTIONAL_COST_RATIO).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+        market_unit = (market_line / qty).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+        return market_unit, market_line
+    if estimated_unit_value is not None and estimated_unit_value > 0:
+        market_unit = (estimated_unit_value * PROPORTIONAL_COST_RATIO).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+        market_line = (market_unit * qty).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+        return market_unit, market_line
+    return None, None
+
+
+def _line_note(
+    *,
+    est_line: Decimal | None,
+    market_line: Decimal | None,
+    cost_basis: CostBasis,
+) -> str:
+    if market_line is None:
+        return "Sem valor estimado nem cotação — custo/margem indisponíveis."
+    if cost_basis == "proportional":
+        bits = [PROPORTIONAL_COST_LABEL]
+        if est_line is not None:
+            bits.append(
+                f"Custo base = 70% de R$ {_fmt(est_line)} "
+                f"(= R$ {_fmt(market_line)}); margem preliminar ~30%."
+            )
+        return " ".join(bits)
+    if est_line is not None:
+        return (
+            f"Margem item = ((R$ {_fmt(est_line)} − R$ {_fmt(market_line)})"
+            f" / R$ {_fmt(est_line)}) × 100"
+        )
+    return ""
+
+
 def isolate_official_items(
     official_items: list[PncpLotItem] | tuple[PncpLotItem, ...],
     *,
     grok_client: Any | None = None,
+    skip_market_quotes: bool = False,
 ) -> list[ArbitrageLineItem]:
     """Arbitragem a partir dos itens oficiais PNCP (qty, unitário, total).
 
     Cada linha usa a **descrição oficial** para cotação ampliada
     (1 oferta vencedora por SKU — nunca URL de categoria genérica).
+
+    Com ``skip_market_quotes=True`` (pintura rápida do dossiê), pula o lookup
+    de fornecedores e usa só o fallback proporcional de 70%.
     """
     lines: list[ArbitrageLineItem] = []
     for item in official_items:
@@ -289,11 +364,20 @@ def isolate_official_items(
         # Quantidade inteira para painel; preserva fracionária no custo.
         qty = int(qty_dec) if qty_dec == qty_dec.to_integral_value() else max(1, int(qty_dec))
         body = item.description or item.short_label
-        quote = resolve_market_quote(body, grok_client=grok_client)
+        quote = None
         attrs = extract_product_attributes(body)
-        market_unit = quote.unit_price if quote else None
-        if market_unit is None and attrs is not None:
-            market_unit = unit_cost_for_family(attrs.product_family)
+        market_unit: Decimal | None = None
+        if not skip_market_quotes:
+            quote = resolve_market_quote(body, grok_client=grok_client)
+            market_unit = quote.unit_price if quote else None
+            if market_unit is None and attrs is not None:
+                market_unit = unit_cost_for_family(attrs.product_family)
+            if market_unit is None:
+                LOGGER.info(
+                    "arbitrage.market_quote_miss item=%s query=%s",
+                    item.item_number,
+                    (quote.query_string if quote else body)[:120],
+                )
         market_line = None
         if market_unit is not None and qty_dec > 0:
             market_line = (market_unit * qty_dec).quantize(
@@ -309,6 +393,17 @@ def isolate_official_items(
             est_unit = (est_line / qty_dec).quantize(
                 Decimal("0.01"), rounding=ROUND_HALF_UP
             )
+        cost_basis: CostBasis = "none"
+        if market_line is not None:
+            cost_basis = "market"
+        else:
+            market_unit, market_line = proportional_market_cost(
+                estimated_unit_value=est_unit,
+                estimated_line_value=est_line,
+                quantity=qty_dec,
+            )
+            if market_line is not None:
+                cost_basis = "proportional"
         margin = compute_item_margin_pct(est_line, market_line)
         query = (
             (quote.query_string if quote else "")
@@ -317,14 +412,9 @@ def isolate_official_items(
             or body[:80]
         )
         key = fold_text(item.short_label or (attrs.product_family if attrs else query))
-        note = ""
-        if market_line is None:
-            note = "Sem custo de mercado para este item; excluído da margem agregada."
-        elif est_line is not None:
-            note = (
-                f"Margem item = ((R$ {_fmt(est_line)} − R$ {_fmt(market_line)})"
-                f" / R$ {_fmt(est_line)}) × 100"
-            )
+        note = _line_note(
+            est_line=est_line, market_line=market_line, cost_basis=cost_basis
+        )
         secret = bool(getattr(item, "budget_secret", False))
         if secret:
             est_unit = None
@@ -352,6 +442,7 @@ def isolate_official_items(
                 note=note,
                 item_number=int(item.item_number or 0),
                 budget_secret=secret,
+                cost_basis=cost_basis,
             )
         )
     return lines
@@ -364,6 +455,7 @@ def isolate_lot_items(
     matched_terms: tuple[str, ...] = (),
     grok_client: Any | None = None,
     official_items: list[PncpLotItem] | tuple[PncpLotItem, ...] | None = None,
+    skip_market_quotes: bool = False,
 ) -> list[ArbitrageLineItem]:
     """Isola cada item do lote com valor estimado de linha + custo de mercado.
 
@@ -376,7 +468,11 @@ def isolate_lot_items(
        margem atribuindo o total do lote a um único SSD.
     """
     if official_items:
-        return isolate_official_items(official_items, grok_client=grok_client)
+        return isolate_official_items(
+            official_items,
+            grok_client=grok_client,
+            skip_market_quotes=skip_market_quotes,
+        )
 
     text = _WS.sub(" ", (object_text or "").strip())
     drafts = _parse_item_drafts(text, matched_terms=matched_terms)
@@ -386,11 +482,21 @@ def isolate_lot_items(
     # Cotação de mercado por rascunho
     enriched: list[dict[str, Any]] = []
     for draft in drafts:
-        quote = resolve_market_quote(draft["body"], grok_client=grok_client)
+        quote = None
         attrs = extract_product_attributes(draft["body"])
-        market_unit = quote.unit_price if quote else None
-        if market_unit is None and attrs is not None:
-            market_unit = unit_cost_for_family(attrs.product_family)
+        market_unit: Decimal | None = None
+        sources: tuple = ()
+        query_str = attrs.query_string if attrs else draft["product_key"]
+        if not skip_market_quotes:
+            quote = resolve_market_quote(draft["body"], grok_client=grok_client)
+            market_unit = quote.unit_price if quote else None
+            if market_unit is None and attrs is not None:
+                market_unit = unit_cost_for_family(attrs.product_family)
+            sources = quote.sources if quote else ()
+            query_str = (
+                (quote.query_string if quote else None)
+                or (attrs.query_string if attrs else draft["product_key"])
+            )
         qty = int(draft["qty"])
         market_line = None
         if market_unit is not None and qty > 0:
@@ -404,9 +510,8 @@ def isolate_lot_items(
                 "quantity": qty,
                 "body": draft["body"],
                 "attrs": attrs,
-                "query": (quote.query_string if quote else None)
-                or (attrs.query_string if attrs else draft["product_key"]),
-                "sources": quote.sources if quote else (),
+                "query": query_str,
+                "sources": sources,
                 "market_unit": market_unit,
                 "market_line": market_line,
                 "explicit_line": explicit,
@@ -451,20 +556,31 @@ def isolate_lot_items(
     for row in enriched:
         est_line = row["explicit_line"]
         qty = row["quantity"]
+        qty_dec = Decimal(qty) if qty > 0 else Decimal("1")
         est_unit = None
         if est_line is not None and qty > 0:
             est_unit = (est_line / Decimal(qty)).quantize(
                 Decimal("0.01"), rounding=ROUND_HALF_UP
             )
-        margin = compute_item_margin_pct(est_line, row["market_line"])
-        note = ""
-        if row["market_line"] is None:
-            note = "Sem custo de mercado para este item; excluído da margem agregada."
-        elif est_line is not None:
-            note = (
-                f"Margem item = ((R$ {_fmt(est_line)} − R$ {_fmt(row['market_line'])})"
-                f" / R$ {_fmt(est_line)}) × 100"
+        market_unit = row["market_unit"]
+        market_line = row["market_line"]
+        cost_basis: CostBasis = "none"
+        if market_line is not None:
+            cost_basis = "market"
+        else:
+            market_unit, market_line = proportional_market_cost(
+                estimated_unit_value=est_unit,
+                estimated_line_value=est_line,
+                quantity=qty_dec,
             )
+            if market_line is not None:
+                cost_basis = "proportional"
+                row["market_unit"] = market_unit
+                row["market_line"] = market_line
+        margin = compute_item_margin_pct(est_line, market_line)
+        note = _line_note(
+            est_line=est_line, market_line=market_line, cost_basis=cost_basis
+        )
         body_text = str(row.get("body") or "").strip()
         lines.append(
             ArbitrageLineItem(
@@ -472,8 +588,8 @@ def isolate_lot_items(
                 quantity=qty,
                 estimated_unit_value=est_unit,
                 estimated_line_value=est_line,
-                market_unit_cost=row["market_unit"],
-                market_line_cost=row["market_line"],
+                market_unit_cost=market_unit,
+                market_line_cost=market_line,
                 margin_pct=margin,
                 attributes=row["attrs"],
                 # Parsed object body — not PNCP oficial, but better than product_key.
@@ -481,9 +597,107 @@ def isolate_lot_items(
                 query_string=row["query"] or row["product_key"],
                 sources=tuple(row["sources"] or ()),
                 note=note,
+                cost_basis=cost_basis,
             )
         )
     return lines
+
+
+def supplier_cost_basis(lines: list[ArbitrageLineItem] | tuple[ArbitrageLineItem, ...]) -> bool:
+    """True só quando todo custo usado veio de cotação de fornecedor."""
+    bases = {
+        line.cost_basis
+        for line in lines
+        if line.market_line_cost is not None and line.cost_basis != "none"
+    }
+    return bool(bases) and bases <= {"supplier"}
+
+
+def honest_viability(
+    code: ViabilityCode,
+    label: str,
+    lines: list[ArbitrageLineItem] | tuple[ArbitrageLineItem, ...],
+) -> tuple[ViabilityCode, str]:
+    """Catálogo, web e proporção nunca viram Margem Alta."""
+    if supplier_cost_basis(lines):
+        return code, label
+    bases = {line.cost_basis for line in lines if line.market_line_cost is not None}
+    if not bases:
+        return "cotacao", "Aguardando cotação de fornecedor"
+    if bases <= {"proportional"}:
+        return "cotacao", "Estimativa proporcional — informe o custo do fornecedor"
+    return "cotacao", "Estimativa de catálogo — informe o custo do fornecedor"
+
+
+def apply_supplier_quotes(
+    lines: list[ArbitrageLineItem],
+    quotes: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None,
+    *,
+    tax_percent: Decimal | None = None,
+) -> list[ArbitrageLineItem]:
+    """Recalcula a linha com custo informado, frete e alíquota do perfil."""
+    if not quotes:
+        return lines
+    by_item: dict[int, dict[str, Any]] = {}
+    for raw in quotes:
+        if not isinstance(raw, dict):
+            continue
+        try:
+            number = int(raw.get("item_number") or 0)
+        except (TypeError, ValueError):
+            number = 0
+        by_item[number] = raw
+    tax_pct = tax_percent if tax_percent is not None else Decimal("0")
+    updated: list[ArbitrageLineItem] = []
+    for index, line in enumerate(lines):
+        quote = by_item.get(int(line.item_number or 0)) or by_item.get(index + 1)
+        if quote is None or line.item_number == 0 and int(quote.get("item_number") or 0) not in (
+            0,
+            index + 1,
+        ):
+            # item_number 0 só casa se a cotação também é 0 ou a posição.
+            if quote is None:
+                updated.append(line)
+                continue
+        try:
+            unit = Decimal(str(quote.get("unit_cost")))
+            freight = Decimal(str(quote.get("freight") or "0"))
+        except Exception:
+            updated.append(line)
+            continue
+        qty = Decimal(line.quantity or 1)
+        if qty <= 0:
+            qty = Decimal("1")
+        landed_line = (unit * qty + freight).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        landed_unit = (landed_line / qty).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        est_line = line.estimated_line_value
+        tax_value = Decimal("0")
+        if est_line is not None and tax_pct:
+            tax_value = (est_line * tax_pct / Decimal("100")).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+        net_cost = (landed_line + tax_value).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        margin = compute_item_margin_pct(est_line, net_cost)
+        supplier = str(quote.get("supplier_name") or "fornecedor").strip()
+        note = (
+            f"Cotação de fornecedor ({supplier}): unitário R$ {_fmt(unit)}"
+            f" + frete R$ {_fmt(freight)}"
+        )
+        if tax_pct:
+            note += f" + imposto {tax_pct}% (R$ {_fmt(tax_value)})"
+        note += ". Margem calculada sobre custo real informado."
+        updated.append(
+            line.model_copy(
+                update={
+                    "market_unit_cost": landed_unit,
+                    "market_line_cost": net_cost,
+                    "margin_pct": margin,
+                    "cost_basis": "supplier",
+                    "note": note,
+                }
+            )
+        )
+    return updated
 
 
 def evaluate_lot_arbitrage(
@@ -492,6 +706,9 @@ def evaluate_lot_arbitrage(
     grok_client: Any | None = None,
     market_estimate_override: Decimal | None = None,
     official_items: list[PncpLotItem] | tuple[PncpLotItem, ...] | None = None,
+    skip_market_quotes: bool = False,
+    supplier_quotes: list[dict[str, Any]] | None = None,
+    tax_percent: Decimal | None = None,
 ) -> ArbitrageResult:
     """Avalia o edital com margem item-a-item e agrega para o painel.
 
@@ -505,6 +722,9 @@ def evaluate_lot_arbitrage(
 
     Sem itens oficiais, a agregada é a média ponderada das margens das
     linhas cotadas (pelo valor estimado de cada linha).
+
+    Itens sem cotação de fornecedor recebem custo proporcional (70%) —
+    nunca deixam Custo Total / Margem do Lote como vazios quando há valor.
     """
     nature = classify_object_nature(
         notice.object_text,
@@ -541,7 +761,9 @@ def evaluate_lot_arbitrage(
         matched_terms=notice.matched_terms,
         grok_client=grok_client,
         official_items=official_items,
+        skip_market_quotes=skip_market_quotes,
     )
+    lines = apply_supplier_quotes(lines, supplier_quotes, tax_percent=tax_percent)
 
     priced = [
         line
@@ -550,7 +772,7 @@ def evaluate_lot_arbitrage(
         and line.estimated_line_value is not None
         and line.market_line_cost is not None
     ]
-    # Custo total = Σ mercado de **todos** os itens com cotação (oficial ou parse).
+    # Custo total = Σ mercado de **todos** os itens com custo (cotado ou estimado).
     costed = [line for line in lines if line.market_line_cost is not None]
     acquisition = None
     if market_estimate_override is not None:
@@ -614,6 +836,7 @@ def evaluate_lot_arbitrage(
 
     code, label = classify_viability(margin)
     sources = _dedupe_sources(lines)
+    has_proportional = any(line.cost_basis == "proportional" for line in lines)
 
     note_bits: list[str] = []
     target_margin = default_target_margin_pct()
@@ -660,14 +883,26 @@ def evaluate_lot_arbitrage(
             f"Lote com {len(lines)} itens isolados — valor do lote não é comparado "
             f"ao custo de um único SKU."
         )
+    if has_proportional:
+        note_bits.append(
+            f"{PROPORTIONAL_COST_LABEL} em itens sem cotação unitária de fornecedor "
+            f"(custo base = 70% do valor estimado → margem preliminar ~30%)."
+        )
     if any(line.market_line_cost is None for line in lines):
         note_bits.append(
-            "Itens sem cotação de mercado foram isolados mas excluídos da margem."
+            "Itens sem valor estimado nem cotação permanecem sem custo/margem."
+        )
+    if skip_market_quotes:
+        note_bits.append(
+            "Cotações de mercado em atualização assíncrona — valores preliminares."
         )
     if not lines:
         note_bits.append(
             "Não foi possível isolar itens do objeto para arbitragem item-a-item."
         )
+    code, label = honest_viability(code, label, lines)
+    if not supplier_cost_basis(lines) and lines:
+        note_bits.insert(0, f"{label}.")
 
     return ArbitrageResult(
         line_items=tuple(lines),
@@ -684,6 +919,8 @@ def evaluate_lot_arbitrage(
         suggested_bid_value=suggested_bid,
         object_nature=nature,
         skip_goods_cogs=False,
+        quotes_pending=bool(skip_market_quotes),
+        has_proportional_estimates=has_proportional,
     )
 
 

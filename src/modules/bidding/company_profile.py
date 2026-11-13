@@ -1,0 +1,458 @@
+"""Perfil comercial da conta (um ativo agora; várias linhas depois).
+
+Os CNAEs e a sede não estão cravados na busca: o catálogo de CNAE é
+referência de domínio, e o perfil ativo (SQLite) diz quais códigos,
+UFs, raio e alíquota valem. O seed só preenche a tabela vazia.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from datetime import datetime
+from decimal import Decimal, ROUND_HALF_UP
+from typing import Any
+
+from sqlalchemy import DateTime, Integer, String, Text
+from sqlalchemy.orm import Mapped, Session, mapped_column
+
+from src.modules.bidding.db_cache import BRASILIA, Base, get_engine
+from src.modules.bidding.filters import fold_text
+
+LOGGER = logging.getLogger("src.modules.bidding.company_profile")
+
+# Catálogo de domínio (não é a empresa). Termos alimentam a busca.
+CNAE_CATALOG: dict[str, dict[str, Any]] = {
+    "4751-2/01": {
+        "label": "Equipamentos e suprimentos de informática",
+        "terms": ["notebook", "computador", "impressora", "monitor", "ssd"],
+    },
+    "4772-5/00": {
+        "label": "Cosméticos, produtos de perfumaria e de higiene pessoal",
+        "terms": ["cosmetico", "higiene pessoal", "shampoo", "sabonete"],
+    },
+    "4781-4/00": {
+        "label": "Vestuário e acessórios",
+        "terms": ["vestuario", "uniforme", "camiseta", "calcado"],
+    },
+    "4759-8/99": {
+        "label": "Outros artigos de uso pessoal e doméstico",
+        "terms": ["artigo domestico", "seguranca residencial", "utensilio"],
+    },
+    "4742-3/00": {
+        "label": "Material elétrico",
+        "terms": ["material eletrico", "lampada", "cabo eletrico", "disjuntor"],
+    },
+    "4789-0/05": {
+        "label": "Produtos saneantes domissanitários",
+        "terms": ["saneante", "material de limpeza", "detergente", "desinfetante"],
+    },
+    "4741-5/00": {
+        "label": "Tintas e materiais para pintura",
+        "terms": ["tinta", "verniz", "pintura"],
+    },
+    "4789-0/07": {
+        "label": "Equipamentos para escritório",
+        "terms": ["material de escritorio", "cadeira de escritorio", "fragmentadora"],
+    },
+    "4789-0/99": {
+        "label": "Outros produtos não especificados (embalagens e afins)",
+        "terms": ["embalagem", "sacola", "caixa de papelao"],
+    },
+    "4754-7/01": {
+        "label": "Móveis",
+        "terms": ["movel", "mesa", "armario", "estante"],
+    },
+    "4755-5/03": {
+        "label": "Artigos de cama, mesa e banho",
+        "terms": ["cama mesa e banho", "lencol", "toalha"],
+    },
+    "4744-0/03": {
+        "label": "Materiais hidráulicos",
+        "terms": ["material hidraulico", "registro", "tubo pvc"],
+    },
+    "4753-9/00": {
+        "label": "Eletrodomésticos e equipamentos de áudio e vídeo",
+        "terms": ["eletrodomestico", "ventilador", "televisor"],
+    },
+    "4744-0/01": {
+        "label": "Ferragens e ferramentas",
+        "terms": ["ferramenta", "parafuso", "fechadura"],
+    },
+    "4744-0/99": {
+        "label": "Outros materiais de construção",
+        "terms": ["material de construcao", "cimento", "argamassa"],
+    },
+    "4752-1/00": {
+        "label": "Equipamentos de telefonia e comunicação",
+        "terms": ["telefone", "radio comunicador", "headset"],
+    },
+}
+
+# Aplicado uma vez, quando não existe perfil. Tudo é editável em Configurações.
+SEED_PROFILE: dict[str, Any] = {
+    "display_name": "Perfil inicial",
+    "legal_form": "MEI",
+    "city": "Muriaé",
+    "uf": "MG",
+    "lat": -21.1306,
+    "lon": -42.3664,
+    "radius_km": 150,
+    "ufs": ["MG"],
+    "tax_regime": "mei",
+    "tax_percent": "6.00",
+    "cnaes": list(CNAE_CATALOG.keys()),
+    "primary_cnae": "4751-2/01",
+    "alerts": {
+        "enabled": True,
+        "margin_threshold_pct": "20",
+        "keywords": "",
+        "ufs": ["MG"],
+        "goods_only": True,
+        "prefer_me_epp": True,
+    },
+}
+
+_ME_EPP = (
+    "exclusivo para me",
+    "exclusiva para me",
+    "me/epp",
+    "me epp",
+    "microempresa",
+    "empresa de pequeno porte",
+    "lc 123",
+    "lei complementar 123",
+    "art. 48",
+    "artigo 48",
+)
+_GOODS_MODALITY = ("dispensa", "pregao", "pregão")
+_SERVICE_HINTS = (
+    "prestacao de servico",
+    "servicos de",
+    "locacao de mao",
+    "contratacao de empresa",
+)
+
+
+class CompanyProfileRow(Base):
+    """Uma linha por perfil. `is_active` escolhe o perfil corrente (sem multi-usuário ainda)."""
+
+    __tablename__ = "company_profiles"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    is_active: Mapped[int] = mapped_column(Integer, default=1)
+    payload_json: Mapped[str] = mapped_column(Text, default="{}")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(BRASILIA),
+    )
+
+
+class SupplierQuoteRow(Base):
+    """Cotação informada pelo operador, por item do edital e por perfil."""
+
+    __tablename__ = "supplier_quotes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    profile_id: Mapped[int] = mapped_column(Integer, default=1)
+    control_number: Mapped[str] = mapped_column(String(128), default="")
+    item_number: Mapped[int] = mapped_column(Integer, default=0)
+    supplier_name: Mapped[str] = mapped_column(String(256), default="")
+    unit_cost: Mapped[str] = mapped_column(String(32), default="")
+    freight: Mapped[str] = mapped_column(String(32), default="0")
+    note: Mapped[str] = mapped_column(Text, default="")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(BRASILIA),
+    )
+
+
+def _money(value: object, default: str = "0") -> str:
+    try:
+        dec = Decimal(str(value).replace(",", "."))
+    except Exception:
+        dec = Decimal(default)
+    return str(dec.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+
+def _session(db_path: str | None = None) -> Session:
+    engine = get_engine(db_path)
+    Base.metadata.create_all(engine)
+    return Session(engine)
+
+
+def catalog_entry(code: str) -> dict[str, Any] | None:
+    return CNAE_CATALOG.get((code or "").strip())
+
+
+def normalize_profile(raw: dict[str, Any] | None) -> dict[str, Any]:
+    """Normaliza um payload de perfil sem assumir a empresa do seed."""
+    src = dict(raw or {})
+    alerts_in = src.get("alerts") if isinstance(src.get("alerts"), dict) else {}
+    cnaes = []
+    for code in src.get("cnaes") or []:
+        text = str(code).strip()
+        if text and text not in cnaes:
+            cnaes.append(text)
+    ufs = [str(u).strip().upper() for u in (src.get("ufs") or []) if str(u).strip()]
+    alert_ufs = [
+        str(u).strip().upper()
+        for u in (alerts_in.get("ufs") or ufs)
+        if str(u).strip()
+    ]
+    primary = str(src.get("primary_cnae") or (cnaes[0] if cnaes else "")).strip()
+    return {
+        "display_name": str(src.get("display_name") or "Perfil").strip() or "Perfil",
+        "legal_form": str(src.get("legal_form") or "").strip(),
+        "city": str(src.get("city") or "").strip(),
+        "uf": str(src.get("uf") or "").strip().upper(),
+        "lat": src.get("lat"),
+        "lon": src.get("lon"),
+        "radius_km": int(src.get("radius_km") or 150),
+        "ufs": ufs,
+        "tax_regime": str(src.get("tax_regime") or "mei").strip().lower() or "mei",
+        "tax_percent": _money(src.get("tax_percent") or "0"),
+        "cnaes": cnaes,
+        "primary_cnae": primary,
+        "alerts": {
+            "enabled": bool(alerts_in.get("enabled", True)),
+            "margin_threshold_pct": _money(alerts_in.get("margin_threshold_pct") or "20"),
+            "keywords": str(alerts_in.get("keywords") or "").strip(),
+            "ufs": alert_ufs,
+            "goods_only": bool(alerts_in.get("goods_only", True)),
+            "prefer_me_epp": bool(alerts_in.get("prefer_me_epp", True)),
+        },
+    }
+
+
+def profile_public(row_id: int, payload: dict[str, Any]) -> dict[str, Any]:
+    body = normalize_profile(payload)
+    body["id"] = row_id
+    body["cnae_details"] = [
+        {
+            "code": code,
+            "label": (catalog_entry(code) or {}).get("label") or code,
+            "terms": list((catalog_entry(code) or {}).get("terms") or []),
+            "primary": code == body["primary_cnae"],
+            "known": code in CNAE_CATALOG,
+        }
+        for code in body["cnaes"]
+    ]
+    body["search_terms"] = search_terms_for(body)
+    body["catalog"] = [
+        {"code": code, "label": meta["label"], "terms": meta["terms"]}
+        for code, meta in CNAE_CATALOG.items()
+    ]
+    return body
+
+
+def search_terms_for(profile: dict[str, Any]) -> list[str]:
+    """Termos de busca: keywords do alerta, senão termos dos CNAEs do perfil."""
+    custom = str((profile.get("alerts") or {}).get("keywords") or "").strip()
+    if custom:
+        parts = [p.strip() for p in custom.replace(";", ",").split(",") if p.strip()]
+        if parts:
+            return parts
+    seen: list[str] = []
+    for code in profile.get("cnaes") or []:
+        entry = catalog_entry(str(code))
+        if not entry:
+            continue
+        for term in entry.get("terms") or []:
+            if term not in seen:
+                seen.append(str(term))
+    return seen
+
+
+def ensure_seed(db_path: str | None = None) -> dict[str, Any]:
+    """Cria o perfil inicial só se a tabela estiver vazia."""
+    with _session(db_path) as session:
+        row = session.query(CompanyProfileRow).filter_by(is_active=1).one_or_none()
+        if row is None:
+            row = (
+                session.query(CompanyProfileRow)
+                .order_by(CompanyProfileRow.id.asc())
+                .first()
+            )
+        if row is None:
+            row = CompanyProfileRow(
+                is_active=1,
+                payload_json=json.dumps(SEED_PROFILE, ensure_ascii=False),
+                updated_at=datetime.now(BRASILIA),
+            )
+            session.add(row)
+            session.commit()
+            session.refresh(row)
+        payload = json.loads(row.payload_json or "{}")
+        return profile_public(int(row.id), payload)
+
+
+def load_active_profile(db_path: str | None = None) -> dict[str, Any]:
+    return ensure_seed(db_path)
+
+
+def save_active_profile(payload: dict[str, Any], db_path: str | None = None) -> dict[str, Any]:
+    """Atualiza o perfil ativo. Não cria usuário; a linha continua endereçável por id."""
+    normalized = normalize_profile(payload)
+    with _session(db_path) as session:
+        row = session.query(CompanyProfileRow).filter_by(is_active=1).one_or_none()
+        if row is None:
+            row = CompanyProfileRow(is_active=1, payload_json="{}")
+            session.add(row)
+        row.payload_json = json.dumps(normalized, ensure_ascii=False)
+        row.is_active = 1
+        row.updated_at = datetime.now(BRASILIA)
+        session.commit()
+        session.refresh(row)
+        return profile_public(int(row.id), normalized)
+
+
+def list_supplier_quotes(
+    control_number: str,
+    *,
+    profile_id: int | None = None,
+    db_path: str | None = None,
+) -> list[dict[str, Any]]:
+    profile = load_active_profile(db_path)
+    pid = int(profile_id or profile["id"])
+    key = (control_number or "").strip()
+    with _session(db_path) as session:
+        rows = (
+            session.query(SupplierQuoteRow)
+            .filter_by(profile_id=pid, control_number=key)
+            .order_by(SupplierQuoteRow.item_number.asc(), SupplierQuoteRow.id.asc())
+            .all()
+        )
+        return [_quote_dict(row) for row in rows]
+
+
+def save_supplier_quote(payload: dict[str, Any], db_path: str | None = None) -> dict[str, Any]:
+    profile = load_active_profile(db_path)
+    pid = int(payload.get("profile_id") or profile["id"])
+    control = str(payload.get("control_number") or "").strip()
+    if not control:
+        raise ValueError("control_number é obrigatório.")
+    try:
+        item_number = int(payload.get("item_number") or 0)
+    except (TypeError, ValueError):
+        item_number = 0
+    supplier = str(payload.get("supplier_name") or "").strip() or "Fornecedor"
+    unit = _money(payload.get("unit_cost"))
+    if Decimal(unit) < 0:
+        raise ValueError("unit_cost inválido.")
+    freight = _money(payload.get("freight") or "0")
+    note = str(payload.get("note") or "").strip()
+    with _session(db_path) as session:
+        row = (
+            session.query(SupplierQuoteRow)
+            .filter_by(
+                profile_id=pid,
+                control_number=control,
+                item_number=item_number,
+                supplier_name=supplier,
+            )
+            .one_or_none()
+        )
+        if row is None:
+            row = SupplierQuoteRow(
+                profile_id=pid,
+                control_number=control,
+                item_number=item_number,
+                supplier_name=supplier,
+            )
+            session.add(row)
+        row.unit_cost = unit
+        row.freight = freight
+        row.note = note
+        row.updated_at = datetime.now(BRASILIA)
+        session.commit()
+        session.refresh(row)
+        saved = _quote_dict(row)
+    saved["tax_percent"] = profile.get("tax_percent")
+    saved["tax_regime"] = profile.get("tax_regime")
+    return saved
+
+
+def _quote_dict(row: SupplierQuoteRow) -> dict[str, Any]:
+    return {
+        "id": int(row.id),
+        "profile_id": int(row.profile_id),
+        "control_number": row.control_number,
+        "item_number": int(row.item_number or 0),
+        "supplier_name": row.supplier_name,
+        "unit_cost": row.unit_cost,
+        "freight": row.freight or "0.00",
+        "note": row.note or "",
+    }
+
+
+def _blob(notice: Any) -> str:
+    parts = [
+        getattr(notice, "object_text", "") or "",
+        getattr(notice, "complementary_info", "") or "",
+        getattr(notice, "modality_name", "") or "",
+        getattr(notice, "agency_name", "") or "",
+    ]
+    return fold_text(" ".join(parts))
+
+
+def relevance_for_notice(notice: Any, profile: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Pontua o edital contra o perfil (0–100). Não filtra sozinho."""
+    prof = normalize_profile(profile or SEED_PROFILE)
+    text = _blob(notice)
+    score = 0
+    reasons: list[str] = []
+    matched_terms: list[str] = []
+    for code in prof["cnaes"]:
+        entry = catalog_entry(code)
+        if not entry:
+            continue
+        for term in entry.get("terms") or []:
+            folded = fold_text(str(term))
+            if folded and folded in text:
+                matched_terms.append(str(term))
+    if matched_terms:
+        gain = min(40, 12 + 7 * (len(set(matched_terms)) - 1))
+        score += gain
+        reasons.append("CNAE: " + ", ".join(dict.fromkeys(matched_terms)))
+    modality = fold_text(getattr(notice, "modality_name", "") or "")
+    if any(hint in modality or hint in text for hint in ("dispensa", "pregao")):
+        score += 15
+        reasons.append("Dispensa ou pregão")
+    goods = not any(hint in text for hint in _SERVICE_HINTS)
+    if goods:
+        score += 10
+        reasons.append("Indício de bens")
+    else:
+        reasons.append("Indício de serviço")
+    if any(hint in text for hint in _ME_EPP):
+        score += 15
+        reasons.append("ME/EPP (LC 123)")
+    uf = (getattr(notice, "uf", "") or "").strip().upper()
+    preferred = set(prof["ufs"] or [])
+    if uf and uf in preferred:
+        score += 12
+        reasons.append(f"UF {uf}")
+    if uf and uf == (prof.get("uf") or ""):
+        score += 8
+        reasons.append("UF da sede")
+    city = fold_text(getattr(notice, "municipality", "") or "")
+    home = fold_text(prof.get("city") or "")
+    if city and home and (city == home or home in city):
+        score += 10
+        reasons.append("Município da sede")
+    score = max(0, min(100, score))
+    if score >= 70:
+        band = "alta"
+    elif score >= 40:
+        band = "media"
+    elif score > 0:
+        band = "baixa"
+    else:
+        band = "nenhuma"
+    return {
+        "score": score,
+        "band": band,
+        "reasons": reasons,
+        "matched_terms": list(dict.fromkeys(matched_terms)),
+    }
