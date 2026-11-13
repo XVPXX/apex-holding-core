@@ -634,8 +634,13 @@ def apply_supplier_quotes(
     quotes: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None,
     *,
     tax_percent: Decimal | None = None,
+    tax_regime: str | None = None,
 ) -> list[ArbitrageLineItem]:
-    """Recalcula a linha com custo informado, frete e alíquota do perfil."""
+    """Recalcula a linha com custo informado e frete.
+
+    MEI: o DAS é mensal e fixo — não entra na margem deste edital.
+    ME/Simples: ``tax_percent`` incide sobre o valor estimado do item.
+    """
     if not quotes:
         return lines
     by_item: dict[int, dict[str, Any]] = {}
@@ -647,7 +652,12 @@ def apply_supplier_quotes(
         except (TypeError, ValueError):
             number = 0
         by_item[number] = raw
-    tax_pct = tax_percent if tax_percent is not None else Decimal("0")
+    regime = (tax_regime or "").strip().lower()
+    # Sem regime explícito, percentual informado continua valendo (chamadas antigas).
+    apply_percent = regime in {"me", "simples", ""} and regime != "mei"
+    if regime == "mei":
+        apply_percent = False
+    tax_pct = tax_percent if tax_percent is not None and apply_percent else Decimal("0")
     updated: list[ArbitrageLineItem] = []
     for index, line in enumerate(lines):
         quote = by_item.get(int(line.item_number or 0)) or by_item.get(index + 1)
@@ -683,9 +693,11 @@ def apply_supplier_quotes(
             f"Cotação de fornecedor ({supplier}): unitário R$ {_fmt(unit)}"
             f" + frete R$ {_fmt(freight)}"
         )
-        if tax_pct:
+        if regime == "mei":
+            note += ". DAS mensal do MEI não entra nesta margem."
+        elif tax_pct:
             note += f" + imposto {tax_pct}% (R$ {_fmt(tax_value)})"
-        note += ". Margem calculada sobre custo real informado."
+        note += " Margem calculada sobre custo real informado."
         updated.append(
             line.model_copy(
                 update={
@@ -709,6 +721,7 @@ def evaluate_lot_arbitrage(
     skip_market_quotes: bool = False,
     supplier_quotes: list[dict[str, Any]] | None = None,
     tax_percent: Decimal | None = None,
+    tax_regime: str | None = None,
 ) -> ArbitrageResult:
     """Avalia o edital com margem item-a-item e agrega para o painel.
 
@@ -763,7 +776,12 @@ def evaluate_lot_arbitrage(
         official_items=official_items,
         skip_market_quotes=skip_market_quotes,
     )
-    lines = apply_supplier_quotes(lines, supplier_quotes, tax_percent=tax_percent)
+    lines = apply_supplier_quotes(
+        lines,
+        supplier_quotes,
+        tax_percent=tax_percent,
+        tax_regime=tax_regime,
+    )
 
     priced = [
         line

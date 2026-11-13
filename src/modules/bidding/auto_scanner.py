@@ -111,16 +111,17 @@ def _profile_scan_defaults() -> tuple[tuple[str, ...], tuple[str, ...], Decimal]
     return terms, ufs, threshold
 
 
-def _quotes_for(control: str) -> tuple[list[dict], Decimal | None]:
+def _quotes_for(control: str) -> tuple[list[dict], Decimal | None, str | None]:
     try:
         from src.modules.bidding.company_profile import list_supplier_quotes, load_active_profile
 
         profile = load_active_profile()
         quotes = list_supplier_quotes(control)
         tax = Decimal(str(profile.get("tax_percent") or "0"))
-        return quotes, tax
+        regime = str(profile.get("tax_regime") or "mei")
+        return quotes, tax, regime
     except Exception:
-        return [], None
+        return [], None, None
 
 
 def panel_has_supplier_cost(panel: ArbitrationPanel) -> bool:
@@ -188,11 +189,12 @@ def scan_and_alert(
                     continue
                 seen.add(control)
                 report.evaluated += 1
-                quotes, tax = _quotes_for(control)
+                quotes, tax, regime = _quotes_for(control)
                 panel = build_arbitration_panel(
                     notice,
                     supplier_quotes=quotes or None,
                     tax_percent=tax,
+                    tax_regime=regime,
                 )
                 if not panel_has_supplier_cost(panel):
                     continue

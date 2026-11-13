@@ -1322,7 +1322,8 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("Sua carteira", html)
         self.assertIn("Painel analítico", html)
         self.assertIn("Feed do cache", html)
-        self.assertIn("opp-card", open("/workspace/src/core/static/dashboard.css").read())
+        css_path = Path(__file__).resolve().parents[1] / "src/core/static/dashboard.css"
+        self.assertIn("opp-card", css_path.read_text(encoding="utf-8"))
         self.assertIn('placeholder="Cidade', html)
         self.assertIn("muni-status", html)
         self.assertIn("max_value_visible", html)

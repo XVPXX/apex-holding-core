@@ -188,9 +188,13 @@
             </div>
           </section>
 
-          <!-- Kept for JS hooks; opportunities live on Radar -->
-          <div id="home-highlights" hidden></div>
-          <p id="home-highlights-sub" hidden></p>
+          <section class="home-relevant" aria-label="Oportunidades mais relevantes">
+            <header class="panel-subheader">
+              <h2>Mais relevantes</h2>
+              <p class="muted" id="home-highlights-sub">Do cache, pela relevância do perfil.</p>
+            </header>
+            <div id="home-highlights" class="opp-list"></div>
+          </section>
         </section>
 
         <!-- Radar de Oportunidades -->
@@ -607,7 +611,12 @@
                 </div>
                 <label>UFs monitoradas <input id="profile-ufs" type="text" placeholder="MG, RJ"></label>
                 <label>Regime <select id="profile-regime"><option value="mei">MEI</option><option value="me">ME / Simples</option><option value="outro">Outro</option></select></label>
-                <label>Alíquota estimada de imposto (%) <input id="profile-tax" type="number" min="0" max="100" step="0.01"></label>
+                <label>DAS mensal do MEI (R$, não entra na margem do edital)
+                  <input id="profile-das" type="number" min="0" step="0.01">
+                </label>
+                <label>Alíquota ME/Simples sobre o edital (%)
+                  <input id="profile-tax" type="number" min="0" max="100" step="0.01">
+                </label>
                 <fieldset class="cnae-fieldset">
                   <legend>CNAEs do perfil</legend>
                   <div id="profile-cnaes" class="cnae-list"></div>

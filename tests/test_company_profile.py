@@ -106,9 +106,25 @@ class SupplierMarginTests(unittest.TestCase):
         )
         self.assertEqual(quoted.viability, "alta")
         self.assertTrue(any(line.cost_basis == "supplier" for line in quoted.line_items))
-        # 10*4000 + 500 frete + 6% de 60000 = 40500 + 3600 = 44100
-        # margem (60000-44100)/60000 = 26.5%
+        # Sem regime: percentual informado entra. 10*4000 + 500 + 6% de 60000.
         self.assertEqual(quoted.estimated_gross_margin_pct, Decimal("26.50"))
+
+        mei = build_arbitration_panel(
+            notice,
+            supplier_quotes=[
+                {
+                    "item_number": 1,
+                    "supplier_name": "Atacado Sul",
+                    "unit_cost": "4000.00",
+                    "freight": "500.00",
+                }
+            ],
+            tax_percent=Decimal("6"),
+            tax_regime="mei",
+        )
+        # DAS mensal não reduz a margem do edital: (60000-40500)/60000 = 32.5%
+        self.assertEqual(mei.estimated_gross_margin_pct, Decimal("32.50"))
+        self.assertIn("DAS mensal", mei.line_items[0].note)
 
     def test_quote_roundtrip_uses_profile_tax(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -127,6 +143,39 @@ class SupplierMarginTests(unittest.TestCase):
             self.assertEqual(saved["unit_cost"], "10.50")
             self.assertEqual(saved["freight"], "3.00")
             self.assertEqual(saved["tax_regime"], "mei")
+
+
+class UfFillTests(unittest.TestCase):
+    def test_keeps_paging_when_early_pages_miss_the_uf(self) -> None:
+        from src.modules.bidding.pncp_client import BiddingNotice, BiddingPage, PncpClient
+
+        client = PncpClient(timeout=1, use_cache=False)
+        calls: list[int] = []
+
+        def fake_buscar(q: str = "", **kwargs):
+            page = int(kwargs["pagina"])
+            calls.append(page)
+            uf = "MG" if page >= 3 else "SP"
+            notice = BiddingNotice(
+                control_number=f"C-{page}",
+                object_text="notebook",
+                uf=uf,
+                modality_name="Pregão Eletrônico",
+            )
+            return BiddingPage(
+                items=[notice],
+                page=page,
+                page_size=10,
+                total_pages=6,
+                total_records=6,
+            )
+
+        client.buscar = fake_buscar  # type: ignore[method-assign]
+        scan = client.buscar_periodo("notebook", uf="MG", max_pages=1, somente_ativas=False)
+        self.assertGreaterEqual(max(calls), 3)
+        self.assertTrue(scan.items)
+        self.assertTrue(all(item.uf == "MG" for item in scan.items) or "MG" in scan.note)
+        self.assertIn("MG", scan.note)
 
 
 class BindAuthTests(unittest.TestCase):

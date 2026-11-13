@@ -770,13 +770,14 @@ def serialize_notice_detail(
         panel_dict["quotes_pending"] = True
         dossier_source = "sqlite"
     else:
-        quotes, tax = _supplier_context(notice.control_number)
+        quotes, tax, regime = _supplier_context(notice.control_number)
         panel = build_arbitration_panel(
             notice,
             official_items=items,
             skip_market_quotes=skip_market_quotes,
             supplier_quotes=quotes,
             tax_percent=tax,
+            tax_regime=regime,
         )
         panel_dict = panel_to_dict(panel)
     logistics = logistics_fields_for_notice(
@@ -854,8 +855,10 @@ def serialize_notice_detail(
     )
 
 
-def _supplier_context(control_number: str) -> tuple[list[dict] | None, Decimal | None]:
-    """Cotações do perfil ativo + alíquota. Vazio se o banco não responder."""
+def _supplier_context(
+    control_number: str,
+) -> tuple[list[dict] | None, Decimal | None, str | None]:
+    """Cotações, alíquota e regime. MEI não aplica percentual no edital."""
     try:
         from src.modules.bidding.company_profile import (
             list_supplier_quotes,
@@ -864,10 +867,11 @@ def _supplier_context(control_number: str) -> tuple[list[dict] | None, Decimal |
 
         profile = load_active_profile()
         quotes = list_supplier_quotes(control_number)
+        regime = str(profile.get("tax_regime") or "mei")
         tax = Decimal(str(profile.get("tax_percent") or "0"))
-        return (quotes or None), tax
+        return (quotes or None), tax, regime
     except Exception:
-        return None, None
+        return None, None, None
 
 
 def _safe_dossier(
@@ -1637,13 +1641,14 @@ def load_notice_quotes(
 
     dossier = _safe_dossier(cache, notice.control_number)
     items = _items_from_dossier(dossier)
-    quotes, tax = _supplier_context(notice.control_number)
+    quotes, tax, regime = _supplier_context(notice.control_number)
     panel = build_arbitration_panel(
         notice,
         official_items=items,
         skip_market_quotes=False,
         supplier_quotes=quotes,
         tax_percent=tax,
+        tax_regime=regime,
     )
     arbitration = panel_to_dict(panel)
 
@@ -2015,7 +2020,8 @@ def _result_from_scan(
     hydrated_from_live: bool = False,
     live_modality_code: int | None = None,
 ) -> DashboardResult:
-    return _result_from_notices(
+    note = (getattr(scan, "note", "") or "").strip() or None
+    result = _result_from_notices(
         scan.items,
         filters,
         today=today,
@@ -2030,6 +2036,9 @@ def _result_from_scan(
         hydrated_from_live=hydrated_from_live,
         live_modality_code=live_modality_code,
     )
+    if note and not result.items and not result.filter_empty_reason:
+        return result.model_copy(update={"filter_empty_reason": note})
+    return result
 
 
 def _result_from_notices(

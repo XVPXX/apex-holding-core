@@ -101,6 +101,7 @@ SEED_PROFILE: dict[str, Any] = {
     "ufs": ["MG"],
     "tax_regime": "mei",
     "tax_percent": "6.00",
+    "das_monthly": "76.90",
     "cnaes": list(CNAE_CATALOG.keys()),
     "primary_cnae": "4751-2/01",
     "alerts": {
@@ -212,6 +213,11 @@ def normalize_profile(raw: dict[str, Any] | None) -> dict[str, Any]:
         "ufs": ufs,
         "tax_regime": str(src.get("tax_regime") or "mei").strip().lower() or "mei",
         "tax_percent": _money(src.get("tax_percent") or "0"),
+        "das_monthly": _money(
+            src["das_monthly"]
+            if src.get("das_monthly") not in (None, "")
+            else ("76.90" if str(src.get("tax_regime") or "mei").strip().lower() in {"", "mei"} else "0")
+        ),
         "cnaes": cnaes,
         "primary_cnae": primary,
         "alerts": {

@@ -203,6 +203,7 @@ def build_arbitration_panel(
     skip_market_quotes: bool = False,
     supplier_quotes: list | None = None,
     tax_percent: Decimal | None = None,
+    tax_regime: str | None = None,
 ) -> ArbitrationPanel:
     """Monta o painel com margem **item-a-item** (arbitrage_engine).
 
@@ -219,6 +220,7 @@ def build_arbitration_panel(
         skip_market_quotes=skip_market_quotes,
         supplier_quotes=supplier_quotes,
         tax_percent=tax_percent,
+        tax_regime=tax_regime,
     )
     resolved_source: ArbitrationSource
     if market_estimate is not None:

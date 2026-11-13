@@ -29,7 +29,7 @@ Cada edital recebe uma **relevância 0–100** contra o perfil ativo. O seed ini
 
 ## Margem
 
-Preço de catálogo ou de busca web aparece como **estimativa de catálogo**. Isso não vira "Margem Alta" e não dispara Slack. A margem usada em alerta e viabilidade sai da cotação informada no detalhe (custo unitário + frete + alíquota do perfil). MEI usa o percentual configurável do perfil; ME troca o regime e o percentual na mesma tela.
+Preço de catálogo ou de busca web aparece como **estimativa de catálogo**. Isso não vira "Margem Alta" e não dispara Slack. A margem de alerta sai da cotação do fornecedor (custo unitário + frete). No MEI o DAS é um valor mensal fixo e não entra na margem do edital. No ME/Simples a alíquota percentual incide sobre o valor do edital.
 
 ## Rotas
 

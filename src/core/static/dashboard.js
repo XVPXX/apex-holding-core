@@ -1546,28 +1546,23 @@
     );
     const badge = countdownBadgeHtml(item);
     const cat = categoryTagHtml(item);
-    return `<article class="opp-card glass" data-control="${escapeHtml(control)}">
-      <div class="opp-card-top">
-        <p class="opp-agency" title="${escapeHtml(agency)}">${escapeHtml(agency)}</p>
-        ${badge}
+    const modality = item.modality_name
+      ? `<span class="badge badge-modality">${escapeHtml(item.modality_name)}</span>`
+      : "";
+    const relevance = item.relevance_score
+      ? `<span class="badge badge-relevance" data-band="${escapeHtml(item.relevance_band || "")}">Relevância ${escapeHtml(String(item.relevance_score))}</span>`
+      : "";
+    return `<article class="opp-card" data-control="${escapeHtml(control)}">
+      <div class="opp-main">
+        <a class="opp-summary" href="${escapeHtml(path)}">${
+          preview
+            ? escapeHtml(preview)
+            : '<span class="muted">Sem resumo — abrir edital</span>'
+        }</a>
+        <p class="opp-agency">${escapeHtml(agency)} · ${escapeHtml(place)}</p>
+        <div class="opp-badges">${relevance}${modality}${badge}${cat}</div>
       </div>
-      <p class="opp-place">${escapeHtml(place)}</p>
-      ${
-        item.relevance_score
-          ? `<p class="relevance-pill" data-band="${escapeHtml(item.relevance_band || "")}">Relevância ${escapeHtml(String(item.relevance_score))}</p>`
-          : ""
-      }
-      ${cat}
-      <a class="opp-summary" href="${escapeHtml(path)}" title="${escapeHtml(
-        item.object_preview || item.executive_summary || item.object_text || ""
-      )}">${
-        preview
-          ? escapeHtml(preview)
-          : '<span class="muted">Sem resumo — abrir edital</span>'
-      }</a>
-      <div class="opp-meta">
-        <span class="opp-value">${estimatedValueHtml(item)}</span>
-      </div>
+      <div class="opp-value">${estimatedValueHtml(item)}</div>
       <div class="opp-actions row-actions">${rowActionsHtml(item, favs, "radar")}</div>
     </article>`;
   }
@@ -2039,6 +2034,31 @@
     );
   }
 
+  async function loadHomeRelevant() {
+    if (!els.homeHighlights) return;
+    els.homeHighlights.innerHTML = `<p class="state-loading">Carregando oportunidades do cache…</p>`;
+    const uf = typeof readHomeUf === "function" ? readHomeUf() : "";
+    const params = new URLSearchParams({ status: "active", sort: "value_desc" });
+    if (uf) params.set("uf", uf);
+    try {
+      const response = await fetch(`/api/bids?${params.toString()}`);
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
+      const rows = (payload.items || [])
+        .slice()
+        .sort((a, b) => Number(b.relevance_score || 0) - Number(a.relevance_score || 0))
+        .slice(0, 6);
+      if (!rows.length) {
+        els.homeHighlights.innerHTML = `<div class="state-empty"><p class="state-title">Cache sem editais ativos</p><p>Abra o Radar e busque no PNCP para a UF do perfil.</p></div>`;
+        return;
+      }
+      const favs = readFavorites();
+      els.homeHighlights.innerHTML = rows.map((row) => opportunityCardHtml(row, favs)).join("");
+    } catch (err) {
+      els.homeHighlights.innerHTML = `<div class="state-error"><p class="state-title">Não foi possível ler o cache</p><p>${escapeHtml(err.message || String(err))}</p></div>`;
+    }
+  }
+
   async function loadHomeOverview() {
     try {
       const response = await fetch("/api/cache/overview");
@@ -2047,6 +2067,7 @@
       renderHomeExecutiveCards(payload);
       if (els.homeSync) els.homeSync.textContent = formatSync(payload.last_sync);
       renderHomeAnalytics(payload);
+      loadHomeRelevant().catch(() => {});
     } catch (err) {
       renderHomeExecutiveCards({});
       renderHomeAnalytics({});
@@ -2307,8 +2328,12 @@
     if (els.radarStatus) {
       els.radarStatus.hidden = false;
       els.radarStatus.className = "radar-status is-loading";
+      const ufLabel = (readHomeUf && readHomeUf()) || "";
+      const progress = ufLabel
+        ? ` Buscando em ${ufLabel}. Se a página não tiver esse estado, seguimos até 8 páginas.`
+        : "";
       els.radarStatus.innerHTML = `<span class="live-fetch-spinner" aria-hidden="true"></span>
-        <span>${LIVE_PNCP_MSG} — o feed do cache permanece abaixo até a busca concluir.</span>`;
+        <span>${LIVE_PNCP_MSG}${progress}</span>`;
     }
     // Não limpa o feed do cache: evita sobrepor/apagar o espaço principal.
     if (els.radarFeed) {
@@ -2506,6 +2531,9 @@
         }
         if (payload.filter_empty_reason || payload.live_fetch) {
           showRadarSoft(emptyMsg);
+        }
+        if (els.radarCards) {
+          els.radarCards.innerHTML = `<div class="state-empty"><p class="state-title">Nada encontrado</p><p>${escapeHtml(emptyMsg)}</p></div>`;
         }
       } else if (payload.fallback_reason) {
         const soft =
@@ -3090,6 +3118,7 @@
       set("profile-radius", profile.radius_km || 150);
       set("profile-ufs", (profile.ufs || []).join(", "));
       set("profile-tax", profile.tax_percent || "0");
+      set("profile-das", profile.das_monthly || "0");
       set("profile-regime", profile.tax_regime || "mei");
       set("profile-keywords", (profile.alerts && profile.alerts.keywords) || "");
       set("profile-margin", (profile.alerts && profile.alerts.margin_threshold_pct) || "20");
@@ -3130,6 +3159,7 @@
         .filter(Boolean),
       tax_regime: document.getElementById("profile-regime").value,
       tax_percent: document.getElementById("profile-tax").value,
+      das_monthly: document.getElementById("profile-das").value,
       cnaes,
       primary_cnae: cnaes[0] || "",
       alerts: {

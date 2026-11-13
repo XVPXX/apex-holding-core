@@ -19,6 +19,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 PROPOSTA_URL = "https://pncp.gov.br/api/consulta/v1/contratacoes/proposta"
 SEARCH_URL = "https://pncp.gov.br/api/search/"
+# Quando `&uf=` volta vazio, segue páginas até juntar este tanto ou bater o teto.
+UF_FILL_TARGET = 8
+UF_PAGE_LIMIT = 8
 # Manual PNCP §11.13 — itens oficiais da contratação (lista JSON).
 # Nota: `/api/pncp/v1/contratacoespublicas/{cnpj}/{ano}/{sequencial}/itens` retorna 404;
 # Itens/arquivos seguem em `/api/pncp/v1/orgaos/...`; o **cadastro** da compra
@@ -205,6 +208,19 @@ class BiddingNotice(BaseModel):
     matched_terms: tuple[str, ...] = Field(default_factory=tuple)
 
 
+def _uf_scan_note(uf: str | None, found: int, pages_read: int, stopped: bool) -> str:
+    wanted = normalize_uf(uf) if (uf or "").strip() else ""
+    if not wanted:
+        return ""
+    if found:
+        return f"{found} edital(is) em {wanted} após {pages_read} página(s) do PNCP."
+    if stopped:
+        return (
+            f"A consulta ao PNCP parou na página {pages_read} antes de achar editais em {wanted}."
+        )
+    return f"Nada encontrado em {wanted} nas {pages_read} páginas consultadas do PNCP."
+
+
 class BiddingScan(BaseModel):
     """Resultado de uma varredura paginada."""
 
@@ -215,6 +231,7 @@ class BiddingScan(BaseModel):
     pages_read: int = 0
     source: str = "live"
     total_records: int = 0
+    note: str = ""
 
 
 class BiddingPage(BaseModel):
@@ -1035,7 +1052,7 @@ class PncpClient:
             somente_ativas=somente_ativas,
             today=today,
         )
-        return self._walk_pages(
+        scan = self._walk_pages(
             first,
             fetch_page=lambda pagina: self.buscar(
                 q,
@@ -1050,6 +1067,34 @@ class PncpClient:
                 today=today,
             ),
             max_pages=page_cap,
+        )
+        seen = {item.control_number for item in scan.items}
+        items, pages_read, stopped = self._top_up_uf_matches(
+            list(scan.items),
+            seen,
+            pages_read=scan.pages_read,
+            total_pages=int(first.total_pages or 0),
+            uf=uf,
+            fetch=lambda pagina: self.buscar(
+                q,
+                pagina=pagina,
+                tamanho_pagina=page_size,
+                status=status,
+                tipos_documento=tipos_documento,
+                data_inicio=data_inicio,
+                data_fim=data_fim,
+                uf=uf,
+                somente_ativas=somente_ativas,
+                today=today,
+            ),
+        )
+        return scan.model_copy(
+            update={
+                "items": items,
+                "pages_read": pages_read,
+                "truncated": bool(first.total_pages and first.total_pages > pages_read),
+                "note": _uf_scan_note(uf, len(items), pages_read, stopped),
+            }
         )
 
     def _buscar_paginas_paralelas(
@@ -1134,6 +1179,26 @@ class PncpClient:
             if sources == {"cache"}
             else ("mixed" if len(sources) > 1 else next(iter(sources), "live"))
         )
+        merged, pages_read, stopped = self._top_up_uf_matches(
+            merged,
+            seen,
+            pages_read=pages_read,
+            total_pages=int(first.total_pages or 0),
+            uf=uf,
+            fetch=lambda pagina: self.buscar(
+                q,
+                pagina=pagina,
+                tamanho_pagina=tamanho_pagina,
+                status=status,
+                tipos_documento=tipos_documento,
+                data_inicio=data_inicio,
+                data_fim=data_fim,
+                uf=uf,
+                somente_ativas=somente_ativas,
+                today=today,
+            ),
+        )
+        note = _uf_scan_note(uf, len(merged), pages_read, stopped)
         LOGGER.info(
             "pncp.parallel_search q=%s uf=%s pages=%s/%s raw_items=%s total=%s",
             sanitize_search_term(q)[:80],
@@ -1149,7 +1214,54 @@ class PncpClient:
             pages_read=max(1, pages_read),
             source=source,
             total_records=first.total_records or len(merged),
+            note=note,
         )
+
+    def _top_up_uf_matches(
+        self,
+        items: list[BiddingNotice],
+        seen: set[str],
+        *,
+        pages_read: int,
+        total_pages: int,
+        uf: str | None,
+        fetch: Callable[[int], BiddingPage],
+    ) -> tuple[list[BiddingNotice], int, bool]:
+        """Se o filtro de UF esvazia as primeiras páginas, segue até um teto."""
+        wanted = normalize_uf(uf) if (uf or "").strip() else ""
+
+        def _in_uf(rows: list[BiddingNotice]) -> int:
+            if not wanted:
+                return len(rows)
+            return sum(1 for row in rows if (row.uf or "").strip().upper() == wanted)
+
+        # Só estende além das páginas já pedidas quando o filtro de UF zerou o lote.
+        if not wanted or _in_uf(items) > 0:
+            return items, pages_read, False
+        limit = min(UF_PAGE_LIMIT, total_pages or UF_PAGE_LIMIT)
+        stopped = False
+        pagina = pages_read + 1
+        while _in_uf(items) < UF_FILL_TARGET and pagina <= limit:
+            try:
+                page = fetch(pagina)
+            except (PncpRateLimitError, PncpConnectionError, PncpError) as exc:
+                LOGGER.warning(
+                    "pncp.uf_top_up_stop uf=%s pagina=%s error=%s",
+                    wanted,
+                    pagina,
+                    exc,
+                )
+                stopped = True
+                break
+            pages_read += 1
+            for notice in page.items:
+                key = notice.control_number
+                if key in seen:
+                    continue
+                seen.add(key)
+                items.append(notice)
+            pagina += 1
+        return items, pages_read, stopped
 
     def consultar_itens(
         self,
