@@ -147,6 +147,7 @@
           </section>
 
           <p class="home-sync muted" id="home-sync">Última sincronização: —</p>
+          <div id="ops-warnings" class="ops-warnings" hidden></div>
 
           <section class="home-analytics glass" aria-label="Análise da carteira">
             <header class="panel-subheader">
@@ -685,6 +686,33 @@
               </form>
             </article>
 
+            <article class="settings-section glass" id="suppliers-card">
+              <header class="settings-section-head"><h2>Fornecedores</h2></header>
+              <form id="supplier-form" class="supplier-form">
+                <label>Nome <input id="supplier-name" required></label>
+                <label>CNPJ <input id="supplier-cnpj"></label>
+                <label>Contato <input id="supplier-contact"></label>
+                <label>Link <input id="supplier-link" type="url"></label>
+                <label>Notas <input id="supplier-notes"></label>
+                <button type="submit" class="row-cta primary">Salvar fornecedor</button>
+              </form>
+              <ul id="supplier-list" class="settings-list"></ul>
+            </article>
+            <article class="settings-section glass" id="compliance-card">
+              <header class="settings-section-head"><h2>Habilitação</h2></header>
+              <p class="muted">Validade e referência do arquivo. O edital avisa se algum documento obrigatório estiver vencido.</p>
+              <div id="compliance-list"></div>
+            </article>
+            <article class="settings-section glass" id="export-card">
+              <header class="settings-section-head"><h2>Exportar e sincronizar</h2></header>
+              <p class="muted" id="sync-status-line">Sincronização: —</p>
+              <div class="settings-cta-row">
+                <a class="row-cta secondary" href="/api/export/favorites.csv">CSV das favoritas</a>
+                <a class="row-cta secondary" href="/api/export/pipeline.csv">CSV do pipeline</a>
+                <button type="button" class="row-cta secondary" id="deadline-alert-btn">Alertar prazos no Slack</button>
+              </div>
+              <p id="deadline-alert-status" class="muted" hidden></p>
+            </article>
             <article class="settings-section glass" id="agents-card">
               <header class="settings-section-head">
                 <div>

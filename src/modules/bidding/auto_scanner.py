@@ -113,10 +113,10 @@ def _profile_scan_defaults() -> tuple[tuple[str, ...], tuple[str, ...], Decimal]
 
 def _quotes_for(control: str) -> tuple[list[dict], Decimal | None, str | None]:
     try:
-        from src.modules.bidding.company_profile import list_supplier_quotes, load_active_profile
+        from src.modules.bidding.company_profile import best_quotes_for_margin, load_active_profile
 
         profile = load_active_profile()
-        quotes = list_supplier_quotes(control)
+        quotes = best_quotes_for_margin(control)
         tax = Decimal(str(profile.get("tax_percent") or "0"))
         regime = str(profile.get("tax_regime") or "mei")
         return quotes, tax, regime

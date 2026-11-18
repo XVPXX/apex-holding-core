@@ -455,10 +455,12 @@
                 </a>
               </dd></div>`
             : "";
+        const unitLabel = item.cost_basis === "supplier" ? "Unit. fornecedor" : "Unit. mercado";
+        const totalLabel = item.cost_basis === "supplier" ? "Total fornecedor" : "Total mercado";
         const marketBlock =
           showMarketKpis && hasMarket
-            ? `<div><dt>Unit. mercado</dt><dd>${escapeHtml(money(item.unit_cost))}</dd></div>
-              <div><dt>Total mercado</dt><dd>${escapeHtml(money(item.line_total))}</dd></div>
+            ? `<div><dt>${unitLabel}</dt><dd>${escapeHtml(money(item.unit_cost))}</dd></div>
+              <div><dt>${totalLabel}</dt><dd>${escapeHtml(money(item.line_total))}</dd></div>
               <div><dt>Margem</dt><dd>${escapeHtml(mPct || "—")}</dd></div>
               ${winnerLink}`
             : winnerLink;
@@ -725,6 +727,15 @@
   }
 
   function renderDetail(item) {
+    window.__apexItemNumbers = ((item.arbitration && item.arbitration.line_items) || [])
+      .map((line, index) => {
+        const number = Number(line.item_number);
+        return Number.isFinite(number) && number > 0 ? number : index + 1;
+      });
+    const proposal = document.getElementById("proposal-link");
+    if (proposal && item.control_number) {
+      proposal.href = `/proposta/${encodeURIComponent(String(item.control_number).replaceAll("/", "@"))}`;
+    }
     notice = item;
     document.title = `Apex Holding · ${item.control_number || "Edital"}`;
     els.control.textContent = item.control_number || "—";
@@ -856,8 +867,50 @@
       els.backLink.href = "/#radar";
       els.backLink.textContent = "← Voltar ao Radar";
     }
+    const pdfBadge = document.getElementById("pdf-tr-badge");
+    if (pdfBadge) {
+      if (item.pdf_analyzed) {
+        pdfBadge.hidden = false;
+        pdfBadge.textContent = item.pdf_attachment_title
+          ? `Termo de referência analisado · ${item.pdf_attachment_title}`
+          : "Termo de referência analisado";
+      } else {
+        pdfBadge.hidden = true;
+      }
+    }
     renderArbitration(item.arbitration || null);
     syncActionButtons();
+    loadOfficialFiles(item.control_number).catch(() => {});
+    refreshSupplierQuotes().catch(() => {});
+  }
+
+  async function loadOfficialFiles(control) {
+    const list = document.getElementById("edital-files");
+    const blurb = document.getElementById("edital-docs");
+    if (!list || !control) return;
+    const path = String(control).replaceAll("/", "@");
+    const response = await fetch(`/api/bids/${encodeURIComponent(path)}/files`);
+    const payload = await response.json().catch(() => ({}));
+    const items = Array.isArray(payload.items) ? payload.items : [];
+    if (!items.length) {
+      list.innerHTML = "";
+      if (blurb) {
+        blurb.textContent = payload.error
+          ? "PNCP não listou os anexos agora. Abra o edital no portal."
+          : "Nenhum anexo oficial listado. Abra o edital no PNCP.";
+      }
+      return;
+    }
+    if (blurb) blurb.textContent = `${items.length} documento(s) oficial(is) do PNCP.`;
+    list.innerHTML = items
+      .map((file) => {
+        const kind = file.document_type ? ` · ${file.document_type}` : "";
+        const href = file.url || "#";
+        return `<li><a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(
+          file.title || "Anexo"
+        )}</a><span class="muted">${escapeHtml(kind)}</span></li>`;
+      })
+      .join("");
   }
 
   function renderAudit(payload) {
@@ -1202,16 +1255,59 @@
     const response = await fetch(`/api/supplier-quotes?control_number=${encodeURIComponent(control)}`);
     const payload = await response.json().catch(() => ({}));
     const items = payload.items || [];
+    const bestIds = new Set((payload.best || []).map((row) => row.id));
     list.innerHTML = items.length
       ? items
-          .map(
-            (row) =>
-              `<li>${escapeHtml(row.supplier_name)} · item ${escapeHtml(
-                String(row.item_number)
-              )} · R$ ${escapeHtml(row.unit_cost)} + frete R$ ${escapeHtml(row.freight || "0")}</li>`
-          )
+          .map((row) => {
+            const mark = bestIds.has(row.id) ? " · melhor" : "";
+            return `<li>${escapeHtml(row.supplier_name)} · item ${escapeHtml(
+              String(row.item_number)
+            )} · R$ ${escapeHtml(row.unit_cost)} + frete R$ ${escapeHtml(row.freight || "0")}${mark}</li>`;
+          })
           .join("")
-      : `<li class="muted">Nenhuma cotação salva. A coluna Em Cotação usa estes valores.</li>`;
+      : `<li class="muted">Nenhuma cotação salva.</li>`;
+    const quoted = new Set((payload.best || []).map((row) => Number(row.item_number)));
+    const numbers = window.__apexItemNumbers || [];
+    const missing = numbers.filter((n) => !quoted.has(n));
+    const missingEl = document.getElementById("missing-quotes");
+    if (missingEl) {
+      if (!numbers.length) {
+        missingEl.className = "muted";
+        missingEl.textContent = "Os itens oficiais ainda não chegaram.";
+      } else if (missing.length) {
+        missingEl.className = "state-empty";
+        missingEl.textContent = `Itens sem cotação de fornecedor: ${missing.join(", ")}.`;
+      } else {
+        missingEl.className = "muted";
+        missingEl.textContent = "Todos os itens oficiais têm cotação de fornecedor.";
+      }
+    }
+    const docs = payload.docs || {};
+    const flag = document.getElementById("doc-flag");
+    if (flag) {
+      if (docs.blocked) {
+        flag.hidden = false;
+        flag.textContent = `Habilitação vencida: ${(docs.expired || []).join(", ")}. Regularize antes de enviar a proposta.`;
+      } else {
+        flag.hidden = true;
+      }
+    }
+  }
+
+  async function loadSupplierOptions() {
+    const select = document.getElementById("quote-supplier-id");
+    if (!select) return;
+    const response = await fetch("/api/suppliers");
+    const payload = await response.json().catch(() => ({}));
+    const options = (payload.items || [])
+      .map((row) => `<option value="${row.id}">${escapeHtml(row.name)}</option>`)
+      .join("");
+    select.innerHTML = `<option value="">Nome livre</option>${options}`;
+    select.addEventListener("change", () => {
+      const chosen = (payload.items || []).find((row) => String(row.id) === select.value);
+      const name = document.getElementById("quote-supplier");
+      if (chosen && name && !name.value) name.value = chosen.name;
+    });
   }
 
   const quoteForm = document.getElementById("supplier-quote-form");
@@ -1226,6 +1322,7 @@
         body: JSON.stringify({
           control_number: control,
           item_number: Number(document.getElementById("quote-item").value || 1),
+          supplier_id: Number(document.getElementById("quote-supplier-id").value || 0),
           supplier_name: document.getElementById("quote-supplier").value,
           unit_cost: document.getElementById("quote-unit").value,
           freight: document.getElementById("quote-freight").value,
@@ -1255,8 +1352,58 @@
   }
 
   // Load the edital immediately — don't block on favorites/pipeline hydrate.
+  const deadlineForm = document.getElementById("deadline-form");
+  if (deadlineForm) {
+    deadlineForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const control = noticeControl();
+      const response = await fetch("/api/pipeline", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          control_number: control,
+          stage: "analise_edital",
+          proposal_deadline: document.getElementById("deadline-proposal").value,
+          session_date: document.getElementById("deadline-session").value,
+          delivery_deadline: document.getElementById("deadline-delivery").value,
+          expected_payment: document.getElementById("deadline-payment").value,
+        }),
+      });
+      const status = document.getElementById("deadline-status");
+      if (status) {
+        status.hidden = false;
+        status.textContent = response.ok
+          ? "Prazos salvos no pipeline."
+          : "Não foi possível salvar os prazos.";
+      }
+    });
+  }
+
+  async function loadSavedDeadlines() {
+    const control = noticeControl();
+    const response = await fetch("/api/pipeline");
+    const payload = await response.json().catch(() => ({}));
+    const items = payload.items || {};
+    const card =
+      items[control] ||
+      Object.values(items).find((row) => row && row.control_number === control);
+    if (!card) return;
+    const fields = {
+      "deadline-proposal": "proposal_deadline",
+      "deadline-session": "session_date",
+      "deadline-delivery": "delivery_deadline",
+      "deadline-payment": "expected_payment",
+    };
+    Object.entries(fields).forEach(([id, key]) => {
+      const input = document.getElementById(id);
+      if (input && card[key]) input.value = String(card[key]).slice(0, 10);
+    });
+  }
+
   loadDetail();
+  loadSupplierOptions().catch(() => {});
   refreshSupplierQuotes().catch(() => {});
+  loadSavedDeadlines().catch(() => {});
   refreshPipelineCache().catch(() => {});
   refreshFavoritesCache()
     .catch(() => {})

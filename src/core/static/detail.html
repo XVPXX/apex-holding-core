@@ -66,23 +66,68 @@
         <p class="detail-window-note muted" id="detail-window-note" hidden></p>
       </header>
 
+      <div id="doc-flag" class="state-error" hidden></div>
+
+      <div class="detail-layout">
+      <div class="detail-main">
+      <section class="detail-secondary glass" id="detail-items-panel">
+        <header class="panel-subheader">
+          <h2>Itens oficiais</h2>
+        </header>
+        <div class="arb-items-block" id="arb-breakdown" hidden>
+          <div class="arb-items-head">
+            <h3>Itens oficiais do edital</h3>
+            <p class="muted" id="arb-items-sub">Comparativo órgão × mercado por linha.</p>
+          </div>
+          <div class="arb-accordion" id="arb-lines" role="list"></div>
+          <details class="arb-sources-block" id="arb-sources-wrap">
+            <summary>Menor preço encontrado (1 link por item)</summary>
+            <ul class="arb-sources" id="arb-sources"></ul>
+            <p class="arb-disclaimer">
+              Busca ampliada. Exibe a melhor oferta de referência por item.
+              A margem viável usa só a cotação de fornecedor.
+            </p>
+          </details>
+        </div>
+        <h3>Documentos do edital</h3>
+        <p id="pdf-tr-badge" class="badge" hidden>Termo de referência analisado</p>
+        <p class="muted" id="edital-docs">Os PDFs oficiais aparecem abaixo. A habilitação da empresa fica em Configurações.</p>
+        <ul id="edital-files" class="doc-list"></ul>
+        <h3>Prazos da disputa</h3>
+        <form id="deadline-form" class="supplier-form">
+          <label>Prazo da proposta <input id="deadline-proposal" type="date"></label>
+          <label>Sessão <input id="deadline-session" type="date"></label>
+          <label>Entrega <input id="deadline-delivery" type="date"></label>
+          <label>Pagamento previsto <input id="deadline-payment" type="date"></label>
+          <button type="submit" class="row-cta secondary">Salvar prazos</button>
+        </form>
+        <p id="deadline-status" class="muted" hidden></p>
+      </section>
+
       <section class="supplier-quote glass" id="supplier-quote" aria-label="Cotação de fornecedor">
         <header>
           <p class="section-kicker">Em cotação</p>
           <h2>Custo do fornecedor</h2>
-          <p class="muted">A margem só conta como viável com este custo, mais frete e a alíquota do perfil. Catálogo permanece estimativa.</p>
+          <p class="muted">A margem usa a melhor cotação de cada item (menor custo + frete). O histórico fica abaixo.</p>
         </header>
+        <div id="missing-quotes" class="state-empty">Itens sem cotação aparecem depois que o edital carrega.</div>
         <form id="supplier-quote-form" class="supplier-form">
           <label>Item <input id="quote-item" type="number" min="0" step="1" value="1"></label>
-          <label>Fornecedor <input id="quote-supplier" type="text" placeholder="Nome"></label>
+          <label>Fornecedor
+            <select id="quote-supplier-id"><option value="">Nome livre</option></select>
+          </label>
+          <label>Nome <input id="quote-supplier" type="text" placeholder="Nome"></label>
           <label>Custo unitário (R$) <input id="quote-unit" type="text" inputmode="decimal" required></label>
           <label>Frete do item (R$) <input id="quote-freight" type="text" inputmode="decimal" value="0"></label>
           <button type="submit" class="row-cta primary">Salvar cotação</button>
         </form>
         <p id="quote-status" class="settings-hint" hidden></p>
         <ul id="quote-list" class="quote-list"></ul>
+        <p><a id="proposal-link" class="row-cta secondary" href="#">Proposta imprimível</a></p>
       </section>
+      </div>
 
+      <div class="detail-side">
       <section class="arbitration-panel glass" id="arbitration-panel" aria-label="Painel de Arbitragem Financeira">
         <header class="arb-header">
           <div>
@@ -131,24 +176,6 @@
           </div>
         </div>
         <p class="margin-note" id="arb-note"></p>
-
-        <div class="arb-items-block" id="arb-breakdown" hidden>
-          <div class="arb-items-head">
-            <h3>Itens oficiais do edital</h3>
-            <p class="muted" id="arb-items-sub">Comparativo órgão × mercado por linha.</p>
-          </div>
-          <div class="arb-accordion" id="arb-lines" role="list"></div>
-
-          <details class="arb-sources-block" id="arb-sources-wrap">
-            <summary>Menor preço encontrado (1 link por item)</summary>
-            <ul class="arb-sources" id="arb-sources"></ul>
-            <p class="arb-disclaimer">
-              Busca ampliada (Google Shopping / web B2B via SerpAPI quando
-              configurado). Exibe apenas a melhor oferta confiável por SKU —
-              sem listas duplicadas de marketplaces B2C.
-            </p>
-          </details>
-        </div>
       </section>
 
       <section class="detail-action-bar glass" aria-label="Ações do edital">
@@ -201,6 +228,8 @@
       </section>
 
       <p id="error" class="error" hidden></p>
+      </div>
+      </div>
     </div>
     <script src="/static/detail.js"></script>
   </body>

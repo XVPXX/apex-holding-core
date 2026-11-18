@@ -1846,12 +1846,24 @@
           );
           const agency = entry.agency_name || "Órgão";
           const badge = countdownBadgeHtml(entry);
+          const prazoBits = [
+            entry.proposal_deadline ? `proposta ${entry.proposal_deadline}` : "",
+            entry.session_date ? `sessão ${entry.session_date}` : "",
+            entry.delivery_deadline ? `entrega ${entry.delivery_deadline}` : "",
+            entry.expected_payment ? `pagamento ${entry.expected_payment}` : "",
+          ].filter(Boolean);
+          const prazoHtml = prazoBits.length
+            ? `<p class="kc-deadlines">${prazoBits
+                .map((bit) => `<span>${escapeHtml(bit)}</span>`)
+                .join("")}</p>`
+            : "";
           return `<article class="kanban-card" draggable="true" data-control="${escapeHtml(control)}">
             <a class="kc-title" href="${escapeHtml(path)}">${escapeHtml(resumo)}</a>
             <p class="kc-agency">${escapeHtml(agency)}</p>
             <p class="kc-meta">${escapeHtml(place)} · <strong>${estimatedValueHtml(
               entry
             )}</strong></p>
+            ${prazoHtml}
             ${badge ? `<div class="kc-badge-row">${badge}</div>` : ""}
             <div class="kc-actions">
               <a class="row-cta secondary" href="${escapeHtml(path)}">Abrir</a>
@@ -2034,6 +2046,82 @@
     );
   }
 
+  function renderOpsWarnings(payload) {
+    const box = document.getElementById("ops-warnings");
+    const syncLine = document.getElementById("sync-status-line");
+    const sync = payload.sync_status || {};
+    if (syncLine) {
+      syncLine.textContent = sync.finished_at
+        ? `Última sincronização PNCP: ${sync.finished_at} · ${sync.ok ? "ok" : "com erro"} · ${sync.message || ""}`
+        : "Nenhuma sincronização agendada ainda. Rode scripts/sync_pncp.sh.";
+    }
+    if (els.homeSync && sync.finished_at) {
+      els.homeSync.textContent = `Sync PNCP: ${sync.finished_at} · ${sync.ok ? "ok" : "erro"}`;
+    }
+    if (!box) return;
+    const bits = [];
+    (payload.compliance_warnings || []).forEach((doc) => {
+      if (doc.status === "expired") bits.push(`Documento vencido: ${doc.label}`);
+      else if (doc.status === "soon") bits.push(`Documento vence em breve: ${doc.label} (${doc.expires_on})`);
+    });
+    (payload.deadline_warnings || []).forEach((row) => {
+      bits.push(`${row.status === "overdue" ? "Prazo vencido" : "Prazo próximo"}: ${row.label} de ${row.control_number} em ${row.date}`);
+    });
+    if (!bits.length) {
+      box.hidden = true;
+      return;
+    }
+    box.hidden = false;
+    box.innerHTML = bits.map((text) => `<p>${escapeHtml(text)}</p>`).join("");
+  }
+
+  async function loadSuppliersAdmin() {
+    const list = document.getElementById("supplier-list");
+    if (!list) return;
+    const response = await fetch("/api/suppliers");
+    const payload = await response.json().catch(() => ({}));
+    list.innerHTML = (payload.items || [])
+      .map(
+        (row) =>
+          `<li><strong>${escapeHtml(row.name)}</strong> ${escapeHtml(row.cnpj || "")} · ${escapeHtml(row.contact || "")}</li>`
+      )
+      .join("") || "<li>Nenhum fornecedor cadastrado.</li>";
+  }
+
+  async function loadComplianceAdmin() {
+    const box = document.getElementById("compliance-list");
+    if (!box) return;
+    const response = await fetch("/api/compliance");
+    const payload = await response.json().catch(() => ({}));
+    box.innerHTML = (payload.items || [])
+      .map(
+        (doc) => `<form class="compliance-row" data-code="${escapeHtml(doc.code)}">
+          <strong>${escapeHtml(doc.label)}</strong>
+          <span class="badge">${escapeHtml(doc.status)}</span>
+          <label>Validade <input type="date" name="expires_on" value="${escapeHtml(doc.expires_on || "")}"></label>
+          <label>Arquivo <input name="file_ref" value="${escapeHtml(doc.file_ref || "")}" placeholder="pasta/arquivo.pdf"></label>
+          <button type="submit" class="row-cta secondary">Salvar</button>
+        </form>`
+      )
+      .join("");
+    box.querySelectorAll("form").forEach((form) => {
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const data = new FormData(form);
+        await fetch("/api/compliance", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            code: form.dataset.code,
+            expires_on: data.get("expires_on"),
+            file_ref: data.get("file_ref"),
+          }),
+        });
+        loadComplianceAdmin().catch(() => {});
+      });
+    });
+  }
+
   async function loadHomeRelevant() {
     if (!els.homeHighlights) return;
     els.homeHighlights.innerHTML = `<p class="state-loading">Carregando oportunidades do cache…</p>`;
@@ -2067,6 +2155,7 @@
       renderHomeExecutiveCards(payload);
       if (els.homeSync) els.homeSync.textContent = formatSync(payload.last_sync);
       renderHomeAnalytics(payload);
+      renderOpsWarnings(payload);
       loadHomeRelevant().catch(() => {});
     } catch (err) {
       renderHomeExecutiveCards({});
@@ -2246,6 +2335,9 @@
     } else if (activeView === "settings") {
       loadIntegrations();
       loadCompanyProfile();
+      loadSuppliersAdmin().catch(() => {});
+      loadComplianceAdmin().catch(() => {});
+      fetch("/api/sync/status").then((r) => r.json()).then((payload) => renderOpsWarnings({ sync_status: payload.sync })).catch(() => {});
     } else if (activeView === "analise") {
       setSummary("Análise de Edital");
     } else if (activeView === "radar") {
@@ -3222,6 +3314,37 @@
     }
   }
 
+  const supplierForm = document.getElementById("supplier-form");
+  if (supplierForm) {
+    supplierForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      await fetch("/api/suppliers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: document.getElementById("supplier-name").value,
+          cnpj: document.getElementById("supplier-cnpj").value,
+          contact: document.getElementById("supplier-contact").value,
+          link: document.getElementById("supplier-link").value,
+          notes: document.getElementById("supplier-notes").value,
+        }),
+      });
+      supplierForm.reset();
+      loadSuppliersAdmin().catch(() => {});
+    });
+  }
+  const deadlineAlertBtn = document.getElementById("deadline-alert-btn");
+  if (deadlineAlertBtn) {
+    deadlineAlertBtn.addEventListener("click", async () => {
+      const response = await fetch("/api/deadlines/alert", { method: "POST" });
+      const payload = await response.json().catch(() => ({}));
+      const status = document.getElementById("deadline-alert-status");
+      if (status) {
+        status.hidden = false;
+        status.textContent = payload.error || payload.message || (payload.notified ? "Alerta enviado." : "Sem envio.");
+      }
+    });
+  }
   const profileForm = document.getElementById("profile-form");
   if (profileForm) profileForm.addEventListener("submit", saveCompanyProfile);
   const copilotForm = document.getElementById("copilot-form");

@@ -46,6 +46,7 @@ from src.modules.bidding.pncp_client import (
     BRASILIA,
     BiddingNotice,
     BiddingScan,
+    PncpAttachment,
     PncpConnectionError,
     PncpError,
     PncpRateLimitError,
@@ -1530,6 +1531,29 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertNotIn("kabum.com.br", detail_js.casefold())
         ctype = dict(headers).get("Content-Type", "")
         self.assertIn("text/html", ctype)
+
+    def test_bid_files_lists_official_attachments(self) -> None:
+        class _Files:
+            def consultar_arquivos(self, control):
+                self.control = control
+                return [
+                    PncpAttachment(
+                        title="Edital",
+                        url="https://pncp.gov.br/edital.pdf",
+                        document_type="Edital",
+                        sequence=1,
+                    )
+                ]
+
+        status, payload, _ = self._request(
+            "/api/bids/02994421000100-1-000063@2026/files",
+            _Files(),  # type: ignore[arg-type]
+        )
+        self.assertEqual(status, 200)
+        assert isinstance(payload, dict)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["items"][0]["title"], "Edital")
+        self.assertIn("edital.pdf", payload["items"][0]["url"])
 
     def test_mg_municipalities_api_and_static(self) -> None:
         status, payload, _ = self._request("/api/geo/municipalities?uf=MG")

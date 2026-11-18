@@ -149,13 +149,32 @@ class CompanyProfileRow(Base):
     )
 
 
+class SupplierRow(Base):
+    """Cadastro de fornecedor do perfil ativo (não é multi-usuário ainda)."""
+
+    __tablename__ = "suppliers"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    profile_id: Mapped[int] = mapped_column(Integer, default=1)
+    name: Mapped[str] = mapped_column(String(256), default="")
+    cnpj: Mapped[str] = mapped_column(String(32), default="")
+    contact: Mapped[str] = mapped_column(String(256), default="")
+    link: Mapped[str] = mapped_column(String(512), default="")
+    notes: Mapped[str] = mapped_column(Text, default="")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(BRASILIA),
+    )
+
+
 class SupplierQuoteRow(Base):
-    """Cotação informada pelo operador, por item do edital e por perfil."""
+    """Histórico de cotações. A margem usa a de menor custo por item."""
 
     __tablename__ = "supplier_quotes"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     profile_id: Mapped[int] = mapped_column(Integer, default=1)
+    supplier_id: Mapped[int] = mapped_column(Integer, default=0)
     control_number: Mapped[str] = mapped_column(String(128), default="")
     item_number: Mapped[int] = mapped_column(Integer, default=0)
     supplier_name: Mapped[str] = mapped_column(String(256), default="")
@@ -179,7 +198,29 @@ def _money(value: object, default: str = "0") -> str:
 def _session(db_path: str | None = None) -> Session:
     engine = get_engine(db_path)
     Base.metadata.create_all(engine)
+    _ensure_quote_supplier_column(engine)
     return Session(engine)
+
+
+def _ensure_quote_supplier_column(engine) -> None:
+    """Bancos antigos não tinham ``supplier_id`` na cotação."""
+    from sqlalchemy import text
+
+    try:
+        with engine.begin() as conn:
+            cols = {
+                str(row[1])
+                for row in conn.execute(text("PRAGMA table_info(supplier_quotes)"))
+            }
+            if cols and "supplier_id" not in cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE supplier_quotes "
+                        "ADD COLUMN supplier_id INTEGER NOT NULL DEFAULT 0"
+                    )
+                )
+    except Exception:
+        LOGGER.debug("company_profile.supplier_id_migrate_failed", exc_info=True)
 
 
 def catalog_entry(code: str) -> dict[str, Any] | None:
@@ -348,29 +389,20 @@ def save_supplier_quote(payload: dict[str, Any], db_path: str | None = None) -> 
         raise ValueError("unit_cost inválido.")
     freight = _money(payload.get("freight") or "0")
     note = str(payload.get("note") or "").strip()
+    supplier_id = int(payload.get("supplier_id") or 0)
     with _session(db_path) as session:
-        row = (
-            session.query(SupplierQuoteRow)
-            .filter_by(
-                profile_id=pid,
-                control_number=control,
-                item_number=item_number,
-                supplier_name=supplier,
-            )
-            .one_or_none()
+        row = SupplierQuoteRow(
+            profile_id=pid,
+            supplier_id=supplier_id,
+            control_number=control,
+            item_number=item_number,
+            supplier_name=supplier,
+            unit_cost=unit,
+            freight=freight,
+            note=note,
+            updated_at=datetime.now(BRASILIA),
         )
-        if row is None:
-            row = SupplierQuoteRow(
-                profile_id=pid,
-                control_number=control,
-                item_number=item_number,
-                supplier_name=supplier,
-            )
-            session.add(row)
-        row.unit_cost = unit
-        row.freight = freight
-        row.note = note
-        row.updated_at = datetime.now(BRASILIA)
+        session.add(row)
         session.commit()
         session.refresh(row)
         saved = _quote_dict(row)
@@ -385,10 +417,79 @@ def _quote_dict(row: SupplierQuoteRow) -> dict[str, Any]:
         "profile_id": int(row.profile_id),
         "control_number": row.control_number,
         "item_number": int(row.item_number or 0),
+        "supplier_id": int(getattr(row, "supplier_id", 0) or 0),
         "supplier_name": row.supplier_name,
         "unit_cost": row.unit_cost,
         "freight": row.freight or "0.00",
         "note": row.note or "",
+    }
+
+
+def best_quotes_for_margin(
+    control_number: str,
+    *,
+    db_path: str | None = None,
+) -> list[dict[str, Any]]:
+    """Uma cotação por item: a de menor custo unitário + frete."""
+    history = list_supplier_quotes(control_number, db_path=db_path)
+    best: dict[int, tuple[Decimal, dict[str, Any]]] = {}
+    for row in history:
+        try:
+            score = Decimal(str(row["unit_cost"])) + Decimal(str(row.get("freight") or "0"))
+        except Exception:
+            continue
+        number = int(row.get("item_number") or 0)
+        current = best.get(number)
+        if current is None or score < current[0]:
+            marked = dict(row)
+            marked["is_best"] = True
+            best[number] = (score, marked)
+    return [pair[1] for pair in best.values()]
+
+
+def list_suppliers(db_path: str | None = None) -> list[dict[str, Any]]:
+    profile = load_active_profile(db_path)
+    with _session(db_path) as session:
+        rows = (
+            session.query(SupplierRow)
+            .filter_by(profile_id=int(profile["id"]))
+            .order_by(SupplierRow.name.asc())
+            .all()
+        )
+        return [_supplier_dict(row) for row in rows]
+
+
+def save_supplier(payload: dict[str, Any], db_path: str | None = None) -> dict[str, Any]:
+    profile = load_active_profile(db_path)
+    name = str(payload.get("name") or "").strip()
+    if not name:
+        raise ValueError("name é obrigatório.")
+    with _session(db_path) as session:
+        row_id = int(payload.get("id") or 0)
+        row = session.get(SupplierRow, row_id) if row_id else None
+        if row is None or int(row.profile_id) != int(profile["id"]):
+            row = SupplierRow(profile_id=int(profile["id"]))
+            session.add(row)
+        row.name = name
+        row.cnpj = str(payload.get("cnpj") or "").strip()
+        row.contact = str(payload.get("contact") or "").strip()
+        row.link = str(payload.get("link") or "").strip()
+        row.notes = str(payload.get("notes") or "").strip()
+        row.updated_at = datetime.now(BRASILIA)
+        session.commit()
+        session.refresh(row)
+        return _supplier_dict(row)
+
+
+def _supplier_dict(row: SupplierRow) -> dict[str, Any]:
+    return {
+        "id": int(row.id),
+        "profile_id": int(row.profile_id),
+        "name": row.name,
+        "cnpj": row.cnpj or "",
+        "contact": row.contact or "",
+        "link": row.link or "",
+        "notes": row.notes or "",
     }
 
 

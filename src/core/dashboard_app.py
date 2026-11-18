@@ -125,6 +125,26 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if path == "/" or path in ("/analise", "/copiloto"):
                 self._send_dashboard_html()
                 return
+            if path.startswith("/proposta/"):
+                self._handle_proposal(path[len("/proposta/") :])
+                return
+            if path == "/api/export/favorites.csv":
+                self._send_csv("favoritas.csv", "favorites")
+                return
+            if path == "/api/export/pipeline.csv":
+                self._send_csv("pipeline.csv", "pipeline")
+                return
+            if path == "/api/suppliers":
+                self._handle_suppliers_get()
+                return
+            if path == "/api/compliance":
+                self._handle_compliance_get()
+                return
+            if path == "/api/sync/status":
+                from src.modules.bidding.ops_desk import read_sync_status
+
+                self._send_json({"ok": True, "sync": read_sync_status()})
+                return
             if path.startswith("/bidding/"):
                 # Página de detalhe — o id é resolvido no cliente via /api/bids/<id>
                 control = decode_control_path_segment(path[len("/bidding/") :])
@@ -176,6 +196,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     control = decode_control_path_segment(control_raw)
                     self._handle_bid_quotes(control, query)
                     return
+                if rest.endswith("/files"):
+                    control_raw = rest[: -len("/files")].rstrip("/")
+                    control = decode_control_path_segment(control_raw)
+                    self._handle_bid_files(control)
+                    return
                 control = decode_control_path_segment(rest)
                 self._handle_bid_detail(control, query)
                 return
@@ -210,6 +235,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/supplier-quotes":
                 self._handle_supplier_quote_save()
+                return
+            if path == "/api/suppliers":
+                self._handle_supplier_save()
+                return
+            if path == "/api/compliance":
+                self._handle_compliance_save()
+                return
+            if path == "/api/deadlines/alert":
+                self._handle_deadline_alert()
                 return
             if path == "/api/analise/process":
                 self._handle_analise_process()
@@ -341,8 +375,19 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if not control:
             self._send_json({"ok": False, "error": "control_number ausente"}, status=400)
             return
+        from src.modules.bidding.company_profile import best_quotes_for_margin
+        from src.modules.bidding.ops_desk import notice_doc_block
+
+        history = list_supplier_quotes(control)
+        best = best_quotes_for_margin(control)
         self._send_json(
-            {"ok": True, "control_number": control, "items": list_supplier_quotes(control)}
+            {
+                "ok": True,
+                "control_number": control,
+                "items": history,
+                "best": best,
+                "docs": notice_doc_block(),
+            }
         )
 
     def _handle_supplier_quote_save(self) -> None:
@@ -355,6 +400,83 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": False, "error": str(exc)}, status=400)
             return
         self._send_json({"ok": True, "quote": saved})
+
+    def _handle_suppliers_get(self) -> None:
+        from src.modules.bidding.company_profile import list_suppliers
+
+        self._send_json({"ok": True, "items": list_suppliers()})
+
+    def _handle_supplier_save(self) -> None:
+        from src.modules.bidding.company_profile import save_supplier
+
+        try:
+            saved = save_supplier(self._read_json_body())
+        except ValueError as exc:
+            self._send_json({"ok": False, "error": str(exc)}, status=400)
+            return
+        self._send_json({"ok": True, "supplier": saved})
+
+    def _handle_compliance_get(self) -> None:
+        from src.modules.bidding.ops_desk import list_compliance
+
+        self._send_json({"ok": True, "items": list_compliance()})
+
+    def _handle_compliance_save(self) -> None:
+        from src.modules.bidding.ops_desk import save_compliance
+
+        try:
+            saved = save_compliance(self._read_json_body())
+        except ValueError as exc:
+            self._send_json({"ok": False, "error": str(exc)}, status=400)
+            return
+        self._send_json({"ok": True, "document": saved})
+
+    def _handle_deadline_alert(self) -> None:
+        from src.modules.bidding.ops_desk import deadline_warnings
+        from src.modules.bidding.slack_notifier import dispatch_opportunity_to_slack
+        from src.modules.bidding.pncp_client import BiddingNotice
+
+        warnings = deadline_warnings()
+        if not warnings:
+            self._send_json({"ok": True, "notified": False, "message": "Nenhum prazo crítico."})
+            return
+        lines = [
+            f"{row['control_number']} · {row['label']} {row['date']} ({row['status']})"
+            for row in warnings
+        ]
+        notice = BiddingNotice(
+            control_number=warnings[0]["control_number"],
+            object_text="Prazos do pipeline:\n" + "\n".join(lines),
+        )
+        result = dispatch_opportunity_to_slack(notice)
+        status = 200 if result.ok else 503
+        self._send_json(
+            {"ok": result.ok, "notified": result.notified, "error": result.error, "count": len(warnings)},
+            status=status,
+        )
+
+    def _handle_proposal(self, raw: str) -> None:
+        from src.modules.bidding.dashboard import decode_control_path_segment
+        from src.modules.bidding.ops_desk import render_proposal_html
+
+        control = decode_control_path_segment(raw)
+        html = render_proposal_html(control).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(html)))
+        self.end_headers()
+        self.wfile.write(html)
+
+    def _send_csv(self, filename: str, kind: str) -> None:
+        from src.modules.bidding.ops_desk import favorites_csv, pipeline_csv
+
+        body = (favorites_csv() if kind == "favorites" else pipeline_csv()).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/csv; charset=utf-8")
+        self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def _handle_session(self) -> None:
         expected = getattr(self, "auth_token", None) or ""
@@ -435,6 +557,18 @@ class DashboardHandler(BaseHTTPRequestHandler):
             )
             payload["ok"] = True
             payload["source"] = "sqlite"
+            try:
+                from src.modules.bidding.ops_desk import (
+                    compliance_warnings,
+                    deadline_warnings,
+                    read_sync_status,
+                )
+
+                payload["compliance_warnings"] = compliance_warnings()
+                payload["deadline_warnings"] = deadline_warnings()
+                payload["sync_status"] = read_sync_status()
+            except Exception:
+                LOGGER.debug("dashboard.ops_overview_skip", exc_info=True)
             self._send_json(payload)
         except Exception as exc:  # pragma: no cover - soft degrade
             LOGGER.warning("dashboard.cache_overview_failed error=%s", exc)
@@ -828,6 +962,29 @@ class DashboardHandler(BaseHTTPRequestHandler):
             )
             return
         self._send_json(payload)
+
+    def _handle_bid_files(self, control: str) -> None:
+        """Anexos oficiais do PNCP. Falha de rede devolve lista vazia."""
+        if not control:
+            self._send_json({"error": "control_number ausente"}, status=400)
+            return
+        try:
+            client = self.pncp_client or PncpClient(use_cache=True)
+            attachments = client.consultar_arquivos(control)
+        except Exception as exc:
+            LOGGER.info("files.soft_fail control=%s error=%s", control, exc)
+            self._send_json({"ok": True, "items": [], "error": str(exc)})
+            return
+        items = [
+            {
+                "title": getattr(row, "title", "") or "Anexo",
+                "url": getattr(row, "url", "") or "",
+                "document_type": getattr(row, "document_type", "") or "",
+                "sequence": getattr(row, "sequence", None),
+            }
+            for row in attachments or []
+        ]
+        self._send_json({"ok": True, "items": items})
 
     def _handle_analise_process(self) -> None:
         """Copiloto Tático: link/ID PNCP → compra + anexos + arbitragem + Grok."""

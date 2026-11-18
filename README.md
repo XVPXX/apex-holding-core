@@ -23,7 +23,7 @@ Fora de localhost o processo recusa subir sem `APEX_AUTH_TOKEN`. Com o token, o 
 | Radar | Busca nativa PNCP (termo, UF, município, modalidade, dispensa/pregão) |
 | Favoritas | SQLite |
 | Pipeline | 5 colunas, inclusive Em Cotação (custo de fornecedor) |
-| Configurações | Perfil (CNAEs, sede, UFs, alíquota), Slack mascarado, alertas |
+| Configurações | Perfil, fornecedores, habilitação, exportação CSV, Slack e alertas |
 
 Cada edital recebe uma **relevância 0–100** contra o perfil ativo. O seed inicial (MEI, Muriaé/MG e a lista de CNAEs) só existe enquanto a tabela está vazia; Configurações grava outro perfil por cima. A busca e o `auto_scanner` leem esse registro, não um CNAE fixo no código.
 
@@ -40,7 +40,13 @@ Preço de catálogo ou de busca web aparece como **estimativa de catálogo**. Is
 | `GET /api/bids` | Lista híbrida SQLite → PNCP |
 | `GET /api/bids/<id>` | Dossiê. `live=1` ou `enrich=1` consulta o PNCP |
 | `GET /api/profile` / `POST /api/profile` | Perfil ativo |
-| `GET/POST /api/supplier-quotes` | Cotações de fornecedor |
+| `GET/POST /api/supplier-quotes` | Histórico de cotações; a margem usa a menor |
+| `GET/POST /api/suppliers` | Cadastro de fornecedores |
+| `GET/POST /api/compliance` | Habilitação (CND, FGTS, CNDT, CCMEI) e validade |
+| `GET /proposta/<id>` | Proposta comercial imprimível |
+| `GET /api/export/favorites.csv` e `/api/export/pipeline.csv` | Exportação |
+| `GET /api/sync/status` | Última sincronização do worker |
+| `POST /api/deadlines/alert` | Slack dos prazos do pipeline; 503 sem webhook |
 | `POST /api/analise/process` | Copiloto |
 | `POST /api/audit` | Grok. Sem `XAI_API_KEY` → 503 |
 | `POST /api/dispatch` | Slack. Sem `SLACK_WEBHOOK_URL` → 503 |
@@ -52,10 +58,14 @@ Timeout HTTP do PNCP: 30s. Falha de rede no modo live devolve erro ou cache, sem
 
 ```bash
 python3 -m src.modules.bidding.auto_scanner --dry-run
-python3 -m src.modules.bidding.pncp_sync_worker --ufs MG --max-pages 2
+./scripts/sync_pncp.sh
+# ou: python3 -m src.modules.bidding.pncp_sync_worker --ufs MG --max-pages 2 --purge
+# cron: */30 * * * * cd /caminho/apex-holding-core && ./scripts/sync_pncp.sh >> var/pncp-sync.log 2>&1
 ```
 
-Sem `--keywords` / `--uf`, o scanner usa os termos e as UFs do perfil e o limiar salvo. Alerta só com cotação de fornecedor acima do limiar.
+Sem `--keywords` / `--uf`, o scanner usa os termos e as UFs do perfil e o limiar salvo. Alerta só com cotação de fornecedor acima do limiar. O fim do sync grava data e status; o Dashboard e Configurações mostram essa linha.
+
+Fornecedores, cotações, documentos de habilitação e prazos do pipeline ficam no mesmo SQLite do perfil. Documento vencido aparece no Dashboard e bloqueia o aviso no edital. A proposta em `/proposta/<id>` usa o perfil e a melhor cotação de cada item; o navegador imprime ou salva o PDF.
 
 ## Variáveis
 

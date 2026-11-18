@@ -455,6 +455,17 @@ def _run_sync(
         report.http_timeout,
         report.db_path,
     )
+    try:
+        from src.modules.bidding.ops_desk import record_sync_status
+
+        record_sync_status(
+            ok=report.ok,
+            upserted=report.upserted,
+            message="; ".join(report.errors) or "Sincronização concluída.",
+            db_path=report.db_path or None,
+        )
+    except Exception:
+        LOGGER.debug("pncp_sync.status_write_failed", exc_info=True)
     return report
 
 

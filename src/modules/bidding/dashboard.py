@@ -861,12 +861,12 @@ def _supplier_context(
     """Cotações, alíquota e regime. MEI não aplica percentual no edital."""
     try:
         from src.modules.bidding.company_profile import (
-            list_supplier_quotes,
+            best_quotes_for_margin,
             load_active_profile,
         )
 
         profile = load_active_profile()
-        quotes = list_supplier_quotes(control_number)
+        quotes = best_quotes_for_margin(control_number)
         regime = str(profile.get("tax_regime") or "mei")
         tax = Decimal(str(profile.get("tax_percent") or "0"))
         return (quotes or None), tax, regime
