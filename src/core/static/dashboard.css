@@ -326,6 +326,13 @@ th { font-size: var(--text-xs); text-transform: uppercase; letter-spacing: 0.04e
 .quote-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; color: var(--ink); }
 .quote-list li { background: #f4f7f8; border-radius: 8px; padding: 8px 10px; }
 .arb-items-table-wrap, .arb-accordion { margin-top: var(--space-3); display: grid; gap: 8px; }
+.item-card { border: 1px solid var(--line); border-radius: 10px; background: #fff; padding: 12px; display: grid; gap: 8px; }
+.item-card h3 { margin: 0; font-size: 1rem; }
+.spec-clamp { margin: 4px 0 0; color: var(--ink); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; }
+.spec-clamp.is-open { display: block; -webkit-line-clamp: unset; }
+.sale-brand-label, .sale-hint { font-size: var(--text-sm); }
+.sale-price, .sale-brand { width: 100%; }
+.offer-links { display: flex; flex-wrap: wrap; gap: 8px; }
 .arb-item { border: 1px solid var(--line); border-radius: 10px; background: #fff; }
 .arb-item summary { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; padding: 10px 12px; cursor: pointer; font-weight: 650; color: var(--ink); }
 .arb-item-title { min-width: 0; }

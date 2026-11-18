@@ -124,7 +124,18 @@
         </form>
         <p id="quote-status" class="settings-hint" hidden></p>
         <ul id="quote-list" class="quote-list"></ul>
-        <p><a id="proposal-link" class="row-cta secondary" href="#">Proposta imprimível</a></p>
+        <form id="offer-terms" class="supplier-form">
+          <label>Validade da proposta (dias) <input id="offer-validity" type="number" min="1" value="60"></label>
+          <label>Prazo de entrega <input id="offer-delivery" type="text" placeholder="Ex.: 30 dias após a ordem de fornecimento"></label>
+          <label>Condições de pagamento <input id="offer-payment" type="text" placeholder="Conforme o edital"></label>
+          <button type="submit" class="row-cta primary">Salvar preços da proposta</button>
+        </form>
+        <p id="offer-status" class="settings-hint" hidden></p>
+        <p class="offer-links">
+          <a id="proposal-link" class="row-cta secondary" href="#">Proposta ao órgão</a>
+          <a id="cost-sheet-link" class="row-cta secondary" href="#">Planilha de custos</a>
+        </p>
+        <p class="muted">A planilha fica só com você. A proposta enviada ao órgão não mostra fornecedor nem custo.</p>
       </section>
       </div>
 

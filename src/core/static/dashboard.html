@@ -602,12 +602,26 @@
               </header>
               <p class="settings-meta">CNAEs, sede, UFs e alíquota ficam neste perfil. A busca e o scanner leem daqui — nada fica preso a uma empresa no código.</p>
               <form id="profile-form" class="profile-form" autocomplete="off">
-                <label>Nome do perfil <input id="profile-name" type="text" required></label>
+                <label>Razão social <input id="profile-name" type="text" required></label>
+                <label>CNPJ <input id="profile-cnpj" type="text"></label>
+                <label>Endereço <input id="profile-address" type="text"></label>
+                <div class="form-row">
+                  <label>Bairro <input id="profile-neighborhood" type="text"></label>
+                  <label>CEP <input id="profile-cep" type="text"></label>
+                </div>
                 <div class="form-row">
                   <label>Cidade <input id="profile-city" type="text"></label>
                   <label>UF sede <input id="profile-uf" type="text" maxlength="2"></label>
                   <label>Raio km <input id="profile-radius" type="number" min="0" step="1"></label>
                 </div>
+                <div class="form-row">
+                  <label>E-mail <input id="profile-email" type="email"></label>
+                  <label>Telefone <input id="profile-phone" type="tel"></label>
+                  <label>Responsável <input id="profile-responsible" type="text"></label>
+                </div>
+                <label>Margem desejada sobre o custo (%)
+                  <input id="profile-offer-margin" type="number" min="0" max="100" step="0.5">
+                </label>
                 <label>UFs monitoradas <input id="profile-ufs" type="text" placeholder="MG, RJ"></label>
                 <label>Regime <select id="profile-regime"><option value="mei">MEI</option><option value="me">ME / Simples</option><option value="outro">Outro</option></select></label>
                 <label>DAS mensal do MEI (R$, não entra na margem do edital)

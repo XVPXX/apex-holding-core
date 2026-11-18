@@ -28,6 +28,9 @@ class ProfileStoreTests(unittest.TestCase):
             seeded = ensure_seed(path)
             self.assertIn("4751-2/01", seeded["cnaes"])
             self.assertEqual(seeded["uf"], "MG")
+            self.assertNotEqual(seeded["display_name"], "Perfil inicial")
+            self.assertIn("/", seeded["cnpj"])
+            self.assertTrue(seeded["address"])
             saved = save_active_profile(
                 {
                     "display_name": "Outra conta",
@@ -48,6 +51,21 @@ class ProfileStoreTests(unittest.TestCase):
             self.assertEqual(again["cnaes"], ["4754-7/01"])
             self.assertEqual(again["search_terms"], ["mesa", "cadeira"])
             self.assertEqual(again["tax_percent"], "8.50")
+            from src.modules.bidding.company_profile import list_supplier_quotes, save_supplier
+
+            save_supplier({"name": "Atacado Zona da Mata", "cnpj": "00"}, path)
+            save_supplier_quote(
+                {
+                    "control_number": "DEMO-1",
+                    "item_number": 1,
+                    "supplier_name": "Atacado Zona da Mata",
+                    "unit_cost": "4200",
+                    "freight": "80",
+                },
+                path,
+            )
+            ensure_seed(path)
+            self.assertEqual(list_supplier_quotes("DEMO-1", db_path=path), [])
 
     def test_relevance_prefers_goods_me_epp_in_profile_uf(self) -> None:
         profile = {

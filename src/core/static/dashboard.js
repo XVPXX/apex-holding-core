@@ -3239,6 +3239,14 @@
         if (el && "value" in el) el.value = value == null ? "" : String(value);
       };
       set("profile-name", profile.display_name || "");
+      set("profile-cnpj", profile.cnpj || "");
+      set("profile-address", profile.address || "");
+      set("profile-neighborhood", profile.neighborhood || "");
+      set("profile-cep", profile.cep || "");
+      set("profile-email", profile.email || "");
+      set("profile-phone", profile.phone || "");
+      set("profile-responsible", profile.responsible || "");
+      set("profile-offer-margin", profile.offer_margin_pct || "20");
       set("profile-city", profile.city || "");
       set("profile-uf", profile.uf || "");
       set("profile-radius", profile.radius_km || 150);
@@ -3275,6 +3283,14 @@
     );
     const body = {
       display_name: document.getElementById("profile-name").value,
+      cnpj: document.getElementById("profile-cnpj").value,
+      address: document.getElementById("profile-address").value,
+      neighborhood: document.getElementById("profile-neighborhood").value,
+      cep: document.getElementById("profile-cep").value,
+      email: document.getElementById("profile-email").value,
+      phone: document.getElementById("profile-phone").value,
+      responsible: document.getElementById("profile-responsible").value,
+      offer_margin_pct: document.getElementById("profile-offer-margin").value,
       city: document.getElementById("profile-city").value,
       uf: document.getElementById("profile-uf").value,
       radius_km: Number(document.getElementById("profile-radius").value || 150),

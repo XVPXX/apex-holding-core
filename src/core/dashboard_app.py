@@ -129,6 +129,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if path.startswith("/proposta/"):
                 self._handle_proposal(path[len("/proposta/") :])
                 return
+            if path.startswith("/planilha/"):
+                self._handle_cost_sheet(path[len("/planilha/") :])
+                return
+            if path == "/api/offer-sheet":
+                self._handle_offer_sheet_get(parse_qs(parsed.query))
+                return
             if path == "/api/export/favorites.csv":
                 self._send_csv("favoritas.csv", "favorites")
                 return
@@ -251,6 +257,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/deadlines/alert":
                 self._handle_deadline_alert()
+                return
+            if path == "/api/offer-sheet":
+                self._handle_offer_sheet_save()
                 return
             if path == "/api/analise/process":
                 self._handle_analise_process()
@@ -506,6 +515,34 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(html)))
         self.end_headers()
         self.wfile.write(html)
+
+    def _handle_cost_sheet(self, raw: str) -> None:
+        from src.modules.bidding.dashboard import decode_control_path_segment
+        from src.modules.bidding.ops_desk import render_cost_sheet_html
+
+        control = decode_control_path_segment(raw)
+        html = render_cost_sheet_html(control).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(html)))
+        self.end_headers()
+        self.wfile.write(html)
+
+    def _handle_offer_sheet_get(self, query: dict[str, list[str]]) -> None:
+        from src.modules.bidding.company_profile import get_offer_sheet
+
+        control = (_first(query, "control_number", "") or "").strip()
+        self._send_json({"ok": True, "sheet": get_offer_sheet(control)})
+
+    def _handle_offer_sheet_save(self) -> None:
+        from src.modules.bidding.company_profile import save_offer_sheet
+
+        try:
+            saved = save_offer_sheet(self._read_json_body())
+        except ValueError as exc:
+            self._send_json({"ok": False, "error": str(exc)}, status=400)
+            return
+        self._send_json({"ok": True, "sheet": saved})
 
     def _send_csv(self, filename: str, kind: str) -> None:
         from src.modules.bidding.ops_desk import favorites_csv, pipeline_csv

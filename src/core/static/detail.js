@@ -403,7 +403,8 @@
     return "";
   }
 
-  function renderItemAccordion(lines, { showMarketKpis = true } = {}) {
+  function renderItemAccordion(lines) {
+    window.__apexLines = lines || [];
     if (!els.arbLines) return;
     if (!lines.length) {
       els.arbLines.innerHTML =
@@ -413,7 +414,6 @@
     els.arbLines.innerHTML = lines
       .map((item, idx) => {
         const name = itemDisplayName(item);
-        const short = truncate(name, 110);
         const qty = item.quantity != null ? item.quantity : "—";
         const lineSecret = Boolean(item.budget_secret);
         const organUnit = lineSecret
@@ -430,64 +430,104 @@
                 ? item.organ_line_total
                 : item.estimated_line_value
             );
-        const hasMarket = item.unit_cost != null || item.line_total != null;
-        const showMargin = item.cost_basis === "supplier" && !item.quantity_uncertain && item.margin_pct != null;
-        const mPct = showMargin ? pct(item.margin_pct) : null;
-        const open = idx === 0 ? " open" : "";
-        const pricedClass = hasMarket ? "" : " is-unpriced";
-        const winner = item.winner_source || item.best_offer || null;
-        const winnerUrl = winner && winner.url ? String(winner.url) : "";
-        const winnerStore =
-          (winner && (winner.store_name || winner.merchant)) || "loja";
-        const winnerLink =
-          winnerUrl
-            ? `<div class="arb-winner-link"><dt>Menor preço</dt><dd>
-                <a class="market-search-link" href="${escapeHtml(winnerUrl)}" target="_blank" rel="noopener noreferrer">
-                  ${escapeHtml(money(item.unit_cost))} · Ver oferta na ${escapeHtml(winnerStore)}
-                </a>
-              </dd></div>`
-            : "";
-        const unitLabel = item.cost_basis === "supplier" ? "Unit. fornecedor" : "Unit. mercado";
-        const totalLabel = item.cost_basis === "supplier" ? "Total fornecedor" : "Total mercado";
-        const marginCell = showMargin
-          ? `<div><dt>Margem</dt><dd>${escapeHtml(mPct)}</dd></div>`
-          : item.quantity_uncertain
-            ? `<div><dt>Margem</dt><dd>Quantidade a conferir</dd></div>`
-            : `<div><dt>Margem</dt><dd>Aguardando cotação</dd></div>`;
-        const marketBlock =
-          showMarketKpis && hasMarket
-            ? `<div><dt>${unitLabel}</dt><dd>${escapeHtml(money(item.unit_cost))}</dd></div>
-              <div><dt>${totalLabel}</dt><dd>${escapeHtml(money(item.line_total))}</dd></div>
-              ${marginCell}
-              ${winnerLink}`
-            : winnerLink;
-        return `<details class="arb-item${pricedClass}" role="listitem"${open}>
-          <summary>
-            <span class="arb-item-title" title="${escapeHtml(name)}">${escapeHtml(short)}</span>
-            <span class="arb-item-meta">${escapeHtml(String(qty))} un.${
-              mPct ? ` · margem ${escapeHtml(mPct)}` : item.quantity_uncertain ? " · quantidade a conferir" : ""
-            }</span>
-          </summary>
-          <div class="arb-item-body">
-            <p class="arb-item-full">${escapeHtml(name)}</p>
-            <dl class="arb-item-kpis">
-              <div><dt>Qtd</dt><dd>${escapeHtml(String(qty))}</dd></div>
-              <div><dt>Unit. órgão</dt><dd>${
-                lineSecret
-                  ? `<span class="sigiloso-badge">${SIGILOSO_LABEL}</span>`
-                  : escapeHtml(organUnit)
-              }</dd></div>
-              <div><dt>Total órgão</dt><dd>${
-                lineSecret
-                  ? `<span class="sigiloso-badge">${SIGILOSO_LABEL}</span>`
-                  : escapeHtml(organTotal)
-              }</dd></div>
-              ${marketBlock}
-            </dl>
-          </div>
-        </details>`;
+        const number = Number(item.item_number) > 0 ? Number(item.item_number) : idx + 1;
+        const quoteText =
+          item.cost_basis === "supplier" && item.unit_cost != null
+            ? money(item.unit_cost)
+            : "Sem cotação";
+        return `<article class="item-card" data-item="${number}">
+          <header class="item-card-head">
+            <h3>Item ${number}</h3>
+            <p class="item-spec spec-clamp">${escapeHtml(name)}</p>
+            <button type="button" class="ghost spec-toggle">Ver especificação completa</button>
+          </header>
+          <dl class="arb-item-kpis">
+            <div><dt>Quantidade</dt><dd>${escapeHtml(String(qty))}</dd></div>
+            <div><dt>Preço unitário do órgão</dt><dd>${lineSecret ? `<span class="sigiloso-badge">${SIGILOSO_LABEL}</span>` : escapeHtml(organUnit)}</dd></div>
+            <div><dt>Total do órgão</dt><dd>${lineSecret ? `<span class="sigiloso-badge">${SIGILOSO_LABEL}</span>` : escapeHtml(organTotal)}</dd></div>
+            <div><dt>Melhor cotação</dt><dd>${escapeHtml(quoteText)}</dd></div>
+            <div><dt>Nosso preço unitário</dt><dd><input class="sale-price" data-item="${number}" inputmode="decimal" placeholder="0,00"></dd></div>
+            <div><dt>Margem do nosso preço</dt><dd class="sale-margin" data-item="${number}">—</dd></div>
+          </dl>
+          <label class="sale-brand-label">Marca / modelo <input class="sale-brand" data-item="${number}" placeholder="Conforme o edital"></label>
+          <p class="sale-hint muted" data-item="${number}"></p>
+        </article>`;
       })
       .join("");
+    els.arbLines.querySelectorAll(".spec-toggle").forEach((button) => {
+      button.addEventListener("click", () => {
+        const spec = button.parentElement.querySelector(".item-spec");
+        const open = spec.classList.toggle("is-open");
+        button.textContent = open ? "Ocultar especificação" : "Ver especificação completa";
+      });
+    });
+    paintSaleHints();
+  }
+
+  function parseMoneyInput(value) {
+    const text = String(value || "").trim().replace(/\./g, "").replace(",", ".");
+    const number = Number(text);
+    return Number.isFinite(number) ? number : null;
+  }
+
+  function paintSaleHints() {
+    const marginPct = Number(window.__apexMarginPct || 20);
+    const saved = (window.__apexOffer && window.__apexOffer.items) || {};
+    document.querySelectorAll(".item-card").forEach((card) => {
+      const number = String(card.dataset.item || "");
+      const line = (window.__apexLines || []).find((row, idx) => {
+        const id = Number(row.item_number) > 0 ? Number(row.item_number) : idx + 1;
+        return String(id) === number;
+      });
+      const input = card.querySelector(".sale-price");
+      const brand = card.querySelector(".sale-brand");
+      const hint = card.querySelector(".sale-hint");
+      const marginEl = card.querySelector(".sale-margin");
+      const stored = saved[number] || {};
+      if (input && !input.dataset.filled && stored.sale_unit_price) {
+        input.value = String(stored.sale_unit_price).replace(".", ",");
+        input.dataset.filled = "1";
+      }
+      if (brand && !brand.dataset.filled && stored.brand_model) {
+        brand.value = stored.brand_model;
+        brand.dataset.filled = "1";
+      }
+      const sale = input ? parseMoneyInput(input.value) : null;
+      const landed = line && line.cost_basis === "supplier" ? Number(line.unit_cost) : null;
+      const organ = line ? Number(line.organ_unit_estimate || line.estimated_unit_value) : null;
+      const bits = [];
+      if (landed && Number.isFinite(landed)) {
+        bits.push(`Sugerido (custo + ${marginPct}%): ${money(landed * (1 + marginPct / 100))}`);
+      }
+      if (sale && organ && sale > organ) {
+        bits.push("Atenção: nosso preço passa do unitário estimado pelo órgão.");
+      }
+      if (hint) hint.textContent = bits.join(" ");
+      if (marginEl) {
+        marginEl.textContent =
+          sale && landed ? pct(((sale - landed) / sale) * 100) : "—";
+      }
+      if (input && !input.dataset.bound) {
+        input.dataset.bound = "1";
+        input.addEventListener("input", paintSaleHints);
+      }
+    });
+  }
+
+  async function loadOfferSheet() {
+    const control = noticeControl();
+    if (!control) return;
+    const response = await fetch(`/api/offer-sheet?control_number=${encodeURIComponent(control)}`);
+    const payload = await response.json().catch(() => ({}));
+    window.__apexOffer = payload.sheet || {};
+    window.__apexMarginPct = Number(window.__apexOffer.offer_margin_pct || 20);
+    const validity = document.getElementById("offer-validity");
+    const delivery = document.getElementById("offer-delivery");
+    const payment = document.getElementById("offer-payment");
+    if (validity && window.__apexOffer.validity_days) validity.value = window.__apexOffer.validity_days;
+    if (delivery && window.__apexOffer.delivery) delivery.value = window.__apexOffer.delivery;
+    if (payment && window.__apexOffer.payment) payment.value = window.__apexOffer.payment;
+    paintSaleHints();
   }
 
   function renderArbitration(panel) {
@@ -737,8 +777,11 @@
         return Number.isFinite(number) && number > 0 ? number : index + 1;
       });
     const proposal = document.getElementById("proposal-link");
-    if (proposal && item.control_number) {
-      proposal.href = `/proposta/${encodeURIComponent(String(item.control_number).replaceAll("/", "@"))}`;
+    const sheetLink = document.getElementById("cost-sheet-link");
+    if (item.control_number) {
+      const slug = encodeURIComponent(String(item.control_number).replaceAll("/", "@"));
+      if (proposal) proposal.href = `/proposta/${slug}`;
+      if (sheetLink) sheetLink.href = `/planilha/${slug}`;
     }
     notice = item;
     document.title = `Apex Holding · ${item.control_number || "Edital"}`;
@@ -1417,8 +1460,45 @@
     });
   }
 
+  const offerTerms = document.getElementById("offer-terms");
+  if (offerTerms) {
+    offerTerms.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const items = {};
+      document.querySelectorAll(".item-card").forEach((card) => {
+        const number = card.dataset.item;
+        const price = card.querySelector(".sale-price");
+        const brand = card.querySelector(".sale-brand");
+        items[number] = {
+          sale_unit_price: price ? price.value.replace(/\./g, "").replace(",", ".") : "",
+          brand_model: brand ? brand.value : "",
+        };
+      });
+      const response = await fetch("/api/offer-sheet", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          control_number: noticeControl(),
+          validity_days: document.getElementById("offer-validity").value,
+          delivery: document.getElementById("offer-delivery").value,
+          payment: document.getElementById("offer-payment").value,
+          items,
+        }),
+      });
+      const status = document.getElementById("offer-status");
+      if (status) {
+        status.hidden = false;
+        status.textContent = response.ok
+          ? "Preços da proposta salvos."
+          : "Não foi possível salvar os preços.";
+      }
+      if (response.ok) loadOfferSheet().catch(() => {});
+    });
+  }
+
   loadDetail();
   loadSupplierOptions().catch(() => {});
+  loadOfferSheet().catch(() => {});
   refreshSupplierQuotes().catch(() => {});
   loadSavedDeadlines().catch(() => {});
   refreshPipelineCache().catch(() => {});

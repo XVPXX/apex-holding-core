@@ -90,8 +90,17 @@ CNAE_CATALOG: dict[str, dict[str, Any]] = {
 }
 
 # Aplicado uma vez, quando não existe perfil. Tudo é editável em Configurações.
+# Repositório privado: a identidade fica neste seed e no SQLite local, não em fixture.
 SEED_PROFILE: dict[str, Any] = {
-    "display_name": "Perfil inicial",
+    "display_name": "65.830.470 VINICIUS PAIVA DE ALMEIDA",
+    "cnpj": "65.830.470/0001-28",
+    "address": "Rua Aldo Furlani 21",
+    "neighborhood": "Alto do Castelo",
+    "cep": "36881-092",
+    "email": "",
+    "phone": "",
+    "responsible": "Vinicius Paiva de Almeida",
+    "offer_margin_pct": "20",
     "legal_form": "MEI",
     "city": "Muriaé",
     "uf": "MG",
@@ -187,6 +196,20 @@ class SupplierQuoteRow(Base):
     )
 
 
+class OfferSheetRow(Base):
+    """Preço de venda e condições da proposta. Não guarda custo de fornecedor."""
+
+    __tablename__ = "offer_sheets"
+
+    control_number: Mapped[str] = mapped_column(String(128), primary_key=True)
+    profile_id: Mapped[int] = mapped_column(Integer, default=1)
+    payload_json: Mapped[str] = mapped_column(Text, default="{}")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(BRASILIA),
+    )
+
+
 def _money(value: object, default: str = "0") -> str:
     try:
         dec = Decimal(str(value).replace(",", "."))
@@ -245,6 +268,14 @@ def normalize_profile(raw: dict[str, Any] | None) -> dict[str, Any]:
     primary = str(src.get("primary_cnae") or (cnaes[0] if cnaes else "")).strip()
     return {
         "display_name": str(src.get("display_name") or "Perfil").strip() or "Perfil",
+        "cnpj": str(src.get("cnpj") or "").strip(),
+        "address": str(src.get("address") or "").strip(),
+        "neighborhood": str(src.get("neighborhood") or "").strip(),
+        "cep": str(src.get("cep") or "").strip(),
+        "email": str(src.get("email") or "").strip(),
+        "phone": str(src.get("phone") or "").strip(),
+        "responsible": str(src.get("responsible") or "").strip(),
+        "offer_margin_pct": _money(src.get("offer_margin_pct") or "20"),
         "legal_form": str(src.get("legal_form") or "").strip(),
         "city": str(src.get("city") or "").strip(),
         "uf": str(src.get("uf") or "").strip().upper(),
@@ -311,9 +342,51 @@ def search_terms_for(profile: dict[str, Any]) -> list[str]:
     return seen
 
 
+_DEMO_SUPPLIERS = {"atacado zona da mata", "outro atacado"}
+_PLACEHOLDER_NAMES = {"", "perfil", "perfil inicial"}
+
+
+def _apply_identity_seed(payload: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Preenche a identidade só enquanto o perfil ainda é o placeholder vazio."""
+    name = str(payload.get("display_name") or "").strip().casefold()
+    if name not in _PLACEHOLDER_NAMES or str(payload.get("cnpj") or "").strip():
+        return payload, False
+    updated = dict(payload)
+    for key in (
+        "display_name",
+        "cnpj",
+        "address",
+        "neighborhood",
+        "cep",
+        "email",
+        "phone",
+        "responsible",
+        "offer_margin_pct",
+    ):
+        updated[key] = SEED_PROFILE[key]
+    return updated, True
+
+
+def _purge_demo_quotes(session: Session) -> None:
+    """Remove cotações de demonstração. Não cria fornecedor de exemplo."""
+    demo_ids = {
+        int(row.id)
+        for row in session.query(SupplierRow).all()
+        if (row.name or "").strip().casefold() in _DEMO_SUPPLIERS
+    }
+    for row in list(session.query(SupplierRow).all()):
+        if int(row.id) in demo_ids:
+            session.delete(row)
+    for row in list(session.query(SupplierQuoteRow).all()):
+        name = (row.supplier_name or "").strip().casefold()
+        if name in _DEMO_SUPPLIERS or int(row.supplier_id or 0) in demo_ids:
+            session.delete(row)
+
+
 def ensure_seed(db_path: str | None = None) -> dict[str, Any]:
     """Cria o perfil inicial só se a tabela estiver vazia."""
     with _session(db_path) as session:
+        _purge_demo_quotes(session)
         row = session.query(CompanyProfileRow).filter_by(is_active=1).one_or_none()
         if row is None:
             row = (
@@ -331,7 +404,82 @@ def ensure_seed(db_path: str | None = None) -> dict[str, Any]:
             session.commit()
             session.refresh(row)
         payload = json.loads(row.payload_json or "{}")
-        return profile_public(int(row.id), payload)
+        payload, changed = _apply_identity_seed(payload)
+        if changed:
+            row.payload_json = json.dumps(normalize_profile(payload), ensure_ascii=False)
+            row.updated_at = datetime.now(BRASILIA)
+        session.commit()
+        return profile_public(int(row.id), json.loads(row.payload_json or "{}"))
+
+
+def get_offer_sheet(control_number: str, db_path: str | None = None) -> dict[str, Any]:
+    profile = load_active_profile(db_path)
+    key = (control_number or "").strip()
+    with _session(db_path) as session:
+        row = session.get(OfferSheetRow, key) if key else None
+        payload = {}
+        if row is not None and int(row.profile_id) == int(profile["id"]):
+            try:
+                payload = json.loads(row.payload_json or "{}")
+            except (TypeError, ValueError):
+                payload = {}
+    items = payload.get("items") if isinstance(payload.get("items"), dict) else {}
+    return {
+        "control_number": key,
+        "validity_days": int(payload.get("validity_days") or 60),
+        "delivery": str(payload.get("delivery") or ""),
+        "payment": str(payload.get("payment") or ""),
+        "items": {
+            str(number): {
+                "sale_unit_price": _money(body.get("sale_unit_price") or "0")
+                if str(body.get("sale_unit_price") or "").strip()
+                else "",
+                "brand_model": str(body.get("brand_model") or "").strip(),
+            }
+            for number, body in items.items()
+            if isinstance(body, dict)
+        },
+        "offer_margin_pct": profile.get("offer_margin_pct") or "20.00",
+    }
+
+
+def save_offer_sheet(payload: dict[str, Any], db_path: str | None = None) -> dict[str, Any]:
+    profile = load_active_profile(db_path)
+    key = str(payload.get("control_number") or "").strip()
+    if not key:
+        raise ValueError("control_number é obrigatório.")
+    raw_items = payload.get("items") if isinstance(payload.get("items"), dict) else {}
+    cleaned = {
+        str(number): {
+            "sale_unit_price": _money(body.get("sale_unit_price") or "0")
+            if str((body or {}).get("sale_unit_price") or "").strip()
+            else "",
+            "brand_model": str((body or {}).get("brand_model") or "").strip(),
+        }
+        for number, body in raw_items.items()
+        if isinstance(body, dict)
+    }
+    try:
+        validity = int(payload.get("validity_days") or 60)
+    except (TypeError, ValueError):
+        validity = 60
+    validity = min(max(validity, 1), 365)
+    stored = {
+        "validity_days": validity,
+        "delivery": str(payload.get("delivery") or "").strip(),
+        "payment": str(payload.get("payment") or "").strip(),
+        "items": cleaned,
+    }
+    with _session(db_path) as session:
+        row = session.get(OfferSheetRow, key)
+        if row is None:
+            row = OfferSheetRow(control_number=key, profile_id=int(profile["id"]))
+            session.add(row)
+        row.profile_id = int(profile["id"])
+        row.payload_json = json.dumps(stored, ensure_ascii=False)
+        row.updated_at = datetime.now(BRASILIA)
+        session.commit()
+    return get_offer_sheet(key, db_path)
 
 
 def load_active_profile(db_path: str | None = None) -> dict[str, Any]:

@@ -99,10 +99,31 @@ class OpsDeskTests(unittest.TestCase):
                 },
                 path,
             )
+            from src.modules.bidding.company_profile import save_offer_sheet
+            from src.modules.bidding.ops_desk import reais_por_extenso, render_cost_sheet_html
+
+            save_offer_sheet(
+                {
+                    "control_number": "PROP-1",
+                    "validity_days": 60,
+                    "delivery": "30 dias",
+                    "payment": "Conforme o edital",
+                    "items": {"2": {"sale_unit_price": "25.50", "brand_model": "Marca X"}},
+                },
+                path,
+            )
             html = render_proposal_html("PROP-1", path)
             self.assertIn("PROP-1", html)
-            self.assertIn("Loja", html)
+            self.assertNotIn("Loja", html)
+            self.assertNotIn("Custo unitário", html)
             self.assertIn("Imprimir", html)
+            self.assertIn("Marca X", html)
+            self.assertIn("todos os tributos", html)
+            self.assertIn("R$ 25,50", html)
+            self.assertEqual(reais_por_extenso("126080"), "cento e vinte e seis mil e oitenta reais")
+            sheet = render_cost_sheet_html("PROP-1", path)
+            self.assertIn("Loja", sheet)
+            self.assertIn("Planilha de custos", sheet)
             record_sync_status(ok=True, upserted=3, message="ok", db_path=path)
             status = read_sync_status(path)
             self.assertTrue(status["ok"])

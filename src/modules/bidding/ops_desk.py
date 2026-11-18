@@ -394,111 +394,333 @@ def _proposal_items(cache: BiddingDbCache, control: str) -> dict[int, dict[str, 
     return found
 
 
-def render_proposal_html(control_number: str, db_path: str | None = None) -> str:
-    """Proposta comercial imprimível. O navegador salva o PDF."""
+def reais_por_extenso(value: object) -> str:
+    """Valor em reais por extenso, para a proposta ao órgão."""
+    try:
+        number = Decimal(str(value)).quantize(Decimal("0.01"))
+    except Exception:
+        return ""
+    if number < 0:
+        return "valor negativo"
+    reais, centavos = divmod(int(number * 100), 100)
+    words = _inteiro_por_extenso(reais)
+    if reais == 1:
+        text = f"{words} real"
+    else:
+        text = f"{words} reais"
+    if centavos:
+        cents = _inteiro_por_extenso(centavos)
+        unidade = "centavo" if centavos == 1 else "centavos"
+        text = f"{text} e {cents} {unidade}"
+    return text
+
+
+def _inteiro_por_extenso(number: int) -> str:
+    if number == 0:
+        return "zero"
+    parts: list[str] = []
+    scales = (
+        (1_000_000_000, "bilhão", "bilhões"),
+        (1_000_000, "milhão", "milhões"),
+        (1_000, "mil", "mil"),
+    )
+    rest = number
+    for size, singular, plural in scales:
+        count, rest = divmod(rest, size)
+        if not count:
+            continue
+        chunk = _ate_mil(count)
+        label = singular if count == 1 else plural
+        if size == 1_000 and count == 1:
+            parts.append("mil")
+        else:
+            parts.append(f"{chunk} {label}")
+    if rest or not parts:
+        parts.append(_ate_mil(rest) if rest else "")
+    parts = [part for part in parts if part]
+    if len(parts) == 1:
+        return parts[0]
+    return " e ".join(parts) if parts[-1] and " " not in parts[-1] else ", ".join(parts[:-1]) + " e " + parts[-1]
+
+
+def _ate_mil(number: int) -> str:
+    ones = (
+        "",
+        "um",
+        "dois",
+        "três",
+        "quatro",
+        "cinco",
+        "seis",
+        "sete",
+        "oito",
+        "nove",
+        "dez",
+        "onze",
+        "doze",
+        "treze",
+        "quatorze",
+        "quinze",
+        "dezesseis",
+        "dezessete",
+        "dezoito",
+        "dezenove",
+    )
+    tens = ("", "", "vinte", "trinta", "quarenta", "cinquenta", "sessenta", "setenta", "oitenta", "noventa")
+    hundreds = (
+        "",
+        "cento",
+        "duzentos",
+        "trezentos",
+        "quatrocentos",
+        "quinhentos",
+        "seiscentos",
+        "setecentos",
+        "oitocentos",
+        "novecentos",
+    )
+    if number == 0:
+        return ""
+    if number == 100:
+        return "cem"
+    hundred, rest = divmod(number, 100)
+    bits: list[str] = []
+    if hundred:
+        bits.append(hundreds[hundred])
+    if rest:
+        if rest < 20:
+            bits.append(ones[rest])
+        else:
+            ten, unit = divmod(rest, 10)
+            bits.append(tens[ten] + (f" e {ones[unit]}" if unit else ""))
+    return " e ".join(bits)
+
+
+def _suggested_sale(unit_cost: Decimal, freight: Decimal, quantity: Decimal, margin_pct: Decimal) -> Decimal:
+    qty = quantity if quantity > 0 else Decimal("1")
+    landed = unit_cost + (freight / qty)
+    return (landed * (Decimal("1") + margin_pct / Decimal("100"))).quantize(Decimal("0.01"))
+
+
+def _qty_label(quantity: Decimal) -> str:
+    if quantity <= 0:
+        return "—"
+    text = format(quantity.normalize(), "f")
+    return text.rstrip("0").rstrip(".") if "." in text else text
+
+
+def _notice_bundle(control_number: str, db_path: str | None):
+    from src.modules.bidding.company_profile import get_offer_sheet
     from src.modules.bidding.dashboard import get_indexed_notice
 
     key = (control_number or "").strip()
     cache = BiddingDbCache(db_path) if db_path else BiddingDbCache()
     notice = cache.get_by_control(key) or get_indexed_notice(key)
     profile = load_active_profile(db_path)
-    quotes = best_quotes_for_margin(key, db_path=db_path)
     official = _proposal_items(cache, key)
+    sheet = get_offer_sheet(key, db_path)
+    quotes = {int(row["item_number"]): row for row in best_quotes_for_margin(key, db_path=db_path)}
+    return key, cache, notice, profile, official, sheet, quotes
+
+
+def render_proposal_html(control_number: str, db_path: str | None = None) -> str:
+    """Proposta ao órgão. Não inclui fornecedor, custo nem frete pago por nós."""
+    key, _cache, notice, profile, official, sheet, _quotes = _notice_bundle(
+        control_number, db_path
+    )
     object_text = getattr(notice, "object_text", "") if notice else ""
     agency = getattr(notice, "agency_name", "") if notice else ""
+    modality = getattr(notice, "modality_name", "") if notice else ""
     city = profile.get("city") or ""
     uf = profile.get("uf") or ""
     today = datetime.now(BRASILIA).strftime("%d/%m/%Y")
+    validity = int(sheet.get("validity_days") or 60)
+    delivery = sheet.get("delivery") or "Conforme o edital."
+    payment = sheet.get("payment") or "Conforme o edital."
+    address = ", ".join(
+        part
+        for part in (
+            profile.get("address") or "",
+            profile.get("neighborhood") or "",
+            f"{city}/{uf}" if city or uf else "",
+            f"CEP {profile.get('cep')}" if profile.get("cep") else "",
+        )
+        if part
+    )
+    contact = " · ".join(
+        part
+        for part in (profile.get("email") or "", profile.get("phone") or "")
+        if part
+    )
     rows_html: list[str] = []
     total = Decimal("0")
-    priced = 0
-    for quote in quotes:
-        number = int(quote.get("item_number") or 0)
+    numbers = sorted(set(official) | {int(n) for n in (sheet.get("items") or {}) if str(n).isdigit()})
+    if not numbers:
+        numbers = sorted(int(n) for n in (sheet.get("items") or {}))
+    for number in numbers:
         item = official.get(number) or {}
-        description = str(item.get("description") or item.get("short_label") or "Item do edital")
-        description = description.split("\n", 1)[0][:140]
+        offer = (sheet.get("items") or {}).get(str(number)) or {}
+        description = _plain(item.get("description") or "") or "Conforme o edital."
+        if len(description) > 700:
+            description = description[:700].rsplit(" ", 1)[0] + "… Demais características conforme o edital."
+        brand = offer.get("brand_model") or "Conforme o edital."
+        unit_name = str(item.get("unit_measure") or "UN")
         try:
             qty = Decimal(str(item.get("quantity") or "0"))
         except Exception:
             qty = Decimal("0")
-        unit = Decimal(str(quote.get("unit_cost") or "0"))
-        freight = Decimal(str(quote.get("freight") or "0"))
-        if qty > 0:
-            line = (unit * qty + freight).quantize(Decimal("0.01"))
-            total += line
-            priced += 1
-            qty_label = f"{qty.normalize():f}"
-            line_label = _brl(line)
+        raw_price = str(offer.get("sale_unit_price") or "").strip()
+        if raw_price:
+            price = Decimal(raw_price)
+            price_label = _brl(price)
+            if qty > 0:
+                line = (price * qty).quantize(Decimal("0.01"))
+                total += line
+                line_label = _brl(line)
+            else:
+                line_label = "—"
         else:
-            qty_label = "a confirmar"
-            line_label = "—"
+            price_label, line_label = "A definir", "—"
         rows_html.append(
             "<tr>"
             f"<td>{number}</td>"
             f"<td>{_esc(description)}</td>"
-            f"<td>{_esc(qty_label)}</td>"
-            f"<td>{_esc(quote.get('supplier_name'))}</td>"
-            f"<td>{_brl(unit)}</td>"
-            f"<td>{_brl(freight)}</td>"
+            f"<td>{_esc(brand)}</td>"
+            f"<td>{_esc(unit_name)}</td>"
+            f"<td>{_esc(_qty_label(qty))}</td>"
+            f"<td>{price_label}</td>"
             f"<td>{line_label}</td>"
             "</tr>"
         )
     if not rows_html:
-        rows_html.append(
-            "<tr><td colspan='7'>Nenhuma cotação escolhida para esta proposta.</td></tr>"
-        )
-    tax_line = (
-        f"DAS mensal de {_brl(profile.get('das_monthly'))}. Esse valor é da empresa no mês e não entra neste preço."
-        if str(profile.get("tax_regime") or "mei") == "mei"
-        else f"Imposto estimado de {_esc(profile.get('tax_percent'))}% sobre o faturamento."
-    )
-    total_label = _brl(total) if priced else "—"
+        rows_html.append("<tr><td colspan='7'>Nenhum item lançado nesta proposta.</td></tr>")
+    extenso = reais_por_extenso(total) if total > 0 else "valor a definir"
     return f"""<!DOCTYPE html>
-<html lang="pt-BR"><head><meta charset="utf-8"><title>Proposta { _esc(key) }</title>
+<html lang="pt-BR"><head><meta charset="utf-8"><title>Proposta comercial {_esc(key)}</title>
 <style>
-body {{ font-family: "IBM Plex Sans", Georgia, sans-serif; color: #14202b; margin: 0; background: #eef2f5; }}
-.sheet {{ max-width: 820px; margin: 24px auto; background: #fff; padding: 40px 44px 56px; }}
-.kicker {{ letter-spacing: 0.08em; text-transform: uppercase; font-size: 12px; color: #3d4a57; margin: 0; }}
-h1 {{ font-size: 28px; margin: 6px 0 4px; }}
-.meta {{ color: #3d4a57; margin: 0 0 24px; }}
-.block {{ margin: 18px 0; line-height: 1.45; }}
-table {{ width: 100%; border-collapse: collapse; margin-top: 8px; }}
-th, td {{ border-bottom: 1px solid #d5dee6; text-align: left; padding: 8px 6px; vertical-align: top; font-size: 14px; }}
-th {{ font-size: 11px; letter-spacing: 0.04em; text-transform: uppercase; color: #3d4a57; }}
-.total {{ margin-top: 16px; font-size: 18px; }}
-.sign {{ margin-top: 48px; }}
-.sign .line {{ margin-top: 36px; width: 280px; border-top: 1px solid #14202b; padding-top: 6px; }}
+body {{ font-family: "Times New Roman", Georgia, serif; color: #14202b; margin: 0; background: #e8eef2; }}
+.sheet {{ max-width: 860px; margin: 24px auto; background: #fff; padding: 36px 42px 56px; }}
+.kicker {{ letter-spacing: 0.12em; text-transform: uppercase; font-size: 12px; margin: 0; }}
+h1 {{ font-size: 22px; margin: 4px 0 8px; }}
+.meta, .block {{ line-height: 1.45; }}
+table {{ width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 13px; }}
+th, td {{ border: 1px solid #c5d0da; text-align: left; padding: 7px 6px; vertical-align: top; }}
+th {{ background: #f4f7f8; font-size: 11px; letter-spacing: 0.04em; text-transform: uppercase; }}
+.total {{ margin-top: 14px; font-size: 16px; }}
+.sign {{ margin-top: 42px; }}
+.sign .line {{ margin-top: 48px; width: 320px; border-top: 1px solid #14202b; padding-top: 6px; }}
 .noprint {{ margin-bottom: 16px; }}
-button {{ background: #0b5f4b; color: #fff; border: 0; border-radius: 8px; padding: 8px 14px; font-weight: 650; }}
-@media print {{
-  body {{ background: #fff; }}
-  .sheet {{ margin: 0; max-width: none; }}
-  .noprint {{ display: none; }}
-}}
+button {{ font-family: sans-serif; background: #0b5f4b; color: #fff; border: 0; border-radius: 8px; padding: 8px 14px; }}
+@media print {{ body {{ background: #fff; }} .sheet {{ margin: 0; max-width: none; }} .noprint {{ display: none; }} }}
 </style></head><body>
 <div class="sheet">
 <p class="noprint"><button onclick="print()">Imprimir / salvar PDF</button></p>
 <p class="kicker">Proposta comercial</p>
 <h1>{_esc(profile.get("display_name") or "Empresa")}</h1>
-<p class="meta">{_esc(city)}/{_esc(uf)} · {_esc(profile.get("legal_form") or profile.get("tax_regime") or "")}<br>{_esc(city)}, {today}</p>
+<p class="meta">CNPJ {_esc(profile.get("cnpj") or "—")}<br>
+{_esc(address)}<br>
+{_esc(contact)}</p>
+<p>{_esc(city)}/{_esc(uf)}, {today}</p>
 <div class="block">
 <p>À<br><strong>{_esc(agency or "Órgão licitante")}</strong></p>
-<p>Referência: edital {_esc(key)}</p>
-<p>{_esc(object_text)}</p>
-<p>Segue o custo dos itens com a melhor cotação de fornecedor já registrada. O preço de venda ao órgão será definido na sessão.</p>
+<p>Ref.: {_esc(modality or "Licitação")} — controle PNCP {_esc(key)}</p>
+<p><strong>Objeto.</strong> {_esc(object_text)}</p>
+<p>Apresentamos nossa proposta de preços para o objeto acima.</p>
 </div>
 <table>
-<thead><tr><th>Item</th><th>Descrição</th><th>Qtd</th><th>Fornecedor</th><th>Custo unitário</th><th>Frete</th><th>Custo da linha</th></tr></thead>
+<thead><tr><th>Item</th><th>Descrição</th><th>Marca / modelo</th><th>Unidade</th><th>Qtd.</th><th>Preço unitário</th><th>Total</th></tr></thead>
 <tbody>{''.join(rows_html)}</tbody>
 </table>
-<p class="total">Custo total cotado: <strong>{total_label}</strong></p>
-<p>{tax_line}</p>
+<p class="total">Valor total da proposta: <strong>{_brl(total) if total else "A definir"}</strong><br>
+({_esc(extenso)}).</p>
+<p>Validade desta proposta: {validity} dias.</p>
+<p>Prazo de entrega: {_esc(delivery)}</p>
+<p>Condições de pagamento: {_esc(payment)}</p>
+<p>Declaramos que nos preços propostos estão incluídos todos os tributos, encargos, frete e demais despesas necessárias ao cumprimento do objeto.</p>
 <div class="sign">
 <p>Atenciosamente,</p>
-<p class="line">{_esc(profile.get("display_name") or "Empresa")}<br>{_esc(city)}/{_esc(uf)}</p>
+<p class="line">{_esc(profile.get("responsible") or profile.get("display_name") or "")}<br>
+{_esc(profile.get("display_name") or "")}<br>CNPJ {_esc(profile.get("cnpj") or "")}</p>
 </div>
 </div>
 </body></html>"""
+
+
+def render_cost_sheet_html(control_number: str, db_path: str | None = None) -> str:
+    """Planilha interna. Não entra na proposta enviada ao órgão."""
+    key, _cache, notice, profile, official, sheet, quotes = _notice_bundle(
+        control_number, db_path
+    )
+    margin_pct = Decimal(str(profile.get("offer_margin_pct") or "20"))
+    rows: list[str] = []
+    numbers = sorted(set(official) | set(quotes))
+    for number in numbers:
+        item = official.get(number) or {}
+        quote = quotes.get(number) or {}
+        offer = (sheet.get("items") or {}).get(str(number)) or {}
+        try:
+            qty = Decimal(str(item.get("quantity") or "0"))
+        except Exception:
+            qty = Decimal("0")
+        unit_cost = Decimal(str(quote.get("unit_cost") or "0")) if quote else Decimal("0")
+        freight = Decimal(str(quote.get("freight") or "0")) if quote else Decimal("0")
+        suggested = _suggested_sale(unit_cost, freight, qty, margin_pct) if quote and qty > 0 else None
+        sale_raw = str(offer.get("sale_unit_price") or "").strip()
+        sale = Decimal(sale_raw) if sale_raw else None
+        organ = item.get("unit_estimate")
+        try:
+            organ_unit = Decimal(str(organ)) if organ not in (None, "") else None
+        except Exception:
+            organ_unit = None
+        warn = ""
+        if sale is not None and organ_unit is not None and sale > organ_unit:
+            warn = "Acima do unitário do órgão"
+        margin_txt = "—"
+        if sale and sale > 0 and quote and qty > 0:
+            landed = unit_cost + (freight / qty)
+            margin_txt = f"{((sale - landed) / sale * Decimal('100')).quantize(Decimal('0.01'))}%"
+        name = str(item.get("description") or "Item").split("\n", 1)[0][:80]
+        rows.append(
+            "<tr>"
+            f"<td>{number}</td><td>{_esc(name)}</td><td>{_esc(_qty_label(qty))}</td>"
+            f"<td>{_esc(quote.get('supplier_name') or '—')}</td>"
+            f"<td>{_brl(unit_cost) if quote else '—'}</td><td>{_brl(freight) if quote else '—'}</td>"
+            f"<td>{_brl(suggested) if suggested is not None else '—'}</td>"
+            f"<td>{_brl(sale) if sale is not None else '—'}</td>"
+            f"<td>{margin_txt}</td><td>{_esc(warn)}</td></tr>"
+        )
+    if not rows:
+        rows.append("<tr><td colspan='10'>Nenhum item nesta planilha.</td></tr>")
+    return f"""<!DOCTYPE html>
+<html lang="pt-BR"><head><meta charset="utf-8"><title>Planilha de custos {_esc(key)}</title>
+<style>
+body {{ font-family: "IBM Plex Sans", sans-serif; color: #14202b; margin: 24px; }}
+.banner {{ background: #fff4d6; border: 1px solid #ecd48a; padding: 10px 12px; }}
+table {{ width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 13px; }}
+th, td {{ border-bottom: 1px solid #d5dee6; text-align: left; padding: 8px 6px; vertical-align: top; }}
+</style></head><body>
+<p class="banner">Uso interno. Esta planilha não é impressa na proposta enviada ao órgão.</p>
+<h1>Planilha de custos</h1>
+<p>{_esc(key)} · margem desejada { _esc(profile.get("offer_margin_pct")) }%</p>
+<p>{_esc(getattr(notice, "object_text", "") if notice else "")}</p>
+<table>
+<thead><tr><th>Item</th><th>Descrição</th><th>Qtd.</th><th>Fornecedor</th><th>Custo unitário</th><th>Frete</th><th>Preço sugerido</th><th>Nosso preço</th><th>Margem</th><th>Aviso</th></tr></thead>
+<tbody>{''.join(rows)}</tbody>
+</table>
+</body></html>"""
+
+
+def _plain(value: object) -> str:
+    text = "" if value is None else str(value)
+    text = (
+        text.replace("&nbsp;", " ")
+        .replace("&NBSP;", " ")
+        .replace("&#160;", " ")
+        .replace("&amp;", "&")
+        .replace("&AMP;", "&")
+    )
+    text = re.sub(r"&#(\d+);", lambda match: chr(int(match.group(1))), text)
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def _esc(value: object) -> str:
