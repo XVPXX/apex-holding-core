@@ -85,6 +85,8 @@ class MarketLineItem(BaseModel):
     winner_source: MarketSourceRef | None = None
     cost_basis: CostBasis = "none"
     note: str = ""
+    quantity_uncertain: bool = False
+    quantity_note: str = ""
 
 
 class MarketSourceRef(BaseModel):
@@ -139,6 +141,7 @@ class ArbitrationPanel(BaseModel):
     skip_goods_cogs: bool = False
     quotes_pending: bool = False
     has_proportional_estimates: bool = False
+    quantity_warnings: tuple[str, ...] = Field(default_factory=tuple)
 
 
 def unit_cost_for_product(product: str) -> Decimal | None:
@@ -256,6 +259,7 @@ def build_arbitration_panel(
         has_proportional_estimates=bool(
             getattr(result, "has_proportional_estimates", False)
         ),
+        quantity_warnings=tuple(getattr(result, "quantity_warnings", ()) or ()),
     )
 
 
@@ -331,6 +335,7 @@ def panel_to_dict(panel: ArbitrationPanel) -> dict:
         "budget_secret": secret,
         "quotes_pending": bool(panel.quotes_pending),
         "has_proportional_estimates": bool(panel.has_proportional_estimates),
+        "quantity_warnings": list(getattr(panel, "quantity_warnings", ()) or ()),
         "line_items": [
             {
                 "product_key": item.product_key,
@@ -354,6 +359,8 @@ def panel_to_dict(panel: ArbitrationPanel) -> dict:
                 "budget_secret": bool(getattr(item, "budget_secret", False)),
                 "cost_basis": item.cost_basis,
                 "note": item.note,
+                "quantity_uncertain": bool(getattr(item, "quantity_uncertain", False)),
+                "quantity_note": str(getattr(item, "quantity_note", "") or ""),
                 # Display name for UI — exact PNCP descricao when from official items.
                 "official_description": item.official_description
                 or item.query_string
@@ -430,6 +437,8 @@ def _arb_line_to_market(line: ArbitrageLineItem) -> MarketLineItem:
         winner_source=winner,
         cost_basis=line.cost_basis,
         note=line.note,
+        quantity_uncertain=bool(getattr(line, "quantity_uncertain", False)),
+        quantity_note=str(getattr(line, "quantity_note", "") or ""),
     )
 
 

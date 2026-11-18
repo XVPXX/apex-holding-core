@@ -171,6 +171,8 @@ class ArbitrageLineItem(BaseModel):
     item_number: int = 0
     budget_secret: bool = False
     cost_basis: CostBasis = "none"
+    quantity_uncertain: bool = False
+    quantity_note: str = ""
 
 
 class ArbitrageResult(BaseModel):
@@ -194,6 +196,7 @@ class ArbitrageResult(BaseModel):
     skip_goods_cogs: bool = False
     quotes_pending: bool = False
     has_proportional_estimates: bool = False
+    quantity_warnings: tuple[str, ...] = Field(default_factory=tuple)
 
 
 def classify_object_nature(
@@ -404,7 +407,12 @@ def isolate_official_items(
             )
             if market_line is not None:
                 cost_basis = "proportional"
-        margin = compute_item_margin_pct(est_line, market_line)
+        uncertain = bool(getattr(item, "quantity_uncertain", False))
+        quantity_note = str(getattr(item, "quantity_note", "") or "")
+        if uncertain:
+            margin = None
+        else:
+            margin = compute_item_margin_pct(est_line, market_line)
         query = (
             (quote.query_string if quote else "")
             or product_search_query(body)
@@ -443,6 +451,8 @@ def isolate_official_items(
                 item_number=int(item.item_number or 0),
                 budget_secret=secret,
                 cost_basis=cost_basis,
+                quantity_uncertain=uncertain,
+                quantity_note=quantity_note,
             )
         )
     return lines
@@ -577,10 +587,18 @@ def isolate_lot_items(
                 cost_basis = "proportional"
                 row["market_unit"] = market_unit
                 row["market_line"] = market_line
-        margin = compute_item_margin_pct(est_line, market_line)
+        uncertain = bool(
+            qty <= 1 and est_unit is not None and est_unit >= Decimal("50000")
+        )
+        margin = None if uncertain else compute_item_margin_pct(est_line, market_line)
         note = _line_note(
             est_line=est_line, market_line=market_line, cost_basis=cost_basis
         )
+        if uncertain:
+            note = (
+                "Quantidade 1 com valor unitário muito alto. "
+                "A margem fica oculta até a lista oficial do PNCP confirmar a quantidade."
+            )
         body_text = str(row.get("body") or "").strip()
         lines.append(
             ArbitrageLineItem(
@@ -598,6 +616,12 @@ def isolate_lot_items(
                 sources=tuple(row["sources"] or ()),
                 note=note,
                 cost_basis=cost_basis,
+                quantity_uncertain=uncertain,
+                quantity_note=(
+                    "quantidade 1 com valor unitário muito alto"
+                    if uncertain
+                    else ""
+                ),
             )
         )
     return lines
@@ -698,6 +722,12 @@ def apply_supplier_quotes(
         elif tax_pct:
             note += f" + imposto {tax_pct}% (R$ {_fmt(tax_value)})"
         note += " Margem calculada sobre custo real informado."
+        if line.quantity_uncertain:
+            margin = None
+            note = (
+                "Cotação guardada, mas a quantidade deste item não está clara. "
+                "O custo é unitário × quantidade informada + frete, e não entra na margem do lote."
+            )
         updated.append(
             line.model_copy(
                 update={
@@ -831,18 +861,23 @@ def evaluate_lot_arbitrage(
         if line_sum > 0:
             edital_total = line_sum.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
-    # Margem agregada.
+    # Margem do lote só quando cada item tem cotação de fornecedor e quantidade clara.
+    # Catálogo e estimativa proporcional continuam no custo da linha, sem virar %.
+    lot_ready = bool(lines) and all(
+        line.cost_basis == "supplier"
+        and not line.quantity_uncertain
+        and line.margin_pct is not None
+        and line.market_line_cost is not None
+        for line in lines
+    )
     margin: Decimal | None = None
     used_lot_formula = False
-    if market_estimate_override is not None and priced_est and priced_est > 0:
-        # Override externo: margem sobre o total estimado dos itens isolados,
-        # não sobre o valor bruto do lote (evita inflar se override = 1 SKU).
+    if lot_ready and market_estimate_override is not None and priced_est and priced_est > 0:
         margin = compute_item_margin_pct(priced_est, acquisition)
-    elif official_items and edital_total and edital_total > 0 and acquisition is not None:
-        # Fórmula canônica do lote com itens oficiais.
+    elif lot_ready and edital_total and edital_total > 0 and acquisition is not None:
         margin = compute_item_margin_pct(edital_total, acquisition)
         used_lot_formula = True
-    elif priced and priced_est and priced_est > 0:
+    elif lot_ready and priced and priced_est and priced_est > 0:
         weighted = sum(
             (
                 (line.margin_pct or Decimal("0")) * (line.estimated_line_value or Decimal("0"))
@@ -852,7 +887,11 @@ def evaluate_lot_arbitrage(
         )
         margin = (weighted / priced_est).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
-    code, label = classify_viability(margin)
+    code, label = (
+        classify_viability(margin)
+        if margin is not None
+        else ("cotacao", "Aguardando cotação de fornecedor")
+    )
     sources = _dedupe_sources(lines)
     has_proportional = any(line.cost_basis == "proportional" for line in lines)
 
@@ -883,42 +922,55 @@ def evaluate_lot_arbitrage(
                 "Aguardando cotações válidas para calcular COGS e proposta sugerida."
             )
     elif margin is not None and used_lot_formula:
-        note_bits.append(
-            f"Margem % lote = ((Valor Total Edital R$ {_fmt(edital_total)} − "
-            f"Custo Total R$ {_fmt(acquisition)}) / Valor Total Edital) × 100 = {margin}%."
-        )
+        note_bits.append("Margem do lote calculada só com as cotações de fornecedor.")
     elif margin is not None:
+        note_bits.append("Margem do lote calculada com as cotações informadas.")
+    elif lines and not notice_secret:
+        if any(line.cost_basis == "supplier" for line in lines):
+            supplier_cost = sum(
+                (
+                    line.market_line_cost
+                    for line in lines
+                    if line.cost_basis == "supplier" and line.market_line_cost
+                ),
+                Decimal("0"),
+            ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            if supplier_cost > 0:
+                acquisition = supplier_cost
         note_bits.append(
-            f"Margem Bruta agregada {margin}% = média ponderada item-a-item "
-            f"((Valor_Estimado_Item − Custo_Mercado_Item) / Valor_Estimado_Item) × 100."
+            "A margem do lote aparece quando todos os itens têm cotação de fornecedor "
+            "e a quantidade do PNCP está clara."
         )
+    warnings: list[str] = []
+    for line in lines:
+        if not line.quantity_uncertain:
+            continue
+        name = (line.official_description or "item").split("\n", 1)[0][:70]
+        warnings.append(
+            f"Item {line.item_number or '?'}: {name} — {line.quantity_note or 'quantidade incerta'}."
+        )
+    if warnings:
+        note_bits.append(" ".join(warnings))
     if official_items:
         note_bits.append(
-            f"{len(official_items)} itens oficiais PNCP — qty, unitário e total do órgão."
+            f"{len(official_items)} itens vieram da lista oficial do PNCP, com quantidade e preço unitário."
         )
-    if len(lines) > 1:
+    if has_proportional and not lot_ready:
         note_bits.append(
-            f"Lote com {len(lines)} itens isolados — valor do lote não é comparado "
-            f"ao custo de um único SKU."
-        )
-    if has_proportional:
-        note_bits.append(
-            f"{PROPORTIONAL_COST_LABEL} em itens sem cotação unitária de fornecedor "
-            f"(custo base = 70% do valor estimado → margem preliminar ~30%)."
-        )
-    if any(line.market_line_cost is None for line in lines):
-        note_bits.append(
-            "Itens sem valor estimado nem cotação permanecem sem custo/margem."
+            "Itens sem cotação de fornecedor ficam de fora da margem do lote."
         )
     if skip_market_quotes:
-        note_bits.append(
-            "Cotações de mercado em atualização assíncrona — valores preliminares."
-        )
+        note_bits.append("Preços de referência ainda estão sendo atualizados.")
     if not lines:
-        note_bits.append(
-            "Não foi possível isolar itens do objeto para arbitragem item-a-item."
-        )
+        note_bits.append("Não foi possível separar os itens deste edital.")
     code, label = honest_viability(code, label, lines)
+    if (
+        not notice_secret
+        and lines
+        and not lot_ready
+        and any(line.cost_basis == "supplier" for line in lines)
+    ):
+        code, label = "cotacao", "Faltam cotações de fornecedor"
     if not supplier_cost_basis(lines) and lines:
         note_bits.insert(0, f"{label}.")
 
@@ -939,6 +991,7 @@ def evaluate_lot_arbitrage(
         skip_goods_cogs=False,
         quotes_pending=bool(skip_market_quotes),
         has_proportional_estimates=has_proportional,
+        quantity_warnings=tuple(warnings),
     )
 
 

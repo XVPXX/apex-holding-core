@@ -555,6 +555,39 @@ class BiddingDbCache:
             session.commit()
         return True
 
+    def save_official_items(
+        self, control_number: str, official_items: list[dict[str, Any]]
+    ) -> None:
+        """Grava só a lista oficial de itens, sem apagar PDF ou auditoria."""
+        key = (control_number or "").strip()
+        if not key or not official_items:
+            return
+        now = datetime.now(BRASILIA)
+        with self.session() as session:
+            row = session.get(EditalDossierRow, key)
+            if row is None:
+                row = EditalDossierRow(control_number=key)
+                session.add(row)
+            row.official_items_json = json.dumps(
+                official_items, ensure_ascii=False, default=str
+            )
+            row.updated_at = now
+            session.commit()
+
+    def count_grok_audits(self) -> int:
+        """Auditorias concluídas (ok=true). Falha de chave não entra no KPI."""
+        with self.session() as session:
+            rows = session.query(GrokAuditCacheRow).all()
+        total = 0
+        for row in rows:
+            try:
+                data = json.loads(row.payload_json or "{}")
+            except (TypeError, ValueError):
+                continue
+            if isinstance(data, dict) and data.get("ok") is True:
+                total += 1
+        return total
+
     def save_edital_dossier(
         self,
         control_number: str,
@@ -1152,6 +1185,7 @@ class BiddingDbCache:
             "closing_today_count": closing_today,
             "closing_tomorrow_count": closing_tomorrow,
             "propostas_pendentes_count": propostas_pendentes,
+            "grok_audit_count": self.count_grok_audits(),
             "interests": list(interest_keys),
             "min_value": f"{cap_min:.2f}" if cap_min is not None else None,
             "max_value": f"{cap_max:.2f}" if cap_max is not None else None,

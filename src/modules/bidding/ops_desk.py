@@ -8,7 +8,11 @@ from __future__ import annotations
 
 import csv
 import io
+import os
+import re
 from datetime import date, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import DateTime, Integer, String, Text
@@ -32,6 +36,19 @@ REQUIRED_DOCS: tuple[dict[str, str], ...] = (
 )
 
 WARN_WITHIN_DAYS = 15
+_UPLOAD_BYTES = 8 * 1024 * 1024
+_UPLOAD_TYPES = {
+    ".pdf": "application/pdf",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+}
+
+
+def compliance_storage_dir() -> Path:
+    raw = os.environ.get("APEX_COMPLIANCE_DIR", "var/compliance")
+    return Path(raw)
 
 
 class ComplianceDocRow(Base):
@@ -111,12 +128,93 @@ def save_compliance(payload: dict[str, Any], db_path: str | None = None) -> dict
             row = ComplianceDocRow(profile_id=int(profile["id"]), doc_code=code)
             session.add(row)
         row.expires_on = str(payload.get("expires_on") or "").strip()[:16]
-        row.file_ref = str(payload.get("file_ref") or "").strip()[:512]
-        row.notes = str(payload.get("notes") or "").strip()
+        if str(payload.get("file_ref") or "").strip():
+            row.file_ref = str(payload.get("file_ref") or "").strip()[:512]
+        row.notes = str(payload.get("notes") or row.notes or "").strip()
         row.updated_at = datetime.now(BRASILIA)
         session.commit()
     saved = next(item for item in list_compliance(db_path) if item["code"] == code)
     return saved
+
+
+def store_compliance_file(
+    code: str,
+    filename: str,
+    content: bytes,
+    db_path: str | None = None,
+) -> dict[str, Any]:
+    """Grava o arquivo de habilitação em disco e aponta o checklist para ele."""
+    known = {row["code"] for row in REQUIRED_DOCS}
+    if code not in known:
+        raise ValueError("documento desconhecido.")
+    if not content:
+        raise ValueError("arquivo vazio.")
+    if len(content) > _UPLOAD_BYTES:
+        raise ValueError("arquivo maior que 8 MB.")
+    suffix = Path(filename or "").suffix.lower()
+    if suffix not in _UPLOAD_TYPES:
+        raise ValueError("envie PDF, PNG, JPG ou WEBP.")
+    if not _matches_type(suffix, content):
+        raise ValueError("o conteúdo não corresponde ao tipo do arquivo.")
+    profile = load_active_profile(db_path)
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", Path(filename).name)[:80] or f"arquivo{suffix}"
+    folder = (compliance_storage_dir() / str(profile["id"])).resolve()
+    folder.mkdir(parents=True, exist_ok=True)
+    target = (folder / f"{code}-{safe}").resolve()
+    if folder not in target.parents:
+        raise ValueError("caminho de arquivo inválido.")
+    target.write_bytes(content)
+    relative = str(target.relative_to(compliance_storage_dir().resolve()))
+    with _db(db_path) as session:
+        row = (
+            session.query(ComplianceDocRow)
+            .filter_by(profile_id=int(profile["id"]), doc_code=code)
+            .one_or_none()
+        )
+        if row is None:
+            row = ComplianceDocRow(profile_id=int(profile["id"]), doc_code=code)
+            session.add(row)
+        row.file_ref = relative
+        row.updated_at = datetime.now(BRASILIA)
+        session.commit()
+    saved = next(item for item in list_compliance(db_path) if item["code"] == code)
+    saved["download_path"] = f"/api/compliance/file?code={code}"
+    return saved
+
+
+def compliance_file_path(code: str, db_path: str | None = None) -> tuple[Path, str] | None:
+    """Caminho local do arquivo, só se estiver dentro da pasta de habilitação."""
+    known = {row["code"] for row in REQUIRED_DOCS}
+    if code not in known:
+        return None
+    profile = load_active_profile(db_path)
+    with _db(db_path) as session:
+        row = (
+            session.query(ComplianceDocRow)
+            .filter_by(profile_id=int(profile["id"]), doc_code=code)
+            .one_or_none()
+        )
+        stored = (row.file_ref if row else "") or ""
+    if not stored or ".." in stored:
+        return None
+    root = compliance_storage_dir().resolve()
+    path = (root / stored).resolve()
+    if root not in path.parents or not path.is_file():
+        return None
+    content_type = _UPLOAD_TYPES.get(path.suffix.lower(), "application/octet-stream")
+    return path, content_type
+
+
+def _matches_type(suffix: str, content: bytes) -> bool:
+    if suffix == ".pdf":
+        return content.startswith(b"%PDF")
+    if suffix == ".png":
+        return content.startswith(b"\x89PNG")
+    if suffix in {".jpg", ".jpeg"}:
+        return content.startswith(b"\xff\xd8")
+    if suffix == ".webp":
+        return content.startswith(b"RIFF") and content[8:12] == b"WEBP"
+    return False
 
 
 def compliance_warnings(db_path: str | None = None) -> list[dict[str, Any]]:
@@ -272,8 +370,32 @@ def pipeline_csv(db_path: str | None = None) -> str:
     )
 
 
+def _brl(value: object) -> str:
+    try:
+        number = Decimal(str(value))
+    except Exception:
+        return "—"
+    text = f"{number:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    return f"R$ {text}"
+
+
+def _proposal_items(cache: BiddingDbCache, control: str) -> dict[int, dict[str, Any]]:
+    dossier = cache.get_edital_dossier(control) or {}
+    found: dict[int, dict[str, Any]] = {}
+    for row in dossier.get("official_items") or []:
+        if not isinstance(row, dict):
+            continue
+        try:
+            number = int(row.get("item_number") or 0)
+        except (TypeError, ValueError):
+            number = 0
+        if number > 0:
+            found[number] = row
+    return found
+
+
 def render_proposal_html(control_number: str, db_path: str | None = None) -> str:
-    """HTML imprimível da proposta comercial (o navegador gera o PDF)."""
+    """Proposta comercial imprimível. O navegador salva o PDF."""
     from src.modules.bidding.dashboard import get_indexed_notice
 
     key = (control_number or "").strip()
@@ -281,41 +403,101 @@ def render_proposal_html(control_number: str, db_path: str | None = None) -> str
     notice = cache.get_by_control(key) or get_indexed_notice(key)
     profile = load_active_profile(db_path)
     quotes = best_quotes_for_margin(key, db_path=db_path)
+    official = _proposal_items(cache, key)
     object_text = getattr(notice, "object_text", "") if notice else ""
     agency = getattr(notice, "agency_name", "") if notice else ""
-    value = getattr(notice, "estimated_value", None) if notice else None
-    rows = "".join(
-        "<tr><td>{item}</td><td>{name}</td><td>R$ {unit}</td><td>R$ {freight}</td></tr>".format(
-            item=q["item_number"],
-            name=_esc(q["supplier_name"]),
-            unit=_esc(q["unit_cost"]),
-            freight=_esc(q.get("freight") or "0"),
+    city = profile.get("city") or ""
+    uf = profile.get("uf") or ""
+    today = datetime.now(BRASILIA).strftime("%d/%m/%Y")
+    rows_html: list[str] = []
+    total = Decimal("0")
+    priced = 0
+    for quote in quotes:
+        number = int(quote.get("item_number") or 0)
+        item = official.get(number) or {}
+        description = str(item.get("description") or item.get("short_label") or "Item do edital")
+        description = description.split("\n", 1)[0][:140]
+        try:
+            qty = Decimal(str(item.get("quantity") or "0"))
+        except Exception:
+            qty = Decimal("0")
+        unit = Decimal(str(quote.get("unit_cost") or "0"))
+        freight = Decimal(str(quote.get("freight") or "0"))
+        if qty > 0:
+            line = (unit * qty + freight).quantize(Decimal("0.01"))
+            total += line
+            priced += 1
+            qty_label = f"{qty.normalize():f}"
+            line_label = _brl(line)
+        else:
+            qty_label = "a confirmar"
+            line_label = "—"
+        rows_html.append(
+            "<tr>"
+            f"<td>{number}</td>"
+            f"<td>{_esc(description)}</td>"
+            f"<td>{_esc(qty_label)}</td>"
+            f"<td>{_esc(quote.get('supplier_name'))}</td>"
+            f"<td>{_brl(unit)}</td>"
+            f"<td>{_brl(freight)}</td>"
+            f"<td>{line_label}</td>"
+            "</tr>"
         )
-        for q in quotes
-    ) or "<tr><td colspan='4'>Nenhuma cotação escolhida.</td></tr>"
+    if not rows_html:
+        rows_html.append(
+            "<tr><td colspan='7'>Nenhuma cotação escolhida para esta proposta.</td></tr>"
+        )
     tax_line = (
-        f"DAS mensal R$ {_esc(profile.get('das_monthly'))} (não compõe este preço)."
+        f"DAS mensal de {_brl(profile.get('das_monthly'))}. Esse valor é da empresa no mês e não entra neste preço."
         if str(profile.get("tax_regime") or "mei") == "mei"
-        else f"Alíquota { _esc(profile.get('tax_percent')) }% sobre o faturamento."
+        else f"Imposto estimado de {_esc(profile.get('tax_percent'))}% sobre o faturamento."
     )
+    total_label = _brl(total) if priced else "—"
     return f"""<!DOCTYPE html>
 <html lang="pt-BR"><head><meta charset="utf-8"><title>Proposta { _esc(key) }</title>
 <style>
-body {{ font-family: "IBM Plex Sans", sans-serif; color: #14202b; margin: 32px; }}
-h1 {{ font-size: 1.4rem; }} table {{ width: 100%; border-collapse: collapse; }}
-th, td {{ border-bottom: 1px solid #c5d0da; text-align: left; padding: 8px; }}
-@media print {{ .noprint {{ display: none; }} }}
+body {{ font-family: "IBM Plex Sans", Georgia, sans-serif; color: #14202b; margin: 0; background: #eef2f5; }}
+.sheet {{ max-width: 820px; margin: 24px auto; background: #fff; padding: 40px 44px 56px; }}
+.kicker {{ letter-spacing: 0.08em; text-transform: uppercase; font-size: 12px; color: #3d4a57; margin: 0; }}
+h1 {{ font-size: 28px; margin: 6px 0 4px; }}
+.meta {{ color: #3d4a57; margin: 0 0 24px; }}
+.block {{ margin: 18px 0; line-height: 1.45; }}
+table {{ width: 100%; border-collapse: collapse; margin-top: 8px; }}
+th, td {{ border-bottom: 1px solid #d5dee6; text-align: left; padding: 8px 6px; vertical-align: top; font-size: 14px; }}
+th {{ font-size: 11px; letter-spacing: 0.04em; text-transform: uppercase; color: #3d4a57; }}
+.total {{ margin-top: 16px; font-size: 18px; }}
+.sign {{ margin-top: 48px; }}
+.sign .line {{ margin-top: 36px; width: 280px; border-top: 1px solid #14202b; padding-top: 6px; }}
+.noprint {{ margin-bottom: 16px; }}
+button {{ background: #0b5f4b; color: #fff; border: 0; border-radius: 8px; padding: 8px 14px; font-weight: 650; }}
+@media print {{
+  body {{ background: #fff; }}
+  .sheet {{ margin: 0; max-width: none; }}
+  .noprint {{ display: none; }}
+}}
 </style></head><body>
+<div class="sheet">
 <p class="noprint"><button onclick="print()">Imprimir / salvar PDF</button></p>
-<p>Proposta comercial</p>
-<h1>{_esc(profile.get("display_name") or "Perfil")}</h1>
-<p>{_esc(profile.get("city"))}/{_esc(profile.get("uf"))} · {_esc(profile.get("legal_form") or profile.get("tax_regime"))}</p>
-<p>Edital {_esc(key)} · {_esc(agency)}</p>
+<p class="kicker">Proposta comercial</p>
+<h1>{_esc(profile.get("display_name") or "Empresa")}</h1>
+<p class="meta">{_esc(city)}/{_esc(uf)} · {_esc(profile.get("legal_form") or profile.get("tax_regime") or "")}<br>{_esc(city)}, {today}</p>
+<div class="block">
+<p>À<br><strong>{_esc(agency or "Órgão licitante")}</strong></p>
+<p>Referência: edital {_esc(key)}</p>
 <p>{_esc(object_text)}</p>
-<p>Valor estimado do órgão: {_esc(value)}</p>
-<table><thead><tr><th>Item</th><th>Fornecedor</th><th>Custo unitário</th><th>Frete</th></tr></thead>
-<tbody>{rows}</tbody></table>
+<p>Segue o custo dos itens com a melhor cotação de fornecedor já registrada. O preço de venda ao órgão será definido na sessão.</p>
+</div>
+<table>
+<thead><tr><th>Item</th><th>Descrição</th><th>Qtd</th><th>Fornecedor</th><th>Custo unitário</th><th>Frete</th><th>Custo da linha</th></tr></thead>
+<tbody>{''.join(rows_html)}</tbody>
+</table>
+<p class="total">Custo total cotado: <strong>{total_label}</strong></p>
 <p>{tax_line}</p>
+<div class="sign">
+<p>Atenciosamente,</p>
+<p class="line">{_esc(profile.get("display_name") or "Empresa")}<br>{_esc(city)}/{_esc(uf)}</p>
+</div>
+</div>
 </body></html>"""
 
 

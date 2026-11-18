@@ -44,6 +44,7 @@ from src.modules.bidding.pncp_client import (
     BiddingNotice,
     PncpClient,
     PncpConnectionError,
+    parse_control_number,
     PncpError,
     PncpRateLimitError,
 )
@@ -139,6 +140,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/compliance":
                 self._handle_compliance_get()
+                return
+            if path == "/api/compliance/file":
+                self._handle_compliance_file(parse_qs(parsed.query))
                 return
             if path == "/api/sync/status":
                 from src.modules.bidding.ops_desk import read_sync_status
@@ -241,6 +245,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/compliance":
                 self._handle_compliance_save()
+                return
+            if path == "/api/compliance/file":
+                self._handle_compliance_upload()
                 return
             if path == "/api/deadlines/alert":
                 self._handle_deadline_alert()
@@ -430,6 +437,39 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": False, "error": str(exc)}, status=400)
             return
         self._send_json({"ok": True, "document": saved})
+
+    def _handle_compliance_upload(self) -> None:
+        import base64
+
+        from src.modules.bidding.ops_desk import store_compliance_file
+
+        payload = self._read_json_body()
+        code = str(payload.get("code") or "").strip()
+        filename = str(payload.get("filename") or "documento.pdf").strip()
+        raw = str(payload.get("content_base64") or "")
+        if "," in raw and raw.lower().startswith("data:"):
+            raw = raw.split(",", 1)[1]
+        try:
+            content = base64.b64decode(raw, validate=True)
+            saved = store_compliance_file(code, filename, content)
+        except ValueError as exc:
+            self._send_json({"ok": False, "error": str(exc)}, status=400)
+            return
+        except Exception as exc:
+            self._send_json({"ok": False, "error": f"falha ao gravar arquivo: {exc}"}, status=400)
+            return
+        self._send_json({"ok": True, "document": saved})
+
+    def _handle_compliance_file(self, query: dict[str, list[str]]) -> None:
+        from src.modules.bidding.ops_desk import compliance_file_path
+
+        code = (_first(query, "code", "") or "").strip()
+        found = compliance_file_path(code)
+        if found is None:
+            self._send_json({"ok": False, "error": "arquivo não encontrado"}, status=404)
+            return
+        path, content_type = found
+        self._send_file(path, content_type)
 
     def _handle_deadline_alert(self) -> None:
         from src.modules.bidding.ops_desk import deadline_warnings
@@ -903,6 +943,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
         # ``live=1`` ou ``enrich=1`` libera consulta PNCP.
         live_param = (_first(query, "live", "") or "").strip().casefold()
         local_only = live_param not in {"1", "true", "yes", "on"} and not fetch_official
+        # Edital PNCP real: a primeira pintura já traz /itens (quantidade e unitário).
+        if parse_control_number(control) is not None and live_param not in {"0", "local", "cache"}:
+            fetch_official = True
+            local_only = False
         quotes_param = (_first(query, "quotes", "") or "").strip().casefold()
         skip_quotes = quotes_param not in {"1", "true", "full", "yes", "on"}
         try:

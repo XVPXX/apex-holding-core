@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from datetime import date, timedelta
@@ -21,8 +22,10 @@ from src.modules.bidding.ops_desk import (
     pipeline_csv,
     read_sync_status,
     record_sync_status,
+    compliance_file_path,
     render_proposal_html,
     save_compliance,
+    store_compliance_file,
 )
 
 
@@ -105,6 +108,36 @@ class OpsDeskTests(unittest.TestCase):
             self.assertTrue(status["ok"])
             self.assertEqual(status["upserted"], 3)
             self.assertIsNotNone(status["finished_at"])
+
+    def test_compliance_upload_stays_inside_data_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "ops.sqlite3")
+            os.environ["APEX_COMPLIANCE_DIR"] = str(Path(tmp) / "docs")
+            try:
+                saved = store_compliance_file(
+                    "fgts",
+                    "crf fgts.pdf",
+                    b"%PDF-1.4\n%",
+                    path,
+                )
+            finally:
+                os.environ.pop("APEX_COMPLIANCE_DIR", None)
+            self.assertIn("fgts", saved["file_ref"])
+            os.environ["APEX_COMPLIANCE_DIR"] = str(Path(tmp) / "docs")
+            try:
+                found = compliance_file_path("fgts", path)
+            finally:
+                os.environ.pop("APEX_COMPLIANCE_DIR", None)
+            self.assertIsNotNone(found)
+            assert found is not None
+            self.assertTrue(found[0].is_file())
+            self.assertEqual(found[0].read_bytes()[:4], b"%PDF")
+            with self.assertRaises(ValueError):
+                os.environ["APEX_COMPLIANCE_DIR"] = str(Path(tmp) / "docs")
+                try:
+                    store_compliance_file("fgts", "nota.txt", b"texto", path)
+                finally:
+                    os.environ.pop("APEX_COMPLIANCE_DIR", None)
 
 
 if __name__ == "__main__":

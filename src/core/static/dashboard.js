@@ -323,14 +323,13 @@
   }
 
   function formatSync(iso) {
-    if (!iso) return "Última sincronização: —";
-    try {
-      const d = new Date(iso);
-      if (Number.isNaN(d.getTime())) return `Última sincronização: ${iso}`;
-      return `Última sincronização: ${d.toLocaleString("pt-BR")}`;
-    } catch {
-      return `Última sincronização: ${iso}`;
-    }
+    if (!iso) return "Última atualização: —";
+    const text = String(iso).trim();
+    const match = text.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/);
+    if (!match) return `Última atualização: ${text}`;
+    const date = `${match[3]}/${match[2]}/${match[1]}`;
+    const clock = match[4] ? ` ${match[4]}:${match[5]}` : "";
+    return `Última atualização: ${date}${clock}`;
   }
 
   /* —— Sidebar collapse —— */
@@ -1593,7 +1592,7 @@
         (meta && meta.subtitle) ||
         (rows.length
           ? `${rows.length} oportunidade(s)`
-          : "Ajuste filtros sticky ou busque no PNCP");
+          : "Ajuste os filtros ou busque no PNCP");
     }
     setRadarFeedMode(
       (meta && meta.mode) || (hasLoaded ? "search" : "cache"),
@@ -1719,7 +1718,7 @@
         subtitle: [
           bits.length
             ? `Filtrado: ${bits.join(" · ")} · ${rows.length} destaque(s)`
-            : `${rows.length} destaque(s) do cache — ajuste filtros sticky`,
+            : `${rows.length} destaque(s) salvos — ajuste os filtros`,
           poolHint,
         ]
           .filter(Boolean)
@@ -1847,10 +1846,10 @@
           const agency = entry.agency_name || "Órgão";
           const badge = countdownBadgeHtml(entry);
           const prazoBits = [
-            entry.proposal_deadline ? `proposta ${entry.proposal_deadline}` : "",
-            entry.session_date ? `sessão ${entry.session_date}` : "",
-            entry.delivery_deadline ? `entrega ${entry.delivery_deadline}` : "",
-            entry.expected_payment ? `pagamento ${entry.expected_payment}` : "",
+            entry.proposal_deadline ? `proposta ${formatBrDateTime(entry.proposal_deadline)}` : "",
+            entry.session_date ? `sessão ${formatBrDateTime(entry.session_date)}` : "",
+            entry.delivery_deadline ? `entrega ${formatBrDateTime(entry.delivery_deadline)}` : "",
+            entry.expected_payment ? `pagamento ${formatBrDateTime(entry.expected_payment)}` : "",
           ].filter(Boolean);
           const prazoHtml = prazoBits.length
             ? `<p class="kc-deadlines">${prazoBits
@@ -1887,8 +1886,20 @@
     setSummary(`${Object.keys(map).length} no pipeline`);
   }
 
-  function countGrokAudits() {
-    return Object.keys(readMargins()).length;
+  function formatBrDateTime(value) {
+    if (!value) return "";
+    const text = String(value).trim();
+    const match = text.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/);
+    if (!match) return text;
+    const date = `${match[3]}/${match[2]}/${match[1]}`;
+    return match[4] ? `${date} ${match[4]}:${match[5]}` : date;
+  }
+
+  function countGrokAudits(payload) {
+    if (payload && payload.grok_audit_count != null) {
+      return Number(payload.grok_audit_count) || 0;
+    }
+    return 0;
   }
 
   function renderHomeExecutiveCards(payload) {
@@ -1938,13 +1949,13 @@
           : "Nenhum pregão encerrando nas próximas 48h";
     }
 
-    const audits = countGrokAudits();
+    const audits = countGrokAudits(payload);
     if (els.homeGrokAudits) els.homeGrokAudits.textContent = String(audits);
     if (els.homeGrokAuditsMeta) {
       els.homeGrokAuditsMeta.textContent =
         audits > 0
-          ? `${audits} margem(ns) auditada(s) neste navegador`
-          : "Use Analisar Margem nos editais";
+          ? `${audits} análise(s) concluída(s) do edital`
+          : "Nenhuma análise concluída ainda";
     }
 
     const propostas =
@@ -2052,20 +2063,21 @@
     const sync = payload.sync_status || {};
     if (syncLine) {
       syncLine.textContent = sync.finished_at
-        ? `Última sincronização PNCP: ${sync.finished_at} · ${sync.ok ? "ok" : "com erro"} · ${sync.message || ""}`
-        : "Nenhuma sincronização agendada ainda. Rode scripts/sync_pncp.sh.";
+        ? `Última atualização do PNCP: ${formatBrDateTime(sync.finished_at)} · ${sync.ok ? "concluída" : "com erro"}`
+        : "Nenhuma atualização do PNCP ainda. Rode scripts/sync_pncp.sh.";
     }
     if (els.homeSync && sync.finished_at) {
-      els.homeSync.textContent = `Sync PNCP: ${sync.finished_at} · ${sync.ok ? "ok" : "erro"}`;
+      els.homeSync.textContent = `PNCP atualizado em ${formatBrDateTime(sync.finished_at)}`;
     }
     if (!box) return;
     const bits = [];
     (payload.compliance_warnings || []).forEach((doc) => {
-      if (doc.status === "expired") bits.push(`Documento vencido: ${doc.label}`);
-      else if (doc.status === "soon") bits.push(`Documento vence em breve: ${doc.label} (${doc.expires_on})`);
+      const when = formatBrDateTime(doc.expires_on);
+      if (doc.status === "expired") bits.push(`Documento vencido: ${doc.label}${when ? ` (${when})` : ""}`);
+      else if (doc.status === "soon") bits.push(`Documento vence em breve: ${doc.label}${when ? ` (${when})` : ""}`);
     });
     (payload.deadline_warnings || []).forEach((row) => {
-      bits.push(`${row.status === "overdue" ? "Prazo vencido" : "Prazo próximo"}: ${row.label} de ${row.control_number} em ${row.date}`);
+      bits.push(`${row.status === "overdue" ? "Prazo vencido" : "Prazo próximo"}: ${row.label} em ${formatBrDateTime(row.date)}`);
     });
     if (!bits.length) {
       box.hidden = true;
@@ -2097,9 +2109,10 @@
       .map(
         (doc) => `<form class="compliance-row" data-code="${escapeHtml(doc.code)}">
           <strong>${escapeHtml(doc.label)}</strong>
-          <span class="badge">${escapeHtml(doc.status)}</span>
+          <span class="badge">${escapeHtml(doc.status === "expired" ? "vencido" : doc.status === "soon" ? "vence em breve" : doc.status === "ok" ? "em dia" : "faltando")}</span>
           <label>Validade <input type="date" name="expires_on" value="${escapeHtml(doc.expires_on || "")}"></label>
-          <label>Arquivo <input name="file_ref" value="${escapeHtml(doc.file_ref || "")}" placeholder="pasta/arquivo.pdf"></label>
+          <label>Arquivo <input name="file" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp"></label>
+          ${doc.file_ref ? `<a href="/api/compliance/file?code=${encodeURIComponent(doc.code)}">Arquivo enviado</a>` : `<span class="muted">Nenhum arquivo enviado</span>`}
           <button type="submit" class="row-cta secondary">Salvar</button>
         </form>`
       )
@@ -2114,9 +2127,30 @@
           body: JSON.stringify({
             code: form.dataset.code,
             expires_on: data.get("expires_on"),
-            file_ref: data.get("file_ref"),
           }),
         });
+        const file = data.get("file");
+        if (file && file.size) {
+          if (file.size > 8 * 1024 * 1024) {
+            window.alert("O arquivo passa de 8 MB.");
+            return;
+          }
+          const content_base64 = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result || "").split(",").pop());
+            reader.onerror = () => reject(reader.error);
+            reader.readAsDataURL(file);
+          });
+          await fetch("/api/compliance/file", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              code: form.dataset.code,
+              filename: file.name,
+              content_base64,
+            }),
+          });
+        }
         loadComplianceAdmin().catch(() => {});
       });
     });
@@ -2180,7 +2214,7 @@
       if (ufLabel) bits.push(`UF ${ufLabel}`);
       els.homeHighlightsSub.textContent = bits.length
         ? `Filtrado por: ${bits.join(" · ")}`
-        : "Selecione interesses, capital e UF acima (prefs sticky)";
+        : "Escolha o que você vende, o valor e o estado acima";
     }
     if (!rows.length) {
       els.homeHighlights.innerHTML =

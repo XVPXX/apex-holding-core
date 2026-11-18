@@ -67,6 +67,7 @@
       </header>
 
       <div id="doc-flag" class="state-error" hidden></div>
+      <div id="qty-warning" class="state-error" hidden></div>
 
       <div class="detail-layout">
       <div class="detail-main">
@@ -128,10 +129,10 @@
       </div>
 
       <div class="detail-side">
-      <section class="arbitration-panel glass" id="arbitration-panel" aria-label="Painel de Arbitragem Financeira">
+      <section class="arbitration-panel glass" id="arbitration-panel" aria-label="Conta da margem">
         <header class="arb-header">
           <div>
-            <p class="audit-kicker">Arbitragem financeira</p>
+            <p class="audit-kicker">Conta da margem</p>
             <h2>Resumo do lote</h2>
           </div>
           <p class="arb-anchor muted" id="arb-anchor">
@@ -144,9 +145,8 @@
             Teto do lote oculto no PNCP
           </p>
           <p class="muted" id="arb-secret-copy">
-            O agente calcula automaticamente o custo de aquisição (COGS) pelas
-            menores cotações válidas e aplica a margem padrão da plataforma para
-            sugerir o preço-alvo de lance — sem âncora manual.
+            O valor do órgão está oculto. A sugestão de lance usa o custo informado
+            e a margem que você definiu.
           </p>
         </div>
         <div class="arb-concession-box" id="arb-concession-box" hidden>
@@ -219,8 +219,8 @@
 
       <section class="audit-panel-inline glass" id="audit-panel" hidden>
         <header>
-          <p class="audit-kicker">Auditoria Grok</p>
-          <h2>Margem &amp; riscos</h2>
+          <p class="audit-kicker">Análise do edital</p>
+          <h2>Margem e riscos</h2>
         </header>
         <div id="audit-body">
           <p class="empty">Preparando análise…</p>

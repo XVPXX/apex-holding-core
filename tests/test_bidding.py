@@ -875,7 +875,7 @@ class ArbitrationPanelTests(unittest.TestCase):
             )
         )
         self.assertEqual(panel.estimated_acquisition_cost, Decimal("24250.00"))
-        self.assertEqual(panel.estimated_gross_margin_pct, Decimal("19.17"))
+        self.assertIsNone(panel.estimated_gross_margin_pct)
         self.assertEqual(panel.viability, "cotacao")
         payload = panel_to_dict(panel)
         self.assertTrue(payload["market_sources"])
@@ -900,9 +900,9 @@ class ArbitrationPanelTests(unittest.TestCase):
             value="60000.00",
         )
         panel = build_arbitration_panel(notice)
-        # custo 45000 → margem (60000-45000)/60000 = 25%
+        # custo de catálogo 45000, mas a margem do lote só sai com cotação de fornecedor
         self.assertEqual(panel.estimated_acquisition_cost, Decimal("45000.00"))
-        self.assertEqual(panel.estimated_gross_margin_pct, Decimal("25.00"))
+        self.assertIsNone(panel.estimated_gross_margin_pct)
         # Catálogo não autoriza "Margem Alta".
         self.assertEqual(panel.viability, "cotacao")
         self.assertIn("Estimativa de catálogo", panel.viability_label)
@@ -942,12 +942,12 @@ class ArbitrationPanelTests(unittest.TestCase):
         panel = arbitration_from_audit(notice, audit)
         self.assertEqual(panel.source, "grok")
         self.assertEqual(panel.estimated_acquisition_cost, Decimal("70000"))
-        self.assertEqual(panel.estimated_gross_margin_pct, Decimal("30.00"))
+        self.assertIsNone(panel.estimated_gross_margin_pct)
         self.assertEqual(panel.viability, "cotacao")
         self.assertIn("catálogo", panel.viability_label.casefold())
         payload = panel_to_dict(panel)
         self.assertEqual(payload["viability"], "cotacao")
-        self.assertEqual(payload["estimated_gross_margin_pct"], "30.00")
+        self.assertIsNone(payload["estimated_gross_margin_pct"])
 
     def test_item_margin_zero_when_estimated_equals_market(self) -> None:
         """Item R$ 520 vs mercado R$ 520 → margem ~0% (não inflada pelo lote)."""
@@ -1016,12 +1016,9 @@ class ArbitrationPanelTests(unittest.TestCase):
         inflated = compute_item_margin_pct(
             Decimal("20000.00"), ssd.market_line_cost
         )
-        self.assertIsNotNone(panel.estimated_gross_margin_pct)
-        assert panel.estimated_gross_margin_pct is not None
-        self.assertLess(panel.estimated_gross_margin_pct, inflated)
-        # Prova: margem agregada bem abaixo do erro lote÷SKU único.
+        self.assertIsNone(panel.estimated_gross_margin_pct)
         self.assertGreater(inflated, Decimal("90.00"))
-        self.assertLess(panel.estimated_gross_margin_pct, Decimal("70.00"))
+        self.assertNotEqual(panel.estimated_gross_margin_pct, inflated)
         # Queries específicas, sem URL de categoria — 1 link ampliado por SKU.
         payload = panel_to_dict(panel)
         self.assertGreaterEqual(len(payload["market_sources"]), 1)
@@ -1109,7 +1106,8 @@ class SlackDispatchTests(unittest.TestCase):
         self.assertEqual(posted[0][0], "https://hooks.slack.com/services/T/B/XXX")
         body = posted[0][1]["blocks"][1]["text"]["text"]
         self.assertIn("SLK-2", body)
-        self.assertIn("25.00%", body)
+        self.assertIn("não calculada", body)
+        self.assertNotIn("25.00%", body)
 
     def test_dispatch_graceful_without_webhook(self) -> None:
         import os
@@ -1448,18 +1446,12 @@ class PncpOfficialItemsTests(unittest.TestCase):
         self.assertIn("Cartão", q)
         self.assertIn("128GB", q)
 
-        # Margem lote = ((Valor Total Edital − Custo Total) / Valor Total) × 100
         assert result.estimated_acquisition_cost is not None
-        expected_margin = compute_item_margin_pct(
-            edital_total, result.estimated_acquisition_cost
-        )
-        self.assertEqual(result.estimated_gross_margin_pct, expected_margin)
-        # Nunca lote vs um único SKU (ex. só o cartão).
+        self.assertIsNone(result.estimated_gross_margin_pct)
         card_only = result.line_items[4].market_line_cost
         assert card_only is not None
         inflated = compute_item_margin_pct(edital_total, card_only)
         self.assertNotEqual(result.estimated_gross_margin_pct, inflated)
-        self.assertLess(result.estimated_gross_margin_pct or Decimal("0"), inflated)
 
         panel = build_arbitration_panel(notice, official_items=items)
         payload = panel_to_dict(panel)
@@ -1578,13 +1570,13 @@ class PncpOfficialItemsTests(unittest.TestCase):
                 self.assertAlmostEqual(float(line.margin_pct or 0), 30.0, places=1)
                 self.assertIn(PROPORTIONAL_COST_LABEL, line.note)
         self.assertIsNotNone(result.estimated_acquisition_cost)
-        self.assertIsNotNone(result.estimated_gross_margin_pct)
+        self.assertIsNone(result.estimated_gross_margin_pct)
         self.assertTrue(result.has_proportional_estimates)
-        self.assertIn(PROPORTIONAL_COST_LABEL, result.note)
+        self.assertIn("fora da margem", result.note)
 
         payload = panel_to_dict(build_arbitration_panel(notice, official_items=items))
         self.assertIsNotNone(payload["estimated_acquisition_cost"])
-        self.assertIsNotNone(payload["estimated_gross_margin_pct"])
+        self.assertIsNone(payload["estimated_gross_margin_pct"])
         self.assertTrue(payload["has_proportional_estimates"])
         for row in payload["line_items"]:
             self.assertIsNotNone(row["line_total"])
@@ -1611,7 +1603,7 @@ class PncpOfficialItemsTests(unittest.TestCase):
         self.assertTrue(fast.quotes_pending)
         self.assertEqual(fast.line_items[0].cost_basis, "proportional")
         self.assertEqual(fast.line_items[0].market_line_cost, Decimal("560.00"))
-        self.assertEqual(fast.estimated_gross_margin_pct, Decimal("30.00"))
+        self.assertIsNone(fast.estimated_gross_margin_pct)
 
         full = evaluate_lot_arbitrage(
             notice, official_items=items, skip_market_quotes=False

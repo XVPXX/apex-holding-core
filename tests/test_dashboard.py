@@ -1269,7 +1269,7 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertIn("metric-matched", html)
         self.assertIn("radar-metrics-top", html)
         self.assertIn("Buscar no PNCP", html)
-        self.assertIn("Atualizar feed do cache", html)
+        self.assertIn("Atualizar lista salva", html)
         self.assertIn("radar-search-actions", html)
         self.assertIn('data-feed-mode="cache"', html)
         self.assertIn("radar-refresh-feed", html)
@@ -2047,7 +2047,7 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertTrue(payload["notified"])
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0]["control"], "PNCP-DISP")
-        self.assertEqual(calls[0]["margin"], Decimal("25.00"))
+        self.assertIsNone(calls[0]["margin"])
 
     def test_dispatch_endpoint_missing_webhook(self) -> None:
         def dispatcher(notice, **_kwargs):

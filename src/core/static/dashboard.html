@@ -124,7 +124,7 @@
               <p class="exec-kicker">Margens auditadas (Grok)</p>
               <p class="exec-value" id="home-grok-audits">0</p>
               <p class="exec-meta" id="home-grok-audits-meta">
-                Auditorias salvas neste navegador
+                Só entram análises concluídas do edital
               </p>
             </article>
             <article class="home-exec-card glass" id="card-propostas">
@@ -179,8 +179,7 @@
                 <p class="analytics-kicker">Descobrir editais</p>
                 <h3>Radar de Oportunidades</h3>
                 <p class="muted">
-                  Interesses, capital e UF sticky — busca no cache e no PNCP.
-                  A listagem de oportunidades mora aqui, não mais na Dashboard.
+                  Escolha o que você vende, o valor e o estado. A busca olha os editais salvos e o PNCP.
                 </p>
                 <button type="button" class="row-cta primary gold-interactive" data-goto="radar">
                   Abrir Radar
@@ -192,7 +191,7 @@
           <section class="home-relevant" aria-label="Oportunidades mais relevantes">
             <header class="panel-subheader">
               <h2>Mais relevantes</h2>
-              <p class="muted" id="home-highlights-sub">Do cache, pela relevância do perfil.</p>
+              <p class="muted" id="home-highlights-sub">Pela relevância do seu perfil.</p>
             </header>
             <div id="home-highlights" class="opp-list"></div>
           </section>
@@ -208,8 +207,7 @@
                 Copiloto Tático de Licitações — Análise de Edital por Link/ID
               </h1>
               <p class="lede copilot-lede">
-                Cole o edital do PNCP. Extraímos cadastro, anexos, exigências e
-                margem — e abrimos o dossiê completo.
+                Cole o link do edital. O sistema busca os dados, os anexos e a margem, e abre o edital.
               </p>
             </header>
             <form class="copilot-form glass" id="copilot-form" autocomplete="off">
@@ -234,9 +232,9 @@
             </form>
             <ul class="copilot-steps muted" aria-label="O que o pipeline faz">
               <li>Consulta imediata à API pública do PNCP</li>
-              <li>Auditoria Grok: pagamento, prazos, local, exigências e riscos</li>
-              <li>Cotação dos itens e preço-alvo de lance</li>
-              <li>Abertura automática do dossiê de arbitragem</li>
+              <li>Análise do edital: pagamento, prazos, local, exigências e riscos</li>
+              <li>Cotação dos itens e preço de referência</li>
+              <li>Abertura do edital com a conta da margem</li>
             </ul>
           </div>
         </section>
@@ -409,8 +407,8 @@
             </details>
 
             <div class="radar-search-actions" aria-label="Ações secundárias">
-              <button type="button" class="row-cta secondary" id="radar-refresh-feed" title="Recarregar oportunidades do cache local">
-                Atualizar feed do cache
+              <button type="button" class="row-cta secondary" id="radar-refresh-feed" title="Atualizar a lista salva">
+                Atualizar lista salva
               </button>
             </div>
 
@@ -427,10 +425,10 @@
           <section class="radar-feed glass" id="radar-feed" aria-label="Oportunidades" data-feed-mode="cache">
             <header class="panel-subheader radar-feed-head">
               <div>
-                <p class="section-kicker" id="radar-feed-kicker">Cache local</p>
+                <p class="section-kicker" id="radar-feed-kicker">Lista salva</p>
                 <h2 id="radar-feed-title">Feed do cache</h2>
                 <p class="muted" id="radar-feed-sub">
-                  Ajuste os filtros sticky ou busque no PNCP.
+                  Ajuste os filtros ou busque no PNCP.
                 </p>
               </div>
             </header>
@@ -700,7 +698,7 @@
             </article>
             <article class="settings-section glass" id="compliance-card">
               <header class="settings-section-head"><h2>Habilitação</h2></header>
-              <p class="muted">Validade e referência do arquivo. O edital avisa se algum documento obrigatório estiver vencido.</p>
+              <p class="muted">Informe a validade e envie o PDF ou a imagem. O painel avisa antes do vencimento, e o edital avisa se algum documento estiver vencido.</p>
               <div id="compliance-list"></div>
             </article>
             <article class="settings-section glass" id="export-card">

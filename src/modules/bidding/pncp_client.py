@@ -174,6 +174,8 @@ class PncpLotItem(BaseModel):
     complementary_info: str = ""
     short_label: str = ""
     budget_secret: bool = False
+    quantity_uncertain: bool = False
+    quantity_note: str = ""
 
 
 class PncpAttachment(BaseModel):
@@ -651,6 +653,41 @@ def short_item_label(description: str) -> str:
     return head[:48] if head else text[:48]
 
 
+# Quantidade 1 com unitário neste patamar costuma ser o total do item
+# gravado no campo de preço unitário (o caso dos computadores de Muriaé).
+_HUGE_SINGLE_UNIT = Decimal("50000")
+
+
+def assess_item_quantity(
+    quantity: Decimal,
+    unit_estimate: Decimal | None,
+    line_total: Decimal | None,
+) -> tuple[bool, str]:
+    """Marca quantidade duvidosa antes de calcular margem.
+
+    O PNCP manda ``quantidade``, ``valorUnitarioEstimado`` e ``valorTotal``.
+    Quando a quantidade vem 1 e o unitário é o valor do lote, a margem
+    compara o custo de uma unidade com o total do item.
+    """
+    notes: list[str] = []
+    qty = quantity if quantity is not None else Decimal("0")
+    if qty <= 0:
+        notes.append("o PNCP não informou a quantidade")
+    if (
+        unit_estimate is not None
+        and line_total is not None
+        and qty > 0
+        and line_total > 0
+    ):
+        expected = (unit_estimate * qty).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        gap = abs(expected - line_total)
+        if gap > Decimal("0.05") and gap / line_total > Decimal("0.02"):
+            notes.append("preço unitário × quantidade não fecha com o total do item")
+    if qty <= 1 and unit_estimate is not None and unit_estimate >= _HUGE_SINGLE_UNIT:
+        notes.append("quantidade 1 com valor unitário muito alto — confira se não é o total")
+    return bool(notes), " ".join(notes)
+
+
 def parse_lot_item(raw: dict) -> PncpLotItem:
     """Normaliza um item da API oficial de itens."""
     description = str(raw.get("descricao") or "").strip()
@@ -670,6 +707,9 @@ def parse_lot_item(raw: dict) -> PncpLotItem:
         unit_est = unit_est.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
     if line_total is not None:
         line_total = line_total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    uncertain, quantity_note = (False, "")
+    if not budget_secret:
+        uncertain, quantity_note = assess_item_quantity(qty, unit_est, line_total)
     return PncpLotItem(
         item_number=_as_int(raw.get("numeroItem"), default=0),
         description=description,
@@ -683,6 +723,8 @@ def parse_lot_item(raw: dict) -> PncpLotItem:
         complementary_info=str(raw.get("informacaoComplementar") or "").strip(),
         short_label=short_item_label(description),
         budget_secret=budget_secret,
+        quantity_uncertain=uncertain,
+        quantity_note=quantity_note,
     )
 
 

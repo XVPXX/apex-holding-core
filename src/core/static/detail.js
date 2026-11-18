@@ -3,7 +3,7 @@
   const FAVORITES_KEY = "apex.dashboard.favorites";
   const FAVORITES_META_KEY = "apex.dashboard.favorites.meta";
   const MARGINS_KEY = "apex.dashboard.margins";
-  const DETAIL_CACHE_KEY = "apex.dashboard.detail_cache";
+  const DETAIL_CACHE_KEY = "apex.dashboard.detail_cache.v2";
   const SIGILOSO_LABEL = "Sigiloso (Lei 14.133)";
   /** @type {Record<string, object>} */
   let pipelineCache = {};
@@ -108,19 +108,11 @@
 
   function formatDt(value) {
     if (!value) return "—";
-    try {
-      const d = new Date(value);
-      if (Number.isNaN(d.getTime())) return value;
-      return d.toLocaleString("pt-BR", {
-        day: "2-digit",
-        month: "2-digit",
-        year: "numeric",
-        hour: "2-digit",
-        minute: "2-digit",
-      });
-    } catch {
-      return value;
-    }
+    const text = String(value).trim();
+    const match = text.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/);
+    if (!match) return text;
+    const date = `${match[3]}/${match[2]}/${match[1]}`;
+    return match[4] ? `${date} ${match[4]}:${match[5]}` : date;
   }
 
   function controlFromPath() {
@@ -439,8 +431,8 @@
                 : item.estimated_line_value
             );
         const hasMarket = item.unit_cost != null || item.line_total != null;
-        const mPct =
-          item.margin_pct != null ? pct(item.margin_pct) : null;
+        const showMargin = item.cost_basis === "supplier" && !item.quantity_uncertain && item.margin_pct != null;
+        const mPct = showMargin ? pct(item.margin_pct) : null;
         const open = idx === 0 ? " open" : "";
         const pricedClass = hasMarket ? "" : " is-unpriced";
         const winner = item.winner_source || item.best_offer || null;
@@ -457,18 +449,23 @@
             : "";
         const unitLabel = item.cost_basis === "supplier" ? "Unit. fornecedor" : "Unit. mercado";
         const totalLabel = item.cost_basis === "supplier" ? "Total fornecedor" : "Total mercado";
+        const marginCell = showMargin
+          ? `<div><dt>Margem</dt><dd>${escapeHtml(mPct)}</dd></div>`
+          : item.quantity_uncertain
+            ? `<div><dt>Margem</dt><dd>Quantidade a conferir</dd></div>`
+            : `<div><dt>Margem</dt><dd>Aguardando cotação</dd></div>`;
         const marketBlock =
           showMarketKpis && hasMarket
             ? `<div><dt>${unitLabel}</dt><dd>${escapeHtml(money(item.unit_cost))}</dd></div>
               <div><dt>${totalLabel}</dt><dd>${escapeHtml(money(item.line_total))}</dd></div>
-              <div><dt>Margem</dt><dd>${escapeHtml(mPct || "—")}</dd></div>
+              ${marginCell}
               ${winnerLink}`
             : winnerLink;
         return `<details class="arb-item${pricedClass}" role="listitem"${open}>
           <summary>
             <span class="arb-item-title" title="${escapeHtml(name)}">${escapeHtml(short)}</span>
             <span class="arb-item-meta">${escapeHtml(String(qty))} un.${
-              hasMarket && mPct ? ` · margem ${escapeHtml(mPct)}` : ""
+              mPct ? ` · margem ${escapeHtml(mPct)}` : item.quantity_uncertain ? " · quantidade a conferir" : ""
             }</span>
           </summary>
           <div class="arb-item-body">
@@ -546,7 +543,7 @@
         els.arbAnchor.textContent = `Proposta sugerida automática: ${money(suggested)} (margem alvo ${pct(targetMargin)})`;
       } else if (secret) {
         els.arbAnchor.textContent =
-          "Orçamento sigiloso — proposta calculada via COGS × margem padrão";
+          "Valor oculto no PNCP — a sugestão usa o custo informado e a margem definida";
       } else if (displayMax != null) {
         els.arbAnchor.textContent = `Âncora: valor estimado do edital ${money(displayMax)}`;
       }
@@ -612,7 +609,7 @@
     if (els.arbCostHint) {
       if (secret && hasCost && targetMargin != null) {
         els.arbCostHint.hidden = false;
-        els.arbCostHint.textContent = `COGS automático · margem alvo ${pct(targetMargin)}`;
+        els.arbCostHint.textContent = `Custo informado · margem definida ${pct(targetMargin)}`;
       } else if (!hasCost && organSum != null && organSum > 0 && !secret) {
         els.arbCostHint.hidden = false;
         els.arbCostHint.textContent = `Soma órgão: ${money(organSum)}`;
@@ -628,8 +625,15 @@
     const marginValue = secret
       ? targetMargin
       : data.estimated_gross_margin_pct;
-    const noMarketMargin = !hasCost && marginValue == null;
-    els.arbMargin.textContent = noMarketMargin ? "—" : pct(marginValue);
+    const lotReady = lines.length > 0 && lines.every(
+      (item) => item.cost_basis === "supplier" && !item.quantity_uncertain && item.margin_pct != null
+    );
+    const noMarketMargin = !lotReady || marginValue == null;
+    els.arbMargin.textContent = secret && marginValue != null
+      ? pct(marginValue)
+      : noMarketMargin
+        ? "—"
+        : pct(marginValue);
     if (notice && notice.control_number && marginValue != null) {
       storeMargin(notice.control_number, marginValue);
     }
@@ -639,7 +643,7 @@
     if (secret && suggested != null) {
       code = "alta";
       label = "Proposta sugerida";
-    } else if (noMarketMargin && lines.length) {
+    } else if (noMarketMargin && lines.length && !lines.some((item) => item.cost_basis === "supplier")) {
       code = "sem-cotacao";
       label = "Sem cotação";
     } else if (!lines.length && marginValue == null) {
@@ -652,7 +656,8 @@
     if (els.arbCoverage) {
       if (lines.length) {
         els.arbCoverage.hidden = false;
-        els.arbCoverage.textContent = `${pricedCount} de ${lines.length} item(ns) com cotação de mercado`;
+        const quotedCount = lines.filter((item) => item.cost_basis === "supplier" && !item.quantity_uncertain).length;
+        els.arbCoverage.textContent = `${quotedCount} de ${lines.length} item(ns) com cotação de fornecedor`;
       } else {
         els.arbCoverage.hidden = false;
         els.arbCoverage.textContent =
@@ -660,11 +665,10 @@
       }
     }
     if (els.arbItemsSub) {
-      els.arbItemsSub.textContent = lines.length
-        ? pricedCount
-          ? `Menor preço confiável por SKU · ${pricedCount}/${lines.length} cotados`
-          : "Itens do órgão listados — ainda sem preço de mercado"
-        : "Aguardando itens oficiais ou parse do objeto";
+        const quotedCount = lines.filter((item) => item.cost_basis === "supplier" && !item.quantity_uncertain).length;
+        els.arbItemsSub.textContent = lines.length
+        ? `${quotedCount} de ${lines.length} itens com cotação de fornecedor`
+        : "Aguardando a lista oficial de itens";
     }
 
     const noteBits = [];
@@ -744,7 +748,17 @@
     if (item.agency_name) bits.push(item.agency_name);
     if (item.municipality) bits.push(item.municipality);
     if (item.uf) bits.push(item.uf);
-    if (item.source) bits.push(`fonte ${item.source}`);
+    const qtyWarn = document.getElementById("qty-warning");
+    const warnings = (item.arbitration && item.arbitration.quantity_warnings) || [];
+    if (qtyWarn) {
+      if (warnings.length) {
+        qtyWarn.hidden = false;
+        qtyWarn.textContent = warnings.join(" ");
+      } else {
+        qtyWarn.hidden = true;
+        qtyWarn.textContent = "";
+      }
+    }
     els.meta.textContent = bits.join(" · ");
 
     if (els.countdown) {
@@ -1130,7 +1144,7 @@
         renderDetail(warm);
         if (els.arbNote) {
           els.arbNote.textContent =
-            "Exibindo cache local — atualizando painel em segundo plano…";
+            "Atualizando as quantidades oficiais do PNCP…";
         }
       } catch {
         /* soft */
@@ -1139,7 +1153,7 @@
       els.summary.textContent = `Carregando ${control}…`;
     }
     if (els.arbNote && !warm) {
-      els.arbNote.textContent = "Carregando do cache local…";
+      els.arbNote.textContent = "Carregando o edital…";
     }
 
     try {
@@ -1184,7 +1198,10 @@
       const payload = await response.json();
       if (!response.ok) return;
       // Só aplica se ainda estamos no mesmo edital.
-      if (!notice || notice.control_number !== control) return;
+      const same =
+        String(notice.control_number || "").replaceAll("@", "/") ===
+        String(control || "").replaceAll("@", "/");
+      if (!notice || !same) return;
       renderDetail(payload);
       writeDetailCache(control, payload);
     } catch {

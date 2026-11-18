@@ -748,6 +748,14 @@ def serialize_notice_detail(
             allow_pncp=allow_items,
             dossier=dossier,
         )
+    if items and allow_items and cache is not None:
+        try:
+            cache.save_official_items(
+                notice.control_number,
+                [item.model_dump(mode="json") for item in items],
+            )
+        except Exception as exc:  # pragma: no cover
+            LOGGER.debug("dashboard.official_items_save_skip error=%s", exc)
     if items and any(getattr(item, "budget_secret", False) for item in items):
         budget_secret = True
         value = None
@@ -762,6 +770,7 @@ def serialize_notice_detail(
     elif (
         prefer_dossier_arbitration
         and skip_market_quotes
+        and not items
         and isinstance(dossier, dict)
         and isinstance(dossier.get("arbitration"), dict)
         and (dossier["arbitration"].get("line_items") or [])
