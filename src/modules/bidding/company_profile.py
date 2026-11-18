@@ -189,6 +189,7 @@ class SupplierQuoteRow(Base):
     supplier_name: Mapped[str] = mapped_column(String(256), default="")
     unit_cost: Mapped[str] = mapped_column(String(32), default="")
     freight: Mapped[str] = mapped_column(String(32), default="0")
+    brand_model: Mapped[str] = mapped_column(Text, default="")
     note: Mapped[str] = mapped_column(Text, default="")
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -240,6 +241,13 @@ def _ensure_quote_supplier_column(engine) -> None:
                     text(
                         "ALTER TABLE supplier_quotes "
                         "ADD COLUMN supplier_id INTEGER NOT NULL DEFAULT 0"
+                    )
+                )
+            if cols and "brand_model" not in cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE supplier_quotes "
+                        "ADD COLUMN brand_model TEXT NOT NULL DEFAULT ''"
                     )
                 )
     except Exception:
@@ -537,6 +545,7 @@ def save_supplier_quote(payload: dict[str, Any], db_path: str | None = None) -> 
         raise ValueError("unit_cost inválido.")
     freight = _money(payload.get("freight") or "0")
     note = str(payload.get("note") or "").strip()
+    brand_model = str(payload.get("brand_model") or "").strip()
     supplier_id = int(payload.get("supplier_id") or 0)
     with _session(db_path) as session:
         row = SupplierQuoteRow(
@@ -547,6 +556,7 @@ def save_supplier_quote(payload: dict[str, Any], db_path: str | None = None) -> 
             supplier_name=supplier,
             unit_cost=unit,
             freight=freight,
+            brand_model=brand_model,
             note=note,
             updated_at=datetime.now(BRASILIA),
         )
@@ -569,6 +579,7 @@ def _quote_dict(row: SupplierQuoteRow) -> dict[str, Any]:
         "supplier_name": row.supplier_name,
         "unit_cost": row.unit_cost,
         "freight": row.freight or "0.00",
+        "brand_model": getattr(row, "brand_model", "") or "",
         "note": row.note or "",
     }
 

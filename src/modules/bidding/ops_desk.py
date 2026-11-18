@@ -525,7 +525,7 @@ def _notice_bundle(control_number: str, db_path: str | None):
 
 def render_proposal_html(control_number: str, db_path: str | None = None) -> str:
     """Proposta ao órgão. Não inclui fornecedor, custo nem frete pago por nós."""
-    key, _cache, notice, profile, official, sheet, _quotes = _notice_bundle(
+    key, _cache, notice, profile, official, sheet, quotes = _notice_bundle(
         control_number, db_path
     )
     object_text = getattr(notice, "object_text", "") if notice else ""
@@ -560,10 +560,15 @@ def render_proposal_html(control_number: str, db_path: str | None = None) -> str
     for number in numbers:
         item = official.get(number) or {}
         offer = (sheet.get("items") or {}).get(str(number)) or {}
-        description = _plain(item.get("description") or "") or "Conforme o edital."
-        if len(description) > 700:
-            description = description[:700].rsplit(" ", 1)[0] + "… Demais características conforme o edital."
-        brand = offer.get("brand_model") or "Conforme o edital."
+        full = _plain(item.get("description") or "")
+        sentence = _first_sentence(full)
+        short = (
+            f"{sentence.rstrip('.')} conforme especificações do Termo de Referência."
+            if sentence
+            else "Conforme especificações do Termo de Referência."
+        )
+        quote = quotes.get(number) or {}
+        brand = _real_brand(offer.get("brand_model")) or _real_brand(quote.get("brand_model")) or "—"
         unit_name = str(item.get("unit_measure") or "UN")
         try:
             qty = Decimal(str(item.get("quantity") or "0"))
@@ -584,7 +589,14 @@ def render_proposal_html(control_number: str, db_path: str | None = None) -> str
         rows_html.append(
             "<tr>"
             f"<td>{number}</td>"
-            f"<td>{_esc(description)}</td>"
+            f"<td><p class=\"spec-short\">{_esc(short)}</p>"
+            + (
+                f"<button type=\"button\" class=\"spec-toggle\">Ver texto completo</button>"
+                f"<p class=\"spec-full\" hidden>{_esc(full)}</p>"
+                if full and full != sentence
+                else ""
+            )
+            + "</td>"
             f"<td>{_esc(brand)}</td>"
             f"<td>{_esc(unit_name)}</td>"
             f"<td>{_esc(_qty_label(qty))}</td>"
@@ -594,6 +606,20 @@ def render_proposal_html(control_number: str, db_path: str | None = None) -> str
         )
     if not rows_html:
         rows_html.append("<tr><td colspan='7'>Nenhum item lançado nesta proposta.</td></tr>")
+    gaps = _proposal_gaps(numbers, quotes, sheet)
+    draft = bool(gaps)
+    gap_html = "".join(f"<li>{_esc(line)}</li>" for line in gaps)
+    banner = (
+        f"<div class=\"draft-banner\"><strong>RASCUNHO – não enviar</strong>"
+        f"<ul>{gap_html}</ul></div>"
+        if draft
+        else ""
+    )
+    watermark = (
+        "<div class=\"watermark\" aria-hidden=\"true\"><span>RASCUNHO – não enviar</span></div>"
+        if draft
+        else ""
+    )
     extenso = reais_por_extenso(total) if total > 0 else "valor a definir"
     return f"""<!DOCTYPE html>
 <html lang="pt-BR"><head><meta charset="utf-8"><title>Proposta comercial {_esc(key)}</title>
@@ -611,10 +637,23 @@ th {{ background: #f4f7f8; font-size: 11px; letter-spacing: 0.04em; text-transfo
 .sign .line {{ margin-top: 48px; width: 320px; border-top: 1px solid #14202b; padding-top: 6px; }}
 .noprint {{ margin-bottom: 16px; }}
 button {{ font-family: sans-serif; background: #0b5f4b; color: #fff; border: 0; border-radius: 8px; padding: 8px 14px; }}
-@media print {{ body {{ background: #fff; }} .sheet {{ margin: 0; max-width: none; }} .noprint {{ display: none; }} }}
+.draft-banner {{ background: #fde8e8; color: #7a1212; border: 2px solid #e08a8a; padding: 12px 14px; margin-bottom: 16px; }}
+.draft-banner ul {{ margin: 8px 0 0; }}
+.watermark {{ position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; }}
+.watermark span {{ font-size: 64px; font-weight: 800; letter-spacing: 0.04em; color: rgba(176, 28, 28, 0.28); transform: rotate(-18deg); text-align: center; }}
+.spec-toggle {{ margin-top: 6px; background: #fff; color: #0b5f4b; border: 1px solid #0b5f4b; }}
+.spec-full {{ margin: 8px 0 0; }}
+@media print {{
+  body {{ background: #fff; }}
+  .sheet {{ margin: 0; max-width: none; }}
+  .noprint, .spec-toggle, .spec-full {{ display: none !important; }}
+  .watermark span {{ color: rgba(176, 28, 28, 0.35); }}
+}}
 </style></head><body>
+{watermark}
 <div class="sheet">
 <p class="noprint"><button onclick="print()">Imprimir / salvar PDF</button></p>
+{banner}
 <p class="kicker">Proposta comercial</p>
 <h1>{_esc(profile.get("display_name") or "Empresa")}</h1>
 <p class="meta">CNPJ {_esc(profile.get("cnpj") or "—")}<br>
@@ -643,6 +682,16 @@ button {{ font-family: sans-serif; background: #0b5f4b; color: #fff; border: 0; 
 {_esc(profile.get("display_name") or "")}<br>CNPJ {_esc(profile.get("cnpj") or "")}</p>
 </div>
 </div>
+<script>
+document.querySelectorAll(".spec-toggle").forEach((button) => {{
+  button.addEventListener("click", () => {{
+    const full = button.parentElement.querySelector(".spec-full");
+    if (!full) return;
+    full.hidden = !full.hidden;
+    button.textContent = full.hidden ? "Ver texto completo" : "Ocultar texto completo";
+  }});
+}});
+</script>
 </body></html>"""
 
 
@@ -679,7 +728,7 @@ def render_cost_sheet_html(control_number: str, db_path: str | None = None) -> s
         if sale and sale > 0 and quote and qty > 0:
             landed = unit_cost + (freight / qty)
             margin_txt = f"{((sale - landed) / sale * Decimal('100')).quantize(Decimal('0.01'))}%"
-        name = str(item.get("description") or "Item").split("\n", 1)[0][:80]
+        name = _clip_words(item.get("description") or "Item", 72)
         rows.append(
             "<tr>"
             f"<td>{number}</td><td>{_esc(name)}</td><td>{_esc(_qty_label(qty))}</td>"
@@ -708,6 +757,71 @@ th, td {{ border-bottom: 1px solid #d5dee6; text-align: left; padding: 8px 6px; 
 <tbody>{''.join(rows)}</tbody>
 </table>
 </body></html>"""
+
+
+_PLACEHOLDER_BRANDS = {
+    "",
+    "conforme o edital",
+    "conforme o edital.",
+    "a definir",
+    "a definir na habilitação",
+    "a definir na habilitacao",
+}
+
+
+def _real_brand(value: object) -> str:
+    text = _plain(value)
+    if text.casefold() in _PLACEHOLDER_BRANDS:
+        return ""
+    return text
+
+
+def _clip_words(value: object, limit: int = 72) -> str:
+    plain = _plain(value)
+    if len(plain) <= limit:
+        return plain
+    cut = plain[: limit + 1]
+    if " " in cut:
+        cut = cut.rsplit(" ", 1)[0]
+    cut = cut.rstrip(".,;:-–— ")
+    return (cut or plain[:limit].rstrip()) + "…"
+
+
+def _first_sentence(value: object) -> str:
+    plain = _plain(value)
+    if not plain:
+        return ""
+    plain = re.split(r"\s+ESPECIFIC", plain, maxsplit=1, flags=re.IGNORECASE)[0]
+    plain = re.split(r"\s+\d+\.\d*", plain, maxsplit=1)[0]
+    sentence = re.split(r"(?<=[.!?])\s+(?!\d)", plain, maxsplit=1)[0].strip()
+    if len(sentence) > 140:
+        sentence = _clip_words(sentence, 140).rstrip("…")
+    return sentence.strip(" .:-")
+
+
+def _proposal_gaps(
+    numbers: list[int],
+    quotes: dict[int, dict],
+    sheet: dict,
+) -> list[str]:
+    gaps: list[str] = []
+    if not numbers:
+        return ["Nenhum item do edital entrou nesta proposta."]
+    for number in numbers:
+        offer = (sheet.get("items") or {}).get(str(number)) or {}
+        quote = quotes.get(number) or {}
+        try:
+            cost = Decimal(str(quote.get("unit_cost") or "0"))
+        except Exception:
+            cost = Decimal("0")
+        if not quote or cost <= 0:
+            gaps.append(f"Item {number}: falta a cotação de custo do fornecedor.")
+        brand = _real_brand(offer.get("brand_model")) or _real_brand(quote.get("brand_model"))
+        if not brand:
+            gaps.append(f"Item {number}: falta marca e modelo.")
+        if not str(offer.get("sale_unit_price") or "").strip():
+            gaps.append(f"Item {number}: falta o preço de venda.")
+    return gaps
 
 
 def _plain(value: object) -> str:

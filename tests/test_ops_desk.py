@@ -120,6 +120,8 @@ class OpsDeskTests(unittest.TestCase):
             self.assertIn("Marca X", html)
             self.assertIn("todos os tributos", html)
             self.assertIn("R$ 25,50", html)
+            self.assertNotIn("RASCUNHO", html)
+            self.assertIn("Conforme especificações do Termo de Referência", html)
             self.assertEqual(reais_por_extenso("126080"), "cento e vinte e seis mil e oitenta reais")
             sheet = render_cost_sheet_html("PROP-1", path)
             self.assertIn("Loja", sheet)
@@ -129,6 +131,36 @@ class OpsDeskTests(unittest.TestCase):
             self.assertTrue(status["ok"])
             self.assertEqual(status["upserted"], 3)
             self.assertIsNotNone(status["finished_at"])
+
+    def test_proposal_without_cost_or_brand_is_a_draft(self) -> None:
+        from src.modules.bidding.db_cache import BiddingDbCache
+        from src.modules.bidding.ops_desk import _clip_words, render_proposal_html
+
+        self.assertEqual(
+            _clip_words("MICROCOMPUTADOR INTERMEDIARIO COM OFFICE HOME AND BUSINESS", 36),
+            "MICROCOMPUTADOR INTERMEDIARIO COM…",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "draft.sqlite3")
+            BiddingDbCache(path).save_official_items(
+                "SEM-CUSTO",
+                [
+                    {
+                        "item_number": 1,
+                        "description": "Computador de mesa. Processador de 14 núcleos e o restante da especificação.",
+                        "quantity": "30",
+                        "unit_measure": "UNIDADE (UN)",
+                        "unit_estimate": "11868.61",
+                    }
+                ],
+            )
+            html = render_proposal_html("SEM-CUSTO", path)
+            self.assertIn("RASCUNHO – não enviar", html)
+            self.assertIn("falta a cotação de custo", html)
+            self.assertIn("falta marca e modelo", html)
+            self.assertIn("Computador de mesa conforme especificações do Termo de Referência.", html)
+            self.assertNotIn("Processador de 14 núcleos", html.split("spec-full")[0])
+            self.assertIn("Ver texto completo", html)
 
     def test_compliance_upload_stays_inside_data_folder(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

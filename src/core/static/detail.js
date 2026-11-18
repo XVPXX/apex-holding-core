@@ -449,7 +449,7 @@
             <div><dt>Nosso preço unitário</dt><dd><input class="sale-price" data-item="${number}" inputmode="decimal" placeholder="0,00"></dd></div>
             <div><dt>Margem do nosso preço</dt><dd class="sale-margin" data-item="${number}">—</dd></div>
           </dl>
-          <label class="sale-brand-label">Marca / modelo <input class="sale-brand" data-item="${number}" placeholder="Conforme o edital"></label>
+          <label class="sale-brand-label">Marca / modelo <input class="sale-brand" data-item="${number}" required placeholder="Vem da cotação; você pode ajustar"></label>
           <p class="sale-hint muted" data-item="${number}"></p>
         </article>`;
       })
@@ -484,13 +484,23 @@
       const hint = card.querySelector(".sale-hint");
       const marginEl = card.querySelector(".sale-margin");
       const stored = saved[number] || {};
+      const quote = (window.__apexBestByItem || {})[number] || {};
+      const placeholderBrand = /^(a definir|conforme o edital)/i;
       if (input && !input.dataset.filled && stored.sale_unit_price) {
         input.value = String(stored.sale_unit_price).replace(".", ",");
         input.dataset.filled = "1";
       }
-      if (brand && !brand.dataset.filled && stored.brand_model) {
-        brand.value = stored.brand_model;
+      if (brand && !brand.dataset.userEdited && !brand.dataset.filled) {
+        const storedBrand = (stored.brand_model || "").trim();
+        if (storedBrand && !placeholderBrand.test(storedBrand)) brand.value = storedBrand;
+        else if (quote.brand_model) brand.value = quote.brand_model;
         brand.dataset.filled = "1";
+      }
+      if (brand && !brand.dataset.bound) {
+        brand.dataset.bound = "1";
+        brand.addEventListener("input", () => {
+          brand.dataset.userEdited = "1";
+        });
       }
       const sale = input ? parseMoneyInput(input.value) : null;
       const landed = line && line.cost_basis === "supplier" ? Number(line.unit_cost) : null;
@@ -1315,12 +1325,17 @@
     const response = await fetch(`/api/supplier-quotes?control_number=${encodeURIComponent(control)}`);
     const payload = await response.json().catch(() => ({}));
     const items = payload.items || [];
+    window.__apexBestByItem = {};
+    (payload.best || []).forEach((row) => {
+      window.__apexBestByItem[String(row.item_number)] = row;
+    });
     const bestIds = new Set((payload.best || []).map((row) => row.id));
     list.innerHTML = items.length
       ? items
           .map((row) => {
             const mark = bestIds.has(row.id) ? " · melhor" : "";
-            return `<li>${escapeHtml(row.supplier_name)} · item ${escapeHtml(
+            const brand = row.brand_model ? ` · ${row.brand_model}` : "";
+            return `<li>${escapeHtml(row.supplier_name)}${escapeHtml(brand)} · item ${escapeHtml(
               String(row.item_number)
             )} · R$ ${escapeHtml(row.unit_cost)} + frete R$ ${escapeHtml(row.freight || "0")}${mark}</li>`;
           })
@@ -1352,6 +1367,7 @@
         flag.hidden = true;
       }
     }
+    paintSaleHints();
   }
 
   async function loadSupplierOptions() {
@@ -1384,6 +1400,7 @@
           item_number: Number(document.getElementById("quote-item").value || 1),
           supplier_id: Number(document.getElementById("quote-supplier-id").value || 0),
           supplier_name: document.getElementById("quote-supplier").value,
+          brand_model: document.getElementById("quote-brand").value,
           unit_cost: document.getElementById("quote-unit").value,
           freight: document.getElementById("quote-freight").value,
         }),
@@ -1465,15 +1482,26 @@
     offerTerms.addEventListener("submit", async (event) => {
       event.preventDefault();
       const items = {};
+      const missing = [];
       document.querySelectorAll(".item-card").forEach((card) => {
         const number = card.dataset.item;
         const price = card.querySelector(".sale-price");
         const brand = card.querySelector(".sale-brand");
+        const brandText = brand ? brand.value.trim() : "";
+        if (!brandText) missing.push(`Item ${number}: informe a marca e o modelo.`);
         items[number] = {
           sale_unit_price: price ? price.value.replace(/\./g, "").replace(",", ".") : "",
-          brand_model: brand ? brand.value : "",
+          brand_model: brandText,
         };
       });
+      if (missing.length) {
+        const status = document.getElementById("offer-status");
+        if (status) {
+          status.hidden = false;
+          status.textContent = missing.join(" ");
+        }
+        return;
+      }
       const response = await fetch("/api/offer-sheet", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
