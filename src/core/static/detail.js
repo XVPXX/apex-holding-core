@@ -497,24 +497,99 @@
       });
       const payload = await response.json().catch(() => ({}));
       const requirements = payload.requirements || [];
-      const box = document.createElement("div");
-      box.className = "req-list";
+      const box = document.createElement("details");
+      box.className = "req-panel";
       if (!payload.equipment || !requirements.length) {
         box.hidden = true;
         card.appendChild(box);
         continue;
       }
+      const checks = {};
+      (payload.candidates || []).forEach((candidate) => {
+        (candidate.checks || []).forEach((check) => {
+          if (!checks[check.id]) checks[check.id] = check.status;
+        });
+      });
       const rows = requirements
-        .map(
-          (req) => `<label class="req-row">
-            <input type="checkbox" class="req-ack" data-req="${escapeHtml(req.id)}">
-            <input class="req-label" data-req="${escapeHtml(req.id)}" value="${escapeHtml(req.label)}">
-          </label>`
-        )
+        .map((req) => {
+          const status = checks[req.id] || "unknown";
+          return `<tr>
+            <td>${escapeHtml(requirementName(req))}</td>
+            <td>${escapeHtml(requirementValue(req))}</td>
+            <td>${requirementChip(status)}</td>
+            <td><input type="checkbox" class="req-ack" data-req="${escapeHtml(req.id)}" data-label="${escapeHtml(req.label)}"></td>
+          </tr>`;
+        })
         .join("");
-      box.innerHTML = `<p class="muted">Requisitos do edital. A cotação só entra na margem com marca/modelo e com cada item confirmado.</p>${rows}<p class="req-summary">${escapeHtml(payload.summary || "")}</p>`;
+      box.innerHTML = `<summary><span class="req-count"></span></summary>
+        <table class="req-table">
+          <thead><tr><th>Requisito</th><th>Valor exigido</th><th>Status</th><th>Confirmar</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+        <p class="req-summary muted">${escapeHtml(payload.summary || "A cotação só entra na margem com marca/modelo e com cada requisito confirmado.")}</p>`;
+      box.querySelectorAll(".req-ack").forEach((input) => {
+        input.addEventListener("change", () => paintReqCount(box));
+      });
+      paintReqCount(box);
       card.appendChild(box);
     }
+  }
+
+  function paintReqCount(panel) {
+    const boxes = [...panel.querySelectorAll(".req-ack")];
+    const confirmed = boxes.filter((box) => box.checked).length;
+    const count = panel.querySelector(".req-count");
+    const noun = boxes.length === 1 ? "requisito" : "requisitos";
+    if (count) count.textContent = `${boxes.length} ${noun} · ${confirmed} confirmados`;
+  }
+
+  function requirementName(req) {
+    const names = {
+      produto: "Equipamento",
+      cpu_passmark: "CPU PassMark",
+      cpu_cores: "Núcleos",
+      cpu_threads: "Threads",
+      cpu_clock: "Clock",
+      cpu_cache: "Cache",
+      cpu_generation: "Geração",
+      ram: "Memória RAM",
+      ram_type: "Tipo de RAM",
+      storage: "Armazenamento",
+      storage_type: "Interface",
+      gpu: "GPU",
+      vram: "VRAM",
+      gpu_passmark: "GPU PassMark",
+      os: "Sistema",
+      office: "Office",
+      form: "Formato",
+      usb: "Portas USB",
+      tpm: "TPM",
+      screen: "Tela",
+      warranty: "Garantia",
+    };
+    return names[req.id] || req.label || req.id;
+  }
+
+  function requirementValue(req) {
+    const minimum = String(req.minimum || "");
+    const points = ["cpu_passmark", "gpu_passmark"];
+    if (minimum && points.includes(req.id)) {
+      return `≥ ${Number(minimum).toLocaleString("pt-BR")} pontos`;
+    }
+    if (minimum && req.id === "cpu_clock") return `≥ ${minimum} GHz`;
+    if (minimum && req.id === "cpu_cache") return `≥ ${minimum} MB`;
+    if (minimum && (req.id === "ram" || req.id === "storage" || req.id === "vram")) return `≥ ${minimum} GB`;
+    if (minimum && req.id === "usb") return `≥ ${minimum}`;
+    if (minimum && req.id === "screen") return `≥ ${minimum} pol.`;
+    if (req.expected) return String(req.expected);
+    if (minimum) return `≥ ${minimum}`;
+    return "—";
+  }
+
+  function requirementChip(status) {
+    const kind = status === "pass" ? "pass" : status === "fail" ? "fail" : "unknown";
+    const label = kind === "pass" ? "passou" : kind === "fail" ? "falhou" : "verificar";
+    return `<span class="req-chip is-${kind}">${label}</span>`;
   }
 
   function parseMoneyInput(value) {
@@ -1454,12 +1529,10 @@
       const brand = document.getElementById("quote-brand").value.trim();
       const card = document.querySelector(`.item-card[data-item="${itemNumber}"]`);
       const boxes = card ? [...card.querySelectorAll(".req-ack")] : [];
-      const checklist = card
-        ? [...card.querySelectorAll(".req-label")].map((input) => ({
-            id: input.dataset.req,
-            label: input.value,
-          }))
-        : [];
+      const checklist = boxes.map((box) => ({
+        id: box.dataset.req,
+        label: box.dataset.label,
+      }));
       if (!brand || /^(a definir|conforme o edital)/i.test(brand)) {
         if (status) {
           status.hidden = false;

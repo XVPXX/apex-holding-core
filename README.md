@@ -5,10 +5,19 @@ Infraestrutura e o dashboard de licitações PNCP (**Apex Bidding Intelligence**
 ## Subir
 
 ```bash
-chmod +x scripts/run_dashboard.sh
+chmod +x scripts/run_dashboard.sh scripts/sync_passmark.sh
 ./scripts/run_dashboard.sh
 # http://127.0.0.1:8080
 ```
+
+A lista de CPU Mark é separada da subida. Rode quando quiser pontuar um processador citado na oferta:
+
+```bash
+./scripts/sync_passmark.sh
+# grava var/passmark_cpu_list.json
+```
+
+Se o site da PassMark não responder, o comando avisa e mantém o arquivo que já estava em `var/`. Sem esse cache, o requisito de PassMark fica em "verificar" e não vira preço.
 
 O bind padrão é **127.0.0.1**. Modo PNCP padrão: `live`. Simulação só com `APEX_PNCP_MODE=sim`.
 
@@ -77,7 +86,8 @@ Fornecedores, cotações, documentos de habilitação e prazos do pipeline ficam
 | `XAI_API_KEY` | Auditoria Grok |
 | `SLACK_WEBHOOK_URL` | Dispatch |
 | `APEX_TARGET_MARGIN_PCT` | Margem alvo em orçamento sigiloso (padrão 20) |
-| `SERPER_API_KEY` | Preço web opcional; sem a chave fica o catálogo |
+| `SERPER_API_KEY` | Google Shopping (https://serper.dev). A conta nova tem 2.500 consultas grátis, sem cartão. Com a chave, cada oferta é conferida contra o checklist e só um produto compatível vira preço. Sem a chave, o detalhe mostra o link de busca e não inventa preço. Veja `.env.example`. |
+| `APEX_PASSMARK_CACHE` | Caminho do cache gerado por `./scripts/sync_passmark.sh` (padrão `var/passmark_cpu_list.json`) |
 
 ## Testes
 

@@ -331,9 +331,18 @@ th { font-size: var(--text-xs); text-transform: uppercase; letter-spacing: 0.04e
 .spec-clamp { margin: 4px 0 0; color: var(--ink); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; }
 .spec-clamp.is-open { display: block; -webkit-line-clamp: unset; }
 .sale-brand-label, .sale-hint { font-size: var(--text-sm); }
-.req-list { margin-top: 8px; display: grid; gap: 6px; }
-.req-row { display: flex; gap: 8px; align-items: center; font-size: var(--text-sm); }
-.req-label { flex: 1; }
+.req-panel { border: 1px solid var(--line); border-radius: 8px; background: #f7faf8; }
+.req-panel summary { cursor: pointer; padding: 8px 10px; font-weight: 650; color: var(--ink); list-style-position: outside; }
+.req-panel[open] summary { border-bottom: 1px solid var(--line); }
+.req-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.req-table th, .req-table td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: left; color: var(--ink); vertical-align: middle; }
+.req-table th { font-size: 11px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+.req-table input[type="checkbox"] { width: 16px; min-height: 16px; padding: 0; margin: 0; }
+.req-chip { display: inline-block; border-radius: 999px; padding: 2px 8px; font-size: 11px; font-weight: 700; }
+.req-chip.is-pass { background: #e5f6ef; color: #0b5f4b; }
+.req-chip.is-fail { background: #fde8e8; color: #8a1f1f; }
+.req-chip.is-unknown { background: #fff4d6; color: #6a4b00; }
+.req-panel .req-summary { margin: 0; padding: 8px 10px; }
 .sale-price, .sale-brand { width: 100%; }
 .offer-links { display: flex; flex-wrap: wrap; gap: 8px; }
 .arb-item { border: 1px solid var(--line); border-radius: 10px; background: #fff; }
