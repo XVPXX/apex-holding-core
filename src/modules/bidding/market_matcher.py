@@ -15,6 +15,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.modules.bidding.analyzer import EditalAudit
+from src.modules.bidding.filters import fold_text
 from src.modules.bidding.arbitrage_engine import (
     VIABILITY_HIGH_PCT,
     VIABILITY_LABELS,
@@ -474,7 +475,12 @@ def _link_to_ref(
     product_key: str,
     price: Decimal,
 ) -> MarketSourceRef:
-    unit = link.unit_price_estimate if link.unit_price_estimate is not None else price
+    blocked = "nenhum produto compat" in fold_text(link.note or "")
+    unit = link.unit_price_estimate
+    if unit is None and not blocked:
+        unit = price
+    if unit is None:
+        unit = Decimal("0")
     return MarketSourceRef(
         product_key=product_key,
         store_name=link.store_name,

@@ -462,6 +462,59 @@
       });
     });
     paintSaleHints();
+    loadSpecs();
+  }
+
+  function isoToBr(value) {
+    const text = String(value || "").trim();
+    const iso = text.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (iso) return `${iso[3]}/${iso[2]}/${iso[1]}`;
+    return text.slice(0, 10);
+  }
+
+  function brToIso(value) {
+    const text = String(value || "").trim();
+    const br = text.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+    if (br) return `${br[3]}-${br[2]}-${br[1]}`;
+    return text;
+  }
+
+  async function loadSpecs() {
+    const cards = document.querySelectorAll(".item-card");
+    for (const card of cards) {
+      if (card.querySelector(".req-list")) continue;
+      const number = String(card.dataset.item || "");
+      const line = (window.__apexLines || []).find((row, idx) => {
+        const id = Number(row.item_number) > 0 ? Number(row.item_number) : idx + 1;
+        return String(id) === number;
+      });
+      const description = line && (line.official_description || "");
+      if (!description) continue;
+      const response = await fetch("/api/spec-check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ description }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      const requirements = payload.requirements || [];
+      const box = document.createElement("div");
+      box.className = "req-list";
+      if (!payload.equipment || !requirements.length) {
+        box.hidden = true;
+        card.appendChild(box);
+        continue;
+      }
+      const rows = requirements
+        .map(
+          (req) => `<label class="req-row">
+            <input type="checkbox" class="req-ack" data-req="${escapeHtml(req.id)}">
+            <input class="req-label" data-req="${escapeHtml(req.id)}" value="${escapeHtml(req.label)}">
+          </label>`
+        )
+        .join("");
+      box.innerHTML = `<p class="muted">Requisitos do edital. A cotação só entra na margem com marca/modelo e com cada item confirmado.</p>${rows}<p class="req-summary">${escapeHtml(payload.summary || "")}</p>`;
+      card.appendChild(box);
+    }
   }
 
   function parseMoneyInput(value) {
@@ -760,16 +813,21 @@
               const rawQ = src.query_string || src.product_key || "";
               const q = cleanMarketQuery(rawQ);
               const href = src.url || rebuildMarketSearchUrl(store, q) || "#";
+              const note = String(src.note || "");
+              const blocked = /nenhum produto compat/i.test(note);
               const priced =
+                !blocked &&
                 src.unit_price_estimate != null &&
                 Number(src.unit_price_estimate) > 0;
               const price = money(src.unit_price_estimate);
+              const label = blocked ? "Nenhum produto compatível encontrado" : "Menor preço encontrado";
+              const linkText = blocked ? "Abrir a busca para conferir" : `Ver oferta na ${store}`;
               return `<li>
-            <span class="src-meta">Menor preço encontrado${
+            <span class="src-meta">${escapeHtml(label)}${
               priced ? `: ${escapeHtml(price)}` : ""
             }</span>
-            <a class="market-search-link" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">Ver oferta na ${escapeHtml(store)}</a>
-            <span class="src-meta muted">${escapeHtml(q || "SKU")}</span>
+            <a class="market-search-link" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(linkText)}</a>
+            <span class="src-meta muted">${escapeHtml(blocked ? note : q || "SKU")}</span>
           </li>`;
             })
             .join("")
@@ -1392,17 +1450,43 @@
       event.preventDefault();
       const control = noticeControl();
       const status = document.getElementById("quote-status");
+      const itemNumber = Number(document.getElementById("quote-item").value || 1);
+      const brand = document.getElementById("quote-brand").value.trim();
+      const card = document.querySelector(`.item-card[data-item="${itemNumber}"]`);
+      const boxes = card ? [...card.querySelectorAll(".req-ack")] : [];
+      const checklist = card
+        ? [...card.querySelectorAll(".req-label")].map((input) => ({
+            id: input.dataset.req,
+            label: input.value,
+          }))
+        : [];
+      if (!brand || /^(a definir|conforme o edital)/i.test(brand)) {
+        if (status) {
+          status.hidden = false;
+          status.textContent = "Informe a marca e o modelo. Placeholder não entra na proposta.";
+        }
+        return;
+      }
+      if (boxes.length && boxes.some((box) => !box.checked)) {
+        if (status) {
+          status.hidden = false;
+          status.textContent = "Confirme cada requisito do edital antes de salvar a cotação.";
+        }
+        return;
+      }
       const response = await fetch("/api/supplier-quotes", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           control_number: control,
-          item_number: Number(document.getElementById("quote-item").value || 1),
+          item_number: itemNumber,
           supplier_id: Number(document.getElementById("quote-supplier-id").value || 0),
           supplier_name: document.getElementById("quote-supplier").value,
-          brand_model: document.getElementById("quote-brand").value,
+          brand_model: brand,
           unit_cost: document.getElementById("quote-unit").value,
           freight: document.getElementById("quote-freight").value,
+          requirements_ack: boxes.map((box) => box.dataset.req),
+          checklist,
         }),
       });
       const payload = await response.json().catch(() => ({}));
@@ -1440,10 +1524,10 @@
         body: JSON.stringify({
           control_number: control,
           stage: "analise_edital",
-          proposal_deadline: document.getElementById("deadline-proposal").value,
-          session_date: document.getElementById("deadline-session").value,
-          delivery_deadline: document.getElementById("deadline-delivery").value,
-          expected_payment: document.getElementById("deadline-payment").value,
+          proposal_deadline: brToIso(document.getElementById("deadline-proposal").value),
+          session_date: brToIso(document.getElementById("deadline-session").value),
+          delivery_deadline: brToIso(document.getElementById("deadline-delivery").value),
+          expected_payment: brToIso(document.getElementById("deadline-payment").value),
         }),
       });
       const status = document.getElementById("deadline-status");
@@ -1473,7 +1557,7 @@
     };
     Object.entries(fields).forEach(([id, key]) => {
       const input = document.getElementById(id);
-      if (input && card[key]) input.value = String(card[key]).slice(0, 10);
+      if (input && card[key]) input.value = isoToBr(String(card[key]).slice(0, 10));
     });
   }
 

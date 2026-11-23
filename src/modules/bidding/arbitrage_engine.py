@@ -367,15 +367,24 @@ def isolate_official_items(
         # Quantidade inteira para painel; preserva fracionária no custo.
         qty = int(qty_dec) if qty_dec == qty_dec.to_integral_value() else max(1, int(qty_dec))
         body = item.description or item.short_label
+        from src.modules.bidding.spec_match import (
+            is_equipment_spec,
+            parse_requirements,
+            query_from_requirements,
+        )
+
+        requirements = parse_requirements(body)
+        strict_spec = is_equipment_spec(requirements)
+        spec_query = query_from_requirements(requirements) if strict_spec else ""
         quote = None
         attrs = extract_product_attributes(body)
         market_unit: Decimal | None = None
         if not skip_market_quotes:
             quote = resolve_market_quote(body, grok_client=grok_client)
             market_unit = quote.unit_price if quote else None
-            if market_unit is None and attrs is not None:
+            if market_unit is None and attrs is not None and not strict_spec:
                 market_unit = unit_cost_for_family(attrs.product_family)
-            if market_unit is None:
+            if market_unit is None and not strict_spec:
                 LOGGER.info(
                     "arbitrage.market_quote_miss item=%s query=%s",
                     item.item_number,
@@ -414,7 +423,8 @@ def isolate_official_items(
         else:
             margin = compute_item_margin_pct(est_line, market_line)
         query = (
-            (quote.query_string if quote else "")
+            spec_query
+            or (quote.query_string if quote else "")
             or product_search_query(body)
             or item.short_label
             or body[:80]
@@ -423,6 +433,8 @@ def isolate_official_items(
         note = _line_note(
             est_line=est_line, market_line=market_line, cost_basis=cost_basis
         )
+        if strict_spec and quote is not None and "compat" in (quote.note or "").casefold():
+            note = quote.note
         secret = bool(getattr(item, "budget_secret", False))
         if secret:
             est_unit = None

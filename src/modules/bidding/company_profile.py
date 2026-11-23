@@ -190,6 +190,8 @@ class SupplierQuoteRow(Base):
     unit_cost: Mapped[str] = mapped_column(String(32), default="")
     freight: Mapped[str] = mapped_column(String(32), default="0")
     brand_model: Mapped[str] = mapped_column(Text, default="")
+    requirements_ack: Mapped[str] = mapped_column(Text, default="[]")
+    checklist_json: Mapped[str] = mapped_column(Text, default="[]")
     note: Mapped[str] = mapped_column(Text, default="")
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -248,6 +250,20 @@ def _ensure_quote_supplier_column(engine) -> None:
                     text(
                         "ALTER TABLE supplier_quotes "
                         "ADD COLUMN brand_model TEXT NOT NULL DEFAULT ''"
+                    )
+                )
+            if cols and "requirements_ack" not in cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE supplier_quotes "
+                        "ADD COLUMN requirements_ack TEXT NOT NULL DEFAULT '[]'"
+                    )
+                )
+            if cols and "checklist_json" not in cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE supplier_quotes "
+                        "ADD COLUMN checklist_json TEXT NOT NULL DEFAULT '[]'"
                     )
                 )
     except Exception:
@@ -547,6 +563,10 @@ def save_supplier_quote(payload: dict[str, Any], db_path: str | None = None) -> 
     note = str(payload.get("note") or "").strip()
     brand_model = str(payload.get("brand_model") or "").strip()
     supplier_id = int(payload.get("supplier_id") or 0)
+    ack = payload.get("requirements_ack") if isinstance(payload.get("requirements_ack"), list) else []
+    checklist = payload.get("checklist") if isinstance(payload.get("checklist"), list) else []
+    ack_json = json.dumps([str(item) for item in ack], ensure_ascii=False)
+    checklist_json = json.dumps(checklist, ensure_ascii=False)
     with _session(db_path) as session:
         row = SupplierQuoteRow(
             profile_id=pid,
@@ -557,6 +577,8 @@ def save_supplier_quote(payload: dict[str, Any], db_path: str | None = None) -> 
             unit_cost=unit,
             freight=freight,
             brand_model=brand_model,
+            requirements_ack=ack_json,
+            checklist_json=checklist_json,
             note=note,
             updated_at=datetime.now(BRASILIA),
         )
@@ -580,19 +602,41 @@ def _quote_dict(row: SupplierQuoteRow) -> dict[str, Any]:
         "unit_cost": row.unit_cost,
         "freight": row.freight or "0.00",
         "brand_model": getattr(row, "brand_model", "") or "",
+        "requirements_ack": _json_list(getattr(row, "requirements_ack", "") or ""),
+        "checklist": _json_list(getattr(row, "checklist_json", "") or ""),
         "note": row.note or "",
     }
+
+
+def _json_list(raw: str) -> list:
+    try:
+        payload = json.loads(raw or "[]")
+    except (TypeError, ValueError):
+        return []
+    return payload if isinstance(payload, list) else []
 
 
 def best_quotes_for_margin(
     control_number: str,
     *,
     db_path: str | None = None,
+    descriptions: dict[int, str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Uma cotação por item: a de menor custo unitário + frete."""
+    """Uma cotação por item: a de menor custo unitário + frete.
+
+    Com o texto do item, cotação de equipamento sem marca ou sem
+    confirmação de cada requisito fica de fora.
+    """
+    from src.modules.bidding.spec_match import parse_requirements, quote_counts_for_margin
+
     history = list_supplier_quotes(control_number, db_path=db_path)
     best: dict[int, tuple[Decimal, dict[str, Any]]] = {}
     for row in history:
+        number = int(row.get("item_number") or 0)
+        if descriptions is not None:
+            requirements = parse_requirements(descriptions.get(number) or "")
+            if not quote_counts_for_margin(row, requirements):
+                continue
         try:
             score = Decimal(str(row["unit_cost"])) + Decimal(str(row.get("freight") or "0"))
         except Exception:

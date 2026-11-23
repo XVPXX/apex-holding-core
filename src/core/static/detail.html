@@ -82,7 +82,7 @@
           </div>
           <div class="arb-accordion" id="arb-lines" role="list"></div>
           <details class="arb-sources-block" id="arb-sources-wrap">
-            <summary>Menor preço encontrado (1 link por item)</summary>
+            <summary>Menor preço encontrado só quando o produto é compatível</summary>
             <ul class="arb-sources" id="arb-sources"></ul>
             <p class="arb-disclaimer">
               Busca ampliada. Exibe a melhor oferta de referência por item.
@@ -96,10 +96,10 @@
         <ul id="edital-files" class="doc-list"></ul>
         <h3>Prazos da disputa</h3>
         <form id="deadline-form" class="supplier-form">
-          <label>Prazo da proposta <input id="deadline-proposal" type="date"></label>
-          <label>Sessão <input id="deadline-session" type="date"></label>
-          <label>Entrega <input id="deadline-delivery" type="date"></label>
-          <label>Pagamento previsto <input id="deadline-payment" type="date"></label>
+          <label>Prazo da proposta <input id="deadline-proposal" type="text" inputmode="numeric" placeholder="DD/MM/AAAA" maxlength="10"></label>
+          <label>Sessão <input id="deadline-session" type="text" inputmode="numeric" placeholder="DD/MM/AAAA" maxlength="10"></label>
+          <label>Entrega <input id="deadline-delivery" type="text" inputmode="numeric" placeholder="DD/MM/AAAA" maxlength="10"></label>
+          <label>Pagamento previsto <input id="deadline-payment" type="text" inputmode="numeric" placeholder="DD/MM/AAAA" maxlength="10"></label>
           <button type="submit" class="row-cta secondary">Salvar prazos</button>
         </form>
         <p id="deadline-status" class="muted" hidden></p>

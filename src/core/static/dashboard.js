@@ -1886,6 +1886,13 @@
     setSummary(`${Object.keys(map).length} no pipeline`);
   }
 
+  function brDateToIso(value) {
+    const text = String(value || "").trim();
+    const br = text.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+    if (br) return `${br[3]}-${br[2]}-${br[1]}`;
+    return text;
+  }
+
   function formatBrDateTime(value) {
     if (!value) return "";
     const text = String(value).trim();
@@ -2110,7 +2117,7 @@
         (doc) => `<form class="compliance-row" data-code="${escapeHtml(doc.code)}">
           <strong>${escapeHtml(doc.label)}</strong>
           <span class="badge">${escapeHtml(doc.status === "expired" ? "vencido" : doc.status === "soon" ? "vence em breve" : doc.status === "ok" ? "em dia" : "faltando")}</span>
-          <label>Validade <input type="date" name="expires_on" value="${escapeHtml(doc.expires_on || "")}"></label>
+          <label>Validade <input name="expires_on" type="text" inputmode="numeric" placeholder="DD/MM/AAAA" maxlength="10" value="${escapeHtml(formatBrDateTime(doc.expires_on || ""))}"></label>
           <label>Arquivo <input name="file" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp"></label>
           ${doc.file_ref ? `<a href="/api/compliance/file?code=${encodeURIComponent(doc.code)}">Arquivo enviado</a>` : `<span class="muted">Nenhum arquivo enviado</span>`}
           <button type="submit" class="row-cta secondary">Salvar</button>
@@ -2126,7 +2133,7 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             code: form.dataset.code,
-            expires_on: data.get("expires_on"),
+            expires_on: brDateToIso(data.get("expires_on")),
           }),
         });
         const file = data.get("file");

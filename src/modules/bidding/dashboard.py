@@ -875,12 +875,30 @@ def _supplier_context(
         )
 
         profile = load_active_profile()
-        quotes = best_quotes_for_margin(control_number)
+        quotes = best_quotes_for_margin(
+            control_number,
+            descriptions=_item_descriptions(control_number),
+        )
         regime = str(profile.get("tax_regime") or "mei")
         tax = Decimal(str(profile.get("tax_percent") or "0"))
         return (quotes or None), tax, regime
     except Exception:
         return None, None, None
+
+
+def _item_descriptions(control_number: str) -> dict[int, str]:
+    dossier = _safe_dossier(_default_db_cache(), control_number)
+    found: dict[int, str] = {}
+    for row in (dossier or {}).get("official_items") or []:
+        if not isinstance(row, dict):
+            continue
+        try:
+            number = int(row.get("item_number") or 0)
+        except (TypeError, ValueError):
+            number = 0
+        if number > 0:
+            found[number] = str(row.get("description") or "")
+    return found
 
 
 def _safe_dossier(

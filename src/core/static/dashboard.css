@@ -331,6 +331,9 @@ th { font-size: var(--text-xs); text-transform: uppercase; letter-spacing: 0.04e
 .spec-clamp { margin: 4px 0 0; color: var(--ink); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; }
 .spec-clamp.is-open { display: block; -webkit-line-clamp: unset; }
 .sale-brand-label, .sale-hint { font-size: var(--text-sm); }
+.req-list { margin-top: 8px; display: grid; gap: 6px; }
+.req-row { display: flex; gap: 8px; align-items: center; font-size: var(--text-sm); }
+.req-label { flex: 1; }
 .sale-price, .sale-brand { width: 100%; }
 .offer-links { display: flex; flex-wrap: wrap; gap: 8px; }
 .arb-item { border: 1px solid var(--line); border-radius: 10px; background: #fff; }

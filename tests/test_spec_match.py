@@ -113,6 +113,57 @@ class SpecMatchTests(unittest.TestCase):
         )
         self.assertTrue(quote_counts_for_margin({"unit_cost": "10"}, parse_requirements("SSD 500GB NVMe M.2")))
 
+    def test_equipment_spec_is_not_priced_as_a_generic_catalog_item(self) -> None:
+        from src.modules.bidding.market_pricing import resolve_market_quote
+
+        desktop = resolve_market_quote(self.desktop)
+        notebook = resolve_market_quote(self.notebook)
+        assert desktop is not None and notebook is not None
+        self.assertIsNone(desktop.unit_price)
+        self.assertIsNone(notebook.unit_price)
+        self.assertNotIn("sata", desktop.query_string.casefold())
+        self.assertNotIn("2.5", desktop.query_string)
+        self.assertIn("Nenhum produto compatível encontrado", desktop.note)
+        self.assertIn("Nenhum produto compatível encontrado", notebook.note)
+        ssd = resolve_market_quote("SSD 500GB NVMe M.2")
+        assert ssd is not None
+        self.assertIsNotNone(ssd.unit_price)
+
+    def test_unconfirmed_quote_does_not_feed_the_margin(self) -> None:
+        import tempfile
+
+        from src.modules.bidding.company_profile import best_quotes_for_margin, save_supplier_quote
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "quotes.sqlite3")
+            save_supplier_quote(
+                {
+                    "control_number": "MURIAE",
+                    "item_number": 1,
+                    "supplier_name": "Loja",
+                    "brand_model": "Dell OptiPlex",
+                    "unit_cost": "9000",
+                    "requirements_ack": [],
+                },
+                path,
+            )
+            blocked = best_quotes_for_margin("MURIAE", db_path=path, descriptions={1: self.desktop})
+            self.assertEqual(blocked, [])
+            save_supplier_quote(
+                {
+                    "control_number": "MURIAE",
+                    "item_number": 1,
+                    "supplier_name": "Loja",
+                    "brand_model": "Dell OptiPlex",
+                    "unit_cost": "9100",
+                    "requirements_ack": [item.id for item in self.desktop_reqs],
+                },
+                path,
+            )
+            ready = best_quotes_for_margin("MURIAE", db_path=path, descriptions={1: self.desktop})
+            self.assertEqual(len(ready), 1)
+            self.assertEqual(ready[0]["unit_cost"], "9100.00")
+
     def test_grok_adds_a_requirement_only_when_the_key_exists(self) -> None:
         class _Client:
             def complete(self, prompt: str, **kwargs: object) -> object:

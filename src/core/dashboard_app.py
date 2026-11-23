@@ -246,6 +246,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if path == "/api/supplier-quotes":
                 self._handle_supplier_quote_save()
                 return
+            if path == "/api/spec-check":
+                self._handle_spec_check()
+                return
             if path == "/api/suppliers":
                 self._handle_supplier_save()
                 return
@@ -403,6 +406,56 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 "items": history,
                 "best": best,
                 "docs": notice_doc_block(),
+            }
+        )
+
+    def _handle_spec_check(self) -> None:
+        from src.modules.bidding.spec_match import (
+            choose_compatible_price,
+            evaluate_offer,
+            gap_note,
+            is_equipment_spec,
+            parse_requirements,
+            query_from_requirements,
+            requirements_as_dicts,
+        )
+
+        payload = self._read_json_body()
+        description = str(payload.get("description") or "")
+        grok = None
+        if (os.getenv("XAI_API_KEY") or "").strip():
+            try:
+                grok = self._build_grok()
+            except Exception:
+                grok = None
+        requirements = parse_requirements(description, grok_client=grok)
+        raw_candidates = payload.get("candidates") if isinstance(payload.get("candidates"), list) else []
+        verdicts = []
+        for candidate in raw_candidates:
+            if not isinstance(candidate, dict):
+                continue
+            body = " ".join(
+                str(candidate.get(key) or "") for key in ("title", "specs", "snippet")
+            )
+            verdict = evaluate_offer(body, requirements)
+            verdict["title"] = str(candidate.get("title") or "")
+            verdicts.append(verdict)
+        winner, note = (
+            choose_compatible_price(raw_candidates, requirements)
+            if raw_candidates
+            else (None, gap_note(requirements, []))
+        )
+        if not is_equipment_spec(requirements):
+            note = ""
+        self._send_json(
+            {
+                "ok": True,
+                "equipment": is_equipment_spec(requirements),
+                "requirements": requirements_as_dicts(requirements),
+                "query": query_from_requirements(requirements) if is_equipment_spec(requirements) else "",
+                "candidates": verdicts,
+                "summary": note,
+                "compatible_price": None if winner is None else winner.get("price"),
             }
         )
 

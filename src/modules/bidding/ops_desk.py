@@ -519,7 +519,13 @@ def _notice_bundle(control_number: str, db_path: str | None):
     profile = load_active_profile(db_path)
     official = _proposal_items(cache, key)
     sheet = get_offer_sheet(key, db_path)
-    quotes = {int(row["item_number"]): row for row in best_quotes_for_margin(key, db_path=db_path)}
+    descriptions = {
+        number: str(row.get("description") or "") for number, row in official.items()
+    }
+    quotes = {
+        int(row["item_number"]): row
+        for row in best_quotes_for_margin(key, db_path=db_path, descriptions=descriptions)
+    }
     return key, cache, notice, profile, official, sheet, quotes
 
 

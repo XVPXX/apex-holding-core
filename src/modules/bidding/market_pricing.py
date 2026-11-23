@@ -450,6 +450,12 @@ def resolve_market_quote(
     Aceita descrição oficial longa do PNCP (ex. cartão 128GB, lente 50mm).
     Sempre sanitiza CATMAT antes da busca (nome comercial limpo).
     """
+    from src.modules.bidding.spec_match import is_equipment_spec, parse_requirements
+
+    requirements = parse_requirements(item_text, grok_client=grok_client)
+    if is_equipment_spec(requirements):
+        return _quote_for_equipment(requirements)
+
     cleaned = sanitize_commercial_query(item_text)
     query = product_search_query(item_text)
     if not query:
@@ -517,6 +523,75 @@ def resolve_market_quote(
         live_scrape=live or _web_pricing_enabled(),
         note=" ".join(note_bits),
     )
+
+
+def _quote_for_equipment(requirements: list) -> MarketPriceQuote:
+    """Só um candidato que passa em todos os requisitos vira preço."""
+    from src.modules.bidding.spec_match import (
+        choose_compatible_price,
+        gap_note,
+        query_from_requirements,
+    )
+
+    query = query_from_requirements(requirements)
+    candidates = _shopping_candidates(query) if _web_pricing_enabled() else []
+    winner, note = choose_compatible_price(candidates, requirements)
+    price: Decimal | None = None
+    source: PricingSource = "search_url"
+    if winner is not None:
+        price = Decimal(str(winner.get("price"))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        source = "web"
+        title = str(winner.get("title") or query)
+        note = f"Oferta compatível: {title}."
+    elif not note:
+        note = gap_note(requirements, [])
+    links = build_search_links_for_query(query, unit_price=price)
+    if price is None:
+        links = tuple(link.model_copy(update={"note": note, "unit_price_estimate": None}) for link in links)
+    return MarketPriceQuote(
+        unit_price=price,
+        query_string=query,
+        sources=links,
+        source=source,
+        live_scrape=source == "web",
+        note=note,
+    )
+
+
+def _shopping_candidates(query: str) -> list[dict[str, object]]:
+    """Ofertas do Google Shopping via Serper. Sem chave, não há o que conferir."""
+    api_key = (os.getenv("SERPER_API_KEY") or "").strip()
+    if not api_key:
+        return []
+    import requests
+
+    try:
+        response = requests.post(
+            _SERPER_SHOPPING_URL,
+            headers={"X-API-KEY": api_key, "Content-Type": "application/json"},
+            json={"q": query, "gl": "br", "hl": "pt-br", "num": 10},
+            timeout=12,
+        )
+        if response.status_code >= 400:
+            return []
+        payload = response.json()
+    except Exception as exc:  # noqa: BLE001
+        LOGGER.info("market_pricing.shopping_candidates_failed error=%s", exc)
+        return []
+    found: list[dict[str, object]] = []
+    for row in payload.get("shopping") or []:
+        if not isinstance(row, dict):
+            continue
+        price = _parse_brl_price(row.get("price") or row.get("extracted_price") or row.get("priceStr"))
+        found.append(
+            {
+                "title": str(row.get("title") or ""),
+                "specs": str(row.get("snippet") or row.get("source") or ""),
+                "price": price,
+                "link": str(row.get("link") or ""),
+            }
+        )
+    return found
 
 
 def _web_pricing_enabled() -> bool:
