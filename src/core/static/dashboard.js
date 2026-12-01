@@ -8,8 +8,10 @@
   const MARGINS_KEY = "apex.dashboard.margins";
   const INTERESTS_KEY = "apex.dashboard.interestChips";
   const CAPITAL_KEY = "apex.dashboard.capitalFilter";
+  const HOME_UF_KEY = "apex.dashboard.homeUf";
   const MG_STATIC_PATH = "/static/data/mg-municipalities.json";
   const UF_CHUNK_PATH = "/static/data/uf_municipalities";
+  const MUNI_SUGGEST_LIMIT = 18;
 
   /** @type {Set<string>} */
   let favCache = new Set();
@@ -91,7 +93,7 @@
     uf: document.getElementById("uf"),
     municipality: document.getElementById("municipality"),
     municipalitySuggest: document.getElementById("municipality-suggest"),
-    municipalityDatalist: document.getElementById("municipality-datalist"),
+    municipalityDatalist: null,
     dataInicial: document.getElementById("data_inicial"),
     dataFinal: document.getElementById("data_final"),
     status: document.getElementById("status"),
@@ -152,6 +154,7 @@
     capitalChips: document.getElementById("capital-chips"),
     capitalCustomWrap: document.getElementById("capital-custom-wrap"),
     capitalCustomMax: document.getElementById("capital-custom-max"),
+    homeUf: document.getElementById("home-uf"),
     muniStatus: document.getElementById("muni-status"),
     radarStatus: document.getElementById("radar-status"),
     radarError: document.getElementById("radar-error"),
@@ -601,14 +604,9 @@
     muniSuggestIndex = -1;
   }
 
-  function fillMunicipalityDatalist(names) {
-    if (!els.municipalityDatalist) return;
-    // Keep a generous datalist so native autocomplete covers major cities
-    // (MG alone has 853; capping at 200 hid mid-alphabet names in some browsers).
-    const capped = (names || []).slice(0, 900);
-    els.municipalityDatalist.innerHTML = capped
-      .map((name) => `<option value="${escapeHtml(name)}"></option>`)
-      .join("");
+  function fillMunicipalityDatalist(_names) {
+    // Native <datalist> removed — it painted a white column outside the layout.
+    // Autocomplete uses only #municipality-suggest (custom popover).
   }
 
   function setMunicipalityStatus(uf, count) {
@@ -625,9 +623,9 @@
     }
     els.muniStatus.hidden = false;
     els.muniStatus.textContent =
-      count >= 853 && code === "MG"
-        ? `${count} municípios de MG carregados — digite para filtrar (ex.: Belo Horizonte)`
-        : `${count} municípios de ${code} carregados — digite para filtrar`;
+      code === "MG"
+        ? `${count} municípios de MG — digite para filtrar`
+        : `${count} municípios de ${code} — digite para filtrar`;
     if (els.municipality) {
       els.municipality.placeholder =
         code === "MG"
@@ -643,20 +641,17 @@
     if (uf === "MG") {
       const mg = await loadMgMunicipalities();
       lastMunicipalities = mg;
-      fillMunicipalityDatalist(mg);
       setMunicipalityStatus("MG", mg.length);
       return;
     }
     if (uf) {
       const names = await loadMunicipalitiesForUf(uf);
       lastMunicipalities = names;
-      fillMunicipalityDatalist(names);
       setMunicipalityStatus(uf, names.length);
       return;
     }
     const cities = Array.isArray(list) ? list : lastMunicipalities;
     lastMunicipalities = cities;
-    fillMunicipalityDatalist(cities);
     setMunicipalityStatus("", 0);
   }
 
@@ -713,10 +708,9 @@
     if (uf) {
       pool = await loadMunicipalitiesForUf(uf);
       lastMunicipalities = pool;
-      fillMunicipalityDatalist(pool);
       setMunicipalityStatus(uf, pool.length);
     }
-    const matches = filterCityNames(pool, query, 12);
+    const matches = filterCityNames(pool, query, MUNI_SUGGEST_LIMIT);
     // With a UF selected, always surface matches (or empty-state) so the
     // autocomplete visibly refreshes after UF change — not only after typing.
     if (!uf && !query.trim() && !matches.length) {
@@ -1223,15 +1217,18 @@
       item.detail_path || `/bidding/${encodeURIComponent(control)}`;
     const starred = favs.has(control);
     const inPipe = isInPipeline(control);
-    const open = `<a class="row-cta primary gold-interactive" href="${escapeHtml(path)}">Abrir edital</a>`;
+    // Stacked cluster: primary Abrir, secondary Favoritar / Pipeline.
+    // Short labels + title keep text readable in the narrow action column.
+    const open = `<a class="row-cta primary gold-interactive" href="${escapeHtml(path)}" title="Abrir edital"><span class="cta-label">Abrir edital</span></a>`;
     if (variant === "favorites") {
       const send = inPipe
-        ? `<button type="button" class="row-cta secondary is-on" data-pipe-add="${escapeHtml(control)}" disabled>No Pipeline</button>`
-        : `<button type="button" class="row-cta secondary gold-interactive" data-pipe-add="${escapeHtml(control)}" title="Enviar à coluna Oportunidades">Enviar ao Pipeline</button>`;
+        ? `<button type="button" class="row-cta secondary is-on" data-pipe-add="${escapeHtml(control)}" disabled title="Já está no Pipeline"><span class="cta-ico" aria-hidden="true">▤</span><span class="cta-label">No Pipeline</span></button>`
+        : `<button type="button" class="row-cta secondary gold-interactive" data-pipe-add="${escapeHtml(control)}" title="Enviar à coluna Oportunidades"><span class="cta-ico" aria-hidden="true">▤</span><span class="cta-label">Pipeline</span></button>`;
       return `${open}${send}`;
     }
-    const favLabel = starred ? "Favoritada" : "Favoritar";
-    const fav = `<button type="button" class="row-cta secondary${starred ? " is-on" : ""}" data-fav="${escapeHtml(control)}" aria-pressed="${starred ? "true" : "false"}" title="${starred ? "Remover das Favoritas" : "Adicionar às Favoritas"}">${favLabel}</button>`;
+    const favTitle = starred ? "Remover das Favoritas" : "Adicionar às Favoritas";
+    const favLabel = starred ? "Favorita" : "Favoritar";
+    const fav = `<button type="button" class="row-cta secondary${starred ? " is-on" : ""}" data-fav="${escapeHtml(control)}" aria-pressed="${starred ? "true" : "false"}" title="${favTitle}"><span class="cta-ico" aria-hidden="true">${starred ? "★" : "☆"}</span><span class="cta-label">${favLabel}</span></button>`;
     return `${open}${fav}`;
   }
 
@@ -1447,14 +1444,45 @@
     return `até ${money(filter.max)}`;
   }
 
+  function readHomeUf() {
+    try {
+      const raw = (localStorage.getItem(HOME_UF_KEY) || "").trim().toUpperCase();
+      if (!raw || raw === "BR" || raw === "BRASIL") return "";
+      return BRAZIL_UFS.includes(raw) ? raw : "";
+    } catch {
+      return "";
+    }
+  }
+
+  function writeHomeUf(uf) {
+    const code = String(uf || "").trim().toUpperCase();
+    const next = BRAZIL_UFS.includes(code) ? code : "";
+    try {
+      if (next) localStorage.setItem(HOME_UF_KEY, next);
+      else localStorage.removeItem(HOME_UF_KEY);
+    } catch {
+      /* ignore */
+    }
+    if (els.homeUf) els.homeUf.value = next;
+    return next;
+  }
+
+  function syncHomeUfSelect() {
+    if (!els.homeUf) return;
+    els.homeUf.value = readHomeUf();
+  }
+
   async function loadHomeOverview() {
     syncInterestChips();
     syncCapitalChips();
+    syncHomeUfSelect();
     const interests = readInterests();
     const capital = readCapitalFilter();
+    const homeUf = readHomeUf();
     const params = new URLSearchParams();
     if (interests.length) params.set("interests", interests.join(","));
     if (capital.max != null) params.set("max_value", String(capital.max));
+    if (homeUf) params.set("uf", homeUf);
     const qs = params.toString() ? `?${params.toString()}` : "";
     try {
       const response = await fetch(`/api/cache/overview${qs}`);
@@ -1462,14 +1490,15 @@
       if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
       renderHomeExecutiveCards(payload);
       if (els.homeSync) els.homeSync.textContent = formatSync(payload.last_sync);
-      ensureMunicipalityOptions(payload.available_municipalities || []);
-      renderHomeHighlights(payload.highlights || [], interests, capital);
+      // Do not seed Radar município pool from home overview — UF prefs differ.
+      renderHomeHighlights(payload.highlights || [], interests, capital, homeUf);
       const relevant =
         payload.relevant_active_count != null
           ? payload.relevant_active_count
           : payload.active_count;
+      const ufBit = homeUf ? ` · UF ${homeUf}` : "";
       setSummary(
-        `${payload.total_count || 0} no cache · ${relevant || 0} relevantes`
+        `${payload.total_count || 0} no cache · ${relevant || 0} relevantes${ufBit}`
       );
     } catch (err) {
       renderHomeExecutiveCards({});
@@ -1480,7 +1509,7 @@
     }
   }
 
-  function renderHomeHighlights(rows, interests, capital) {
+  function renderHomeHighlights(rows, interests, capital, homeUf) {
     if (!els.homeHighlights) return;
     lastHighlights = Array.isArray(rows) ? rows.slice() : [];
     const favs = readFavorites();
@@ -1488,13 +1517,15 @@
       .map((k) => INTEREST_LABELS[k] || k)
       .filter(Boolean);
     const capLabel = capitalFilterLabel(capital || readCapitalFilter());
+    const ufLabel = (homeUf || readHomeUf() || "").trim().toUpperCase();
     if (els.homeHighlightsSub) {
       const bits = [];
       if (labels.length) bits.push(labels.join(" · "));
       if (capLabel) bits.push(capLabel);
+      if (ufLabel) bits.push(`UF ${ufLabel}`);
       els.homeHighlightsSub.textContent = bits.length
         ? `Filtrado por: ${bits.join(" · ")}`
-        : "Selecione interesses e teto de capital acima";
+        : "Selecione interesses, capital e UF acima (prefs sticky)";
     }
     if (!rows.length) {
       els.homeHighlights.innerHTML =
@@ -1528,13 +1559,14 @@
                 <p class="top-value">${escapeHtml(money(row.estimated_value))}</p>
               </div>
               <div class="top-actions">
-                <a href="${escapeHtml(path)}" class="row-cta primary gold-interactive">Abrir edital</a>
+                <a href="${escapeHtml(path)}" class="row-cta primary gold-interactive" title="Abrir edital"><span class="cta-label">Abrir edital</span></a>
                 <button
                   type="button"
                   class="row-cta secondary${starred ? " is-on" : ""}"
                   data-fav="${escapeHtml(control)}"
                   aria-pressed="${starred ? "true" : "false"}"
-                >${starred ? "Favoritada" : "Favoritar"}</button>
+                  title="${starred ? "Remover das Favoritas" : "Adicionar às Favoritas"}"
+                ><span class="cta-ico" aria-hidden="true">${starred ? "★" : "☆"}</span><span class="cta-label">${starred ? "Favorita" : "Favoritar"}</span></button>
               </div>
             </li>`;
           })
@@ -1843,7 +1875,12 @@
     if (btn.classList.contains("fav-btn")) {
       btn.textContent = on ? "★" : "☆";
     } else {
-      btn.textContent = on ? "Favoritada" : "Favoritar";
+      const ico = btn.querySelector(".cta-ico");
+      const label = btn.querySelector(".cta-label");
+      if (ico) ico.textContent = on ? "★" : "☆";
+      if (label) label.textContent = on ? "Favorita" : "Favoritar";
+      else btn.textContent = on ? "Favorita" : "Favoritar";
+      btn.title = on ? "Remover das Favoritas" : "Adicionar às Favoritas";
     }
     if (activeView === "favorites") renderFavorites();
     if (activeView === "home") loadHomeOverview();
@@ -1859,7 +1896,11 @@
     if (!control) return;
     addToPipeline(control, foundItem(control));
     btn.classList.add("is-on");
-    btn.textContent = "No Pipeline";
+    btn.disabled = true;
+    const label = btn.querySelector(".cta-label");
+    if (label) label.textContent = "No Pipeline";
+    else btn.textContent = "No Pipeline";
+    btn.title = "Já está no Pipeline";
     btn.disabled = true;
     if (activeView === "pipeline") renderPipeline();
     else if (activeView === "favorites") renderFavorites();
@@ -1923,17 +1964,17 @@
       }
       const names = await loadMunicipalitiesForUf(focusUf);
       lastMunicipalities = names;
-      fillMunicipalityDatalist(names);
       setMunicipalityStatus(focusUf, names.length);
       await ensureMunicipalityOptions(names);
-      // If the município field already has focus, open the refreshed list.
-      // Otherwise the status line + placeholder prove the UF→cities reload.
+      // Only open typeahead when focused — never dump the full UF list.
       if (els.municipality && document.activeElement === els.municipality) {
-        showMunicipalitySuggest(filterCityNames(names, "", 12));
+        const q = els.municipality.value || "";
+        showMunicipalitySuggest(
+          filterCityNames(names, q, MUNI_SUGGEST_LIMIT)
+        );
       }
     } else {
       lastMunicipalities = [];
-      fillMunicipalityDatalist([]);
       setMunicipalityStatus("", 0);
       await ensureMunicipalityOptions([]);
     }
@@ -1991,6 +2032,12 @@
         max: Number.isFinite(typed) && typed > 0 ? typed : null,
       });
       syncCapitalChips();
+      loadHomeOverview();
+    });
+  }
+  if (els.homeUf) {
+    els.homeUf.addEventListener("change", () => {
+      writeHomeUf(els.homeUf.value || "");
       loadHomeOverview();
     });
   }
@@ -2239,6 +2286,7 @@
   if (els.dataInicial) els.dataInicial.value = "";
   if (els.dataFinal) els.dataFinal.value = "";
   ensureUfSelect();
+  syncHomeUfSelect();
   ensureMunicipalityOptions([]);
   bootstrapServerState().finally(() => {
     setView("home");

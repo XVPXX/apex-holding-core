@@ -708,12 +708,13 @@ class BiddingDbCache:
         today: datetime | None = None,
         interests: Sequence[str] | None = None,
         max_value: Decimal | float | int | str | None = None,
+        uf: str | None = None,
     ) -> dict:
         """KPIs agregados do cache SQLite para o Dashboard home.
 
         Retorna counts, UFs distintas, soma de valor estimado, últimos sync e
-        destaques filtrados pelos interesses (chips) e teto de capital quando
-        informados.
+        destaques filtrados pelos interesses (chips), teto de capital e UF
+        sticky do home quando informados.
         """
         from src.modules.bidding.filters import fold_text, is_active
 
@@ -721,6 +722,9 @@ class BiddingDbCache:
         day = now.date() if hasattr(now, "date") else now
         interest_keys = _normalize_interest_keys(interests)
         cap = _optional_overview_max(max_value)
+        uf_code = (uf or "").strip().upper()
+        if uf_code in {"BR", "BRASIL", "ALL", "*"}:
+            uf_code = ""
         with self.session() as session:
             rows = list(session.scalars(select(CachedNoticeRow)).all())
             last_sync = session.scalar(select(func.max(CachedNoticeRow.updated_at)))
@@ -745,6 +749,12 @@ class BiddingDbCache:
             key=lambda name: name.casefold(),
         )
         active = [n for n in notices if is_active(n, today=day)]
+        if uf_code:
+            active = [
+                n
+                for n in active
+                if (n.uf or "").strip().upper() == uf_code
+            ]
         relevant = [
             n for n in active if _notice_within_capital(n, cap)
         ]
@@ -834,6 +844,7 @@ class BiddingDbCache:
             "propostas_pendentes_count": propostas_pendentes,
             "interests": list(interest_keys),
             "max_value": f"{cap:.2f}" if cap is not None else None,
+            "uf": uf_code or None,
             "cache_ttl_days": cache_ttl_days(),
         }
 

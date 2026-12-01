@@ -138,11 +138,12 @@
 
           <p class="home-sync muted" id="home-sync">Última sincronização: —</p>
 
-          <section class="home-prefs glass" aria-label="Preferências do Dashboard">
+          <section class="home-prefs glass" aria-label="Preferências persistentes do Dashboard">
             <header class="panel-subheader home-prefs-head">
-              <h2>Preferências</h2>
+              <h2>Preferências (persistentes)</h2>
               <p class="muted">
-                Interesses à esquerda · teto de capital à direita — filtram os destaques abaixo.
+                Configuração sticky do home — interesses, capital e UF ficam salvos neste
+                navegador até você mudar. Diferente dos filtros ad-hoc do Radar.
               </p>
             </header>
             <div class="home-prefs-grid">
@@ -201,6 +202,45 @@
                     placeholder="Ex.: 250000"
                     inputmode="decimal"
                   />
+                </label>
+              </div>
+              <div class="home-pref-block home-pref-uf" aria-label="UF persistente do home">
+                <header class="panel-subheader">
+                  <h2>UF / estado</h2>
+                  <p class="muted">Filtro geográfico sticky dos destaques e KPIs.</p>
+                </header>
+                <label class="home-uf-label" for="home-uf">
+                  <span class="sr-only">UF persistente</span>
+                  <select id="home-uf" aria-label="UF persistente do Dashboard">
+                    <option value="">Brasil (todas)</option>
+                    <option value="AC">AC</option>
+                    <option value="AL">AL</option>
+                    <option value="AP">AP</option>
+                    <option value="AM">AM</option>
+                    <option value="BA">BA</option>
+                    <option value="CE">CE</option>
+                    <option value="DF">DF</option>
+                    <option value="ES">ES</option>
+                    <option value="GO">GO</option>
+                    <option value="MA">MA</option>
+                    <option value="MT">MT</option>
+                    <option value="MS">MS</option>
+                    <option value="MG">MG</option>
+                    <option value="PA">PA</option>
+                    <option value="PB">PB</option>
+                    <option value="PR">PR</option>
+                    <option value="PE">PE</option>
+                    <option value="PI">PI</option>
+                    <option value="RJ">RJ</option>
+                    <option value="RN">RN</option>
+                    <option value="RS">RS</option>
+                    <option value="RO">RO</option>
+                    <option value="RR">RR</option>
+                    <option value="SC">SC</option>
+                    <option value="SP">SP</option>
+                    <option value="SE">SE</option>
+                    <option value="TO">TO</option>
+                  </select>
                 </label>
               </div>
             </div>
@@ -320,14 +360,15 @@
                 <input
                   id="municipality"
                   type="text"
-                  list="municipality-datalist"
                   placeholder="Selecione a UF, depois digite o município…"
                   autocomplete="off"
+                  spellcheck="false"
+                  role="combobox"
                   aria-autocomplete="list"
                   aria-controls="municipality-suggest"
                   aria-expanded="false"
+                  aria-haspopup="listbox"
                 />
-                <datalist id="municipality-datalist"></datalist>
                 <p class="muni-status muted" id="muni-status" aria-live="polite" hidden></p>
                 <ul
                   class="muni-suggest popover-menu"
