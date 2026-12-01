@@ -1,0 +1,22 @@
+[
+  {
+    "numeroItem": 1,
+    "descricao": "MICROCOMPUTADOR INTERMEDIARIO (SFF/ SMAIL FORM FACTOR) COM OFFICE HOME AND BUSINESS ATUAL OU SUPERIOR E WINDOWS 11 PRO\r",
+    "quantidade": 30.0,
+    "unidadeMedida": "UNIDADE (UN)",
+    "valorUnitarioEstimado": 11868.61,
+    "valorTotal": 356058.3,
+    "orcamentoSigiloso": false,
+    "materialOuServicoNome": "Material"
+  },
+  {
+    "numeroItem": 2,
+    "descricao": "NOTEBOOK DE ALTO DESEMPENHO (GAMER/WORKSTATION) COM PLACA DE VÍDEO DEDICADA -  OFFICE HOME AND BUSINESS ATUAL OU SUPERIOR E WINDOWS 11 PRO\r",
+    "quantidade": 1.0,
+    "unidadeMedida": "UNIDADE (UN)",
+    "valorUnitarioEstimado": 13937.26,
+    "valorTotal": 13937.26,
+    "orcamentoSigiloso": false,
+    "materialOuServicoNome": "Material"
+  }
+]

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from sqlalchemy import (
+    Boolean,
     DateTime,
     Numeric,
     String,
@@ -25,6 +26,7 @@ from sqlalchemy import (
     event,
     func,
     select,
+    text,
 )
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
@@ -44,69 +46,132 @@ CACHE_TTL_DAYS_ENV = "APEX_CACHE_TTL_DAYS"
 DEFAULT_CACHE_TTL_DAYS = 30
 DEFAULT_DB_RELATIVE = Path("var") / "bidding_cache.sqlite3"
 
-# Tokens dos chips do Radar → sinônimos para filtrar destaques do Dashboard.
+# Tokens dos chips do Radar → sinônimos **estritos** (forma folded / ASCII).
+# Evitar tokens curtos/ambiguos ("rede", "ti", "obra" solto).
 INTEREST_CATEGORY_KEYWORDS: dict[str, tuple[str, ...]] = {
     "tecnologia": (
+        "tecnologia da informacao",
+        "tecnologia da informação",
         "tecnologia",
-        " informatica",
-        "informática",
+        "informatica",
+        "equipamento de ti",
+        "equipamentos de ti",
+        "solucao de ti",
+        "servicos de ti",
+        "servico de ti",
+        "infraestrutura de ti",
         "notebook",
         "computador",
+        "desktop",
+        "all in one",
         "software",
-        "servidor",
+        "servidor de rede",
+        "servidores de rede",
+        "servidor de aplicacao",
+        "servidores de dados",
+        "workstation",
         "ssd",
-        "ti ",
-        " ti",
-        "rede",
-        "impressora",
         "nobreak",
-        "licenca",
-        "licença",
+        "impressora",
+        "monitor led",
+        "monitores",
+        "switch de rede",
+        "roteador",
+        "firewall",
+        "licenca de software",
+        "licenciamento de software",
+        "antivirus",
+        "antivírus",
+        "datacenter",
+        "microcomputador",
+        "periferico de informatica",
+        "equipamentos de informatica",
+        "equipamento de informatica",
+        "suprimentos de informatica",
     ),
     "obra": (
-        "obra",
-        "engenharia",
-        "construcao",
-        "construção",
-        "reforma",
+        "obras de engenharia",
+        "obra de engenharia",
+        "engenharia civil",
+        "construcao civil",
+        "reforma de edificio",
+        "reforma predial",
+        "pavimentacao",
         "paviment",
-        "edific",
+        "edificacao",
+        "reforma",
+        "construcao",
+        "obras",
+        "infraestrutura rodoviaria",
+        "recuperacao asfaltica",
+        "alvenaria",
+        "terraplenagem",
     ),
     "veiculo": (
         "veiculo",
-        "veículo",
         "autopeca",
-        "autopeça",
         "automovel",
-        "automóvel",
         "caminhao",
-        "caminhão",
-        "frota",
         "onibus",
-        "ônibus",
+        "frota veicular",
+        "aquisicao de veiculo",
+        "pecas automotivas",
     ),
     "saude": (
         "saude",
-        "saúde",
         "hospital",
         "medicamento",
-        "insumo",
-        "medico",
-        "médico",
-        "farmac",
-        "ambulator",
+        "insumo hospitalar",
+        "insumos hospitalares",
+        "material medico",
+        "farmacia",
+        "ambulatorio",
+        "equipamento medico",
+        "laboratorio clinico",
     ),
     "servicos": (
-        "servico",
-        "serviço",
-        "limpeza",
-        "vigilancia",
-        "vigilância",
-        "manutencao",
-        "manutenção",
-        "terceiriz",
+        "limpeza predial",
+        "limpeza e conservacao",
+        "vigilancia patrimonial",
+        "manutencao predial",
+        "terceirizacao de mao de obra",
+        "servico de limpeza",
+        "portaria",
+        "copeiragem",
+        "jardinagem",
     ),
 }
+
+# Quando o interesse é mercadoria/obra/saúde/TI, rejeitar concessões/imóveis.
+_INTEREST_PROPERTY_EXCLUSIONS: tuple[str, ...] = (
+    "concessao onerosa",
+    "concessao de uso",
+    "concessao de espaco",
+    "concessao",
+    "permissao de uso",
+    "cessao de uso",
+    "locacao de imovel",
+    "locacao de espaco",
+    "aluguel de imovel",
+    "aluguel de espaco",
+    "metros quadrados",
+    "metro quadrado",
+    "espaco fisico",
+    "espaco comercial",
+    "ponto comercial",
+    "box comercial",
+    "cafeteria",
+    "lanchonete",
+    "cantina",
+    "exploracao comercial",
+    "imovel comercial",
+    "area construida",
+)
+
+# Categorias em que concessão/imóvel NUNCA deve passar pelo chip.
+_INTERESTS_EXCLUDE_PROPERTY: frozenset[str] = frozenset(
+    {"tecnologia", "obra", "veiculo", "saude"}
+)
 
 _ENGINE_LOCK = threading.Lock()
 _ENGINES: dict[str, Engine] = {}
@@ -125,6 +190,7 @@ class CachedNoticeRow(Base):
     object_text: Mapped[str] = mapped_column(Text, default="")
     complementary_info: Mapped[str] = mapped_column(Text, default="")
     estimated_value: Mapped[Decimal | None] = mapped_column(Numeric(18, 2), nullable=True)
+    budget_secret: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     proposal_open_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     proposal_close_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
@@ -182,6 +248,44 @@ class PipelineCardRow(Base):
     detail_path: Mapped[str] = mapped_column(String(512), default="")
     meta_json: Mapped[str] = mapped_column(Text, default="{}")
     position: Mapped[int] = mapped_column(default=0)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(BRASILIA),
+    )
+
+
+class GrokAuditCacheRow(Base):
+    """Auditoria Grok (Margem & Riscos) cacheada por número de controle PNCP."""
+
+    __tablename__ = "bidding_grok_audits"
+
+    control_number: Mapped[str] = mapped_column(String(128), primary_key=True)
+    payload_json: Mapped[str] = mapped_column(Text, default="{}")
+    model_name: Mapped[str] = mapped_column(String(128), default="")
+    completion_id: Mapped[str] = mapped_column(String(256), default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(BRASILIA),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(BRASILIA),
+    )
+
+
+class EditalDossierRow(Base):
+    """Dossiê do Copiloto: PDF TR + itens + arbitragem (evita PNCP síncrono)."""
+
+    __tablename__ = "edital_dossiers"
+
+    control_number: Mapped[str] = mapped_column(String(128), primary_key=True)
+    pdf_text: Mapped[str] = mapped_column(Text, default="")
+    pdf_attachment_title: Mapped[str] = mapped_column(String(512), default="")
+    pdf_analyzed: Mapped[str] = mapped_column(String(8), default="0")
+    pdf_error: Mapped[str] = mapped_column(Text, default="")
+    official_items_json: Mapped[str] = mapped_column(Text, default="[]")
+    arbitration_json: Mapped[str] = mapped_column(Text, default="{}")
+    audit_json: Mapped[str] = mapped_column(Text, default="{}")
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(BRASILIA),
@@ -247,9 +351,37 @@ def get_engine(db_path: str | Path | None = None) -> Engine:
             )
             event.listen(engine, "connect", _enable_sqlite_wal)
             Base.metadata.create_all(engine)
+            _ensure_budget_secret_column(engine)
             _ENGINES[key] = engine
             LOGGER.info("db_cache.ready path=%s", key)
         return engine
+
+
+def _ensure_budget_secret_column(engine: Engine) -> None:
+    """Migração leve: adiciona ``budget_secret`` em DBs já existentes."""
+    try:
+        with engine.begin() as conn:
+            cols = {
+                str(row[1])
+                for row in conn.execute(text("PRAGMA table_info(bidding_notices)"))
+            }
+            if "budget_secret" not in cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE bidding_notices "
+                        "ADD COLUMN budget_secret BOOLEAN NOT NULL DEFAULT 0"
+                    )
+                )
+                # Legado: PNCP gravava 0.00 para orçamento sigiloso.
+                conn.execute(
+                    text(
+                        "UPDATE bidding_notices SET budget_secret = 1, "
+                        "estimated_value = NULL "
+                        "WHERE estimated_value IS NOT NULL AND estimated_value = 0"
+                    )
+                )
+    except Exception:  # pragma: no cover - best effort on exotic connections
+        LOGGER.debug("db_cache.budget_secret_migrate_failed", exc_info=True)
 
 
 def reset_engines() -> None:
@@ -329,7 +461,13 @@ class BiddingDbCache:
                     session.add(row)
                 row.object_text = notice.object_text or ""
                 row.complementary_info = notice.complementary_info or ""
-                row.estimated_value = notice.estimated_value
+                secret = bool(getattr(notice, "budget_secret", False))
+                value = notice.estimated_value
+                if secret or (value is not None and value == 0):
+                    secret = True
+                    value = None
+                row.estimated_value = value
+                row.budget_secret = secret
                 row.proposal_open_at = notice.proposal_open_at
                 row.proposal_close_at = notice.proposal_close_at
                 row.status_name = notice.status_name or ""
@@ -354,6 +492,176 @@ class BiddingDbCache:
             if row is None:
                 return None
             return _row_to_notice(row)
+
+    def get_grok_audit(self, control_number: str) -> dict[str, Any] | None:
+        """Retorna payload JSON da auditoria Grok cacheada (ou None)."""
+        key = (control_number or "").strip()
+        if not key:
+            return None
+        with self.session() as session:
+            row = session.get(GrokAuditCacheRow, key)
+            if row is None:
+                return None
+            try:
+                data = json.loads(row.payload_json or "{}")
+            except (TypeError, ValueError):
+                return None
+            if not isinstance(data, dict):
+                return None
+            data.setdefault("control_number", key)
+            data["cached"] = True
+            data["cache_updated_at"] = (
+                row.updated_at.isoformat() if row.updated_at else None
+            )
+            return data
+
+    def save_grok_audit(
+        self,
+        control_number: str,
+        payload: dict[str, Any],
+        *,
+        model_name: str = "",
+        completion_id: str = "",
+    ) -> bool:
+        """Persiste auditoria Grok por control_number (upsert)."""
+        key = (control_number or "").strip()
+        if not key or not isinstance(payload, dict):
+            return False
+        body = dict(payload)
+        body.pop("cached", None)
+        body.pop("cache_updated_at", None)
+        now = datetime.now(BRASILIA)
+        with self.session() as session:
+            row = session.get(GrokAuditCacheRow, key)
+            if row is None:
+                row = GrokAuditCacheRow(
+                    control_number=key,
+                    payload_json=_meta_dumps(body),
+                    model_name=(model_name or str(body.get("model") or ""))[:128],
+                    completion_id=(
+                        completion_id or str(body.get("completion_id") or "")
+                    )[:256],
+                    created_at=now,
+                    updated_at=now,
+                )
+                session.add(row)
+            else:
+                row.payload_json = _meta_dumps(body)
+                row.model_name = (model_name or str(body.get("model") or ""))[:128]
+                row.completion_id = (
+                    completion_id or str(body.get("completion_id") or "")
+                )[:256]
+                row.updated_at = now
+            session.commit()
+        return True
+
+    def save_official_items(
+        self, control_number: str, official_items: list[dict[str, Any]]
+    ) -> None:
+        """Grava só a lista oficial de itens, sem apagar PDF ou auditoria."""
+        key = (control_number or "").strip()
+        if not key or not official_items:
+            return
+        now = datetime.now(BRASILIA)
+        with self.session() as session:
+            row = session.get(EditalDossierRow, key)
+            if row is None:
+                row = EditalDossierRow(control_number=key)
+                session.add(row)
+            row.official_items_json = json.dumps(
+                official_items, ensure_ascii=False, default=str
+            )
+            row.updated_at = now
+            session.commit()
+
+    def count_grok_audits(self) -> int:
+        """Auditorias concluídas (ok=true). Falha de chave não entra no KPI."""
+        with self.session() as session:
+            rows = session.query(GrokAuditCacheRow).all()
+        total = 0
+        for row in rows:
+            try:
+                data = json.loads(row.payload_json or "{}")
+            except (TypeError, ValueError):
+                continue
+            if isinstance(data, dict) and data.get("ok") is True:
+                total += 1
+        return total
+
+    def save_edital_dossier(
+        self,
+        control_number: str,
+        *,
+        pdf_text: str = "",
+        pdf_attachment_title: str = "",
+        pdf_analyzed: bool = False,
+        pdf_error: str | None = None,
+        official_items: list[dict[str, Any]] | None = None,
+        arbitration: dict[str, Any] | None = None,
+        audit: dict[str, Any] | None = None,
+    ) -> None:
+        """Persiste dossiê do Copiloto para auditorias offline/locais."""
+        key = (control_number or "").strip()
+        if not key:
+            return
+        now = datetime.now(BRASILIA)
+        with self.session() as session:
+            row = session.get(EditalDossierRow, key)
+            if row is None:
+                row = EditalDossierRow(control_number=key)
+                session.add(row)
+            if pdf_text:
+                row.pdf_text = pdf_text
+            if pdf_attachment_title:
+                row.pdf_attachment_title = pdf_attachment_title
+            row.pdf_analyzed = "1" if pdf_analyzed else "0"
+            if pdf_error is not None:
+                row.pdf_error = pdf_error or ""
+            if official_items is not None:
+                row.official_items_json = json.dumps(
+                    official_items, ensure_ascii=False, default=str
+                )
+            if arbitration is not None:
+                row.arbitration_json = json.dumps(
+                    arbitration, ensure_ascii=False, default=str
+                )
+            if audit is not None:
+                row.audit_json = json.dumps(audit, ensure_ascii=False, default=str)
+            row.updated_at = now
+            session.commit()
+
+    def get_edital_dossier(self, control_number: str) -> dict[str, Any] | None:
+        """Lê dossiê local (PDF/itens/arbitragem) sem chamar o PNCP."""
+        key = (control_number or "").strip()
+        if not key:
+            return None
+        with self.session() as session:
+            row = session.get(EditalDossierRow, key)
+            if row is None:
+                return None
+            try:
+                items = json.loads(row.official_items_json or "[]")
+            except (TypeError, ValueError):
+                items = []
+            try:
+                arbitration = json.loads(row.arbitration_json or "{}")
+            except (TypeError, ValueError):
+                arbitration = {}
+            try:
+                audit = json.loads(row.audit_json or "{}")
+            except (TypeError, ValueError):
+                audit = {}
+            return {
+                "control_number": row.control_number,
+                "pdf_text": row.pdf_text or "",
+                "pdf_attachment_title": row.pdf_attachment_title or "",
+                "pdf_analyzed": (row.pdf_analyzed or "0") == "1",
+                "pdf_error": row.pdf_error or None,
+                "official_items": items if isinstance(items, list) else [],
+                "arbitration": arbitration if isinstance(arbitration, dict) else {},
+                "audit": audit if isinstance(audit, dict) else {},
+                "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+            }
 
     def list_all(self, *, limit: int | None = None) -> list[BiddingNotice]:
         with self.session() as session:
@@ -708,19 +1016,36 @@ class BiddingDbCache:
         today: datetime | None = None,
         interests: Sequence[str] | None = None,
         max_value: Decimal | float | int | str | None = None,
+        min_value: Decimal | float | int | str | None = None,
+        uf: str | None = None,
+        offer_kind: str | None = None,
+        modality: str | None = None,
     ) -> dict:
         """KPIs agregados do cache SQLite para o Dashboard home.
 
         Retorna counts, UFs distintas, soma de valor estimado, últimos sync e
-        destaques filtrados pelos interesses (chips) e teto de capital quando
-        informados.
+        destaques filtrados pelos interesses (chips), teto de capital e UF
+        sticky do home quando informados.
         """
+        from src.modules.bidding.dashboard import (
+            count_modalities,
+            count_offer_kinds,
+            matches_modality,
+            matches_offer_kind,
+            normalize_modality_filter,
+        )
         from src.modules.bidding.filters import fold_text, is_active
 
         now = today or datetime.now(BRASILIA)
         day = now.date() if hasattr(now, "date") else now
         interest_keys = _normalize_interest_keys(interests)
-        cap = _optional_overview_max(max_value)
+        cap_max = _optional_overview_max(max_value)
+        cap_min = _optional_overview_max(min_value)
+        kind = (offer_kind or "all").strip().casefold() or "all"
+        modality_slug = normalize_modality_filter(modality)
+        uf_code = (uf or "").strip().upper()
+        if uf_code in {"BR", "BRASIL", "ALL", "*"}:
+            uf_code = ""
         with self.session() as session:
             rows = list(session.scalars(select(CachedNoticeRow)).all())
             last_sync = session.scalar(select(func.max(CachedNoticeRow.updated_at)))
@@ -745,17 +1070,41 @@ class BiddingDbCache:
             key=lambda name: name.casefold(),
         )
         active = [n for n in notices if is_active(n, today=day)]
+        if uf_code:
+            active = [
+                n
+                for n in active
+                if (n.uf or "").strip().upper() == uf_code
+            ]
+        # Contagens honestas do pool ativo (antes de kind/modalidade/capital).
+        kind_counts = count_offer_kinds(active)
+        modality_counts = count_modalities(active)
         relevant = [
-            n for n in active if _notice_within_capital(n, cap)
+            n
+            for n in active
+            if _notice_within_capital(n, cap_max)
+            and _notice_above_min(n, cap_min)
+            and matches_offer_kind(n, kind)
+            and matches_modality(n, modality_slug)
         ]
         total = sum(
-            (n.estimated_value for n in notices if n.estimated_value is not None),
+            (
+                n.estimated_value
+                for n in notices
+                if n.estimated_value is not None and not getattr(n, "budget_secret", False)
+            ),
             Decimal("0"),
         )
         active_total = sum(
-            (n.estimated_value for n in relevant if n.estimated_value is not None),
+            (
+                n.estimated_value
+                for n in relevant
+                if n.estimated_value is not None and not getattr(n, "budget_secret", False)
+            ),
             Decimal("0"),
         )
+        secret_count = sum(1 for n in notices if getattr(n, "budget_secret", False))
+        secret_active = sum(1 for n in relevant if getattr(n, "budget_secret", False))
         tomorrow = day + timedelta(days=1)
         closing_today = 0
         closing_tomorrow = 0
@@ -776,16 +1125,16 @@ class BiddingDbCache:
             if stage == "proposta_enviada":
                 propostas_pendentes += 1
 
-        # Destaques: preferir matches dos interesses; senão top valor (c/ teto).
-        pool = relevant
+        # Destaques: com interesses selecionados, APENAS matches estritos
+        # (nunca cair no pool geral — evita concessão/imóvel sob chip TI).
         if interest_keys:
-            matched = [
+            pool = [
                 n
                 for n in relevant
-                if _notice_matches_interests(n, interest_keys, fold_text)
+                if notice_matches_interests(n, interest_keys)
             ]
-            if matched:
-                pool = matched
+        else:
+            pool = relevant
         ranked = sorted(
             pool,
             key=lambda n: (
@@ -800,8 +1149,11 @@ class BiddingDbCache:
                 "uf": n.uf,
                 "municipality": n.municipality,
                 "estimated_value": (
-                    f"{n.estimated_value:.2f}" if n.estimated_value is not None else None
+                    f"{n.estimated_value:.2f}"
+                    if n.estimated_value is not None and not getattr(n, "budget_secret", False)
+                    else None
                 ),
+                "budget_secret": bool(getattr(n, "budget_secret", False)),
                 "proposal_close_at": (
                     n.proposal_close_at.isoformat() if n.proposal_close_at else None
                 ),
@@ -809,8 +1161,7 @@ class BiddingDbCache:
                 "executive_summary": (n.object_text or "")[:120],
                 "detail_path": f"/bidding/{n.control_number}",
                 "interest_matched": bool(
-                    interest_keys
-                    and _notice_matches_interests(n, interest_keys, fold_text)
+                    interest_keys and notice_matches_interests(n, interest_keys)
                 ),
             }
             for n in ranked
@@ -825,6 +1176,8 @@ class BiddingDbCache:
             "available_municipalities": municipalities,
             "estimated_pipeline_value": f"{total:.2f}" if notices else "0.00",
             "active_pipeline_value": f"{active_total:.2f}" if relevant else "0.00",
+            "budget_secret_count": secret_count,
+            "budget_secret_active_count": secret_active,
             "last_sync": last_sync.isoformat() if last_sync else None,
             "highlights": highlights,
             "favorites_count": favorites_count,
@@ -832,8 +1185,15 @@ class BiddingDbCache:
             "closing_today_count": closing_today,
             "closing_tomorrow_count": closing_tomorrow,
             "propostas_pendentes_count": propostas_pendentes,
+            "grok_audit_count": self.count_grok_audits(),
             "interests": list(interest_keys),
-            "max_value": f"{cap:.2f}" if cap is not None else None,
+            "min_value": f"{cap_min:.2f}" if cap_min is not None else None,
+            "max_value": f"{cap_max:.2f}" if cap_max is not None else None,
+            "offer_kind": kind if kind in ("produto", "servico") else "all",
+            "modality": modality_slug,
+            "kind_counts": kind_counts,
+            "modality_counts": modality_counts,
+            "uf": uf_code or None,
             "cache_ttl_days": cache_ttl_days(),
         }
 
@@ -884,15 +1244,43 @@ def _notice_within_capital(notice: Any, cap: Decimal | None) -> bool:
         return False
 
 
+def _notice_above_min(notice: Any, floor: Decimal | None) -> bool:
+    if floor is None:
+        return True
+    value = getattr(notice, "estimated_value", None)
+    if value is None:
+        return False
+    try:
+        return Decimal(str(value)) >= floor
+    except Exception:
+        return False
+
+
 def _normalize_interest_keys(raw: Sequence[str] | None) -> tuple[str, ...]:
     """Normaliza chaves de interesse (chips) para o conjunto conhecido."""
     if not raw:
         return ()
+    aliases = {
+        "ti": "tecnologia",
+        "tic": "tecnologia",
+        "informatica": "tecnologia",
+        "informática": "tecnologia",
+        "obras": "obra",
+        "engenharia": "obra",
+        "veiculos": "veiculo",
+        "veículos": "veiculo",
+        "frota": "veiculo",
+        "saúde": "saude",
+        "serviços": "servicos",
+        "servico": "servicos",
+        "serviço": "servicos",
+    }
     seen: list[str] = []
     for part in raw:
         key = str(part or "").strip().casefold()
         if not key:
             continue
+        key = aliases.get(key, key)
         if key not in INTEREST_CATEGORY_KEYWORDS:
             continue
         if key not in seen:
@@ -900,31 +1288,56 @@ def _normalize_interest_keys(raw: Sequence[str] | None) -> tuple[str, ...]:
     return tuple(seen)
 
 
-def _notice_matches_interests(
+def notice_matches_interests(
     notice: BiddingNotice,
     interest_keys: Sequence[str],
-    fold_text,
 ) -> bool:
-    if not interest_keys:
+    """Validação estrita de interesse (OR entre chips; exclusões de imóvel/concessão).
+
+    Não usa nome do órgão (ruído). Exige sinônimo relevante no objeto/complemento.
+    """
+    from src.modules.bidding.filters import fold_text
+
+    keys = _normalize_interest_keys(interest_keys)
+    if not keys:
         return True
     hay = fold_text(
         " ".join(
             part
-            for part in (
-                notice.object_text or "",
-                notice.complementary_info or "",
-                notice.agency_name or "",
-            )
+            for part in (notice.object_text or "", notice.complementary_info or "")
             if part
         )
     )
-    for key in interest_keys:
+    if not hay:
+        return False
+    property_hit = any(ex in hay for ex in _INTEREST_PROPERTY_EXCLUSIONS)
+    for key in keys:
+        if key in _INTERESTS_EXCLUDE_PROPERTY and property_hit:
+            # Concessão/imóvel sob TI/Obras/Saúde/Veículos → descartar.
+            continue
         synonyms = INTEREST_CATEGORY_KEYWORDS.get(key) or (key,)
         for syn in synonyms:
             needle = fold_text(syn).strip()
-            if needle and needle in hay:
+            if not needle:
+                continue
+            if len(needle) <= 4:
+                # Tokens curtos exigem fronteira de palavra.
+                import re
+
+                if re.search(rf"(?<!\w){re.escape(needle)}(?!\w)", hay):
+                    return True
+            elif needle in hay:
                 return True
     return False
+
+
+# Compat alias (testes / imports antigos).
+def _notice_matches_interests(
+    notice: BiddingNotice,
+    interest_keys: Sequence[str],
+    fold_text=None,  # noqa: ARG001 — legado
+) -> bool:
+    return notice_matches_interests(notice, interest_keys)
 
 
 def _hydrate_funnel_meta(
@@ -1043,11 +1456,16 @@ def _row_to_notice(row: CachedNoticeRow) -> BiddingNotice:
             value = Decimal(str(value))
         except (InvalidOperation, ValueError):
             value = None
+    secret = bool(getattr(row, "budget_secret", False))
+    if secret or (value is not None and value == 0):
+        secret = True
+        value = None
     return BiddingNotice(
         control_number=row.control_number,
         object_text=row.object_text or "",
         complementary_info=row.complementary_info or "",
         estimated_value=value,
+        budget_secret=secret,
         proposal_open_at=row.proposal_open_at,
         proposal_close_at=row.proposal_close_at,
         status_name=row.status_name or "",

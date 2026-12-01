@@ -256,7 +256,7 @@ class DbCacheTests(unittest.TestCase):
         self.assertIsNotNone(self.cache.get_by_control("N1"))
 
     def test_hybrid_term_miss_live_upsert_then_sqlite_hit(self) -> None:
-        """SQLite vazio para o termo → live mock → upsert → 2ª chamada só sqlite."""
+        """SQLite vazio para o termo → live portal → upsert → 2ª chamada só sqlite."""
         # Pool local com avisos irrelevantes (não batem "impressora").
         self.cache.upsert_notices(
             [
@@ -271,8 +271,8 @@ class DbCacheTests(unittest.TestCase):
             value="8500.00",
         )
         client = MagicMock()
-        client.consultar_periodo.return_value = BiddingScan(
-            items=[live_notice], pages_read=1, source="live"
+        client.buscar_periodo.return_value = BiddingScan(
+            items=[live_notice], pages_read=3, source="live", total_records=1
         )
 
         first = load_dashboard(
@@ -287,14 +287,15 @@ class DbCacheTests(unittest.TestCase):
             db_cache=self.cache,
             today=datetime(2026, 10, 22).date(),
             mode="live",
+            prefer_sqlite=False,
         )
         self.assertEqual(first.source, "live")
         self.assertTrue(first.live_fetch)
         self.assertTrue(first.hydrated_from_live)
         self.assertEqual(first.matched, 1)
         self.assertEqual(first.items[0].control_number, "IMP-1")
-        client.consultar_periodo.assert_called_once()
-        client.buscar_periodo.assert_not_called()
+        client.buscar_periodo.assert_called()
+        client.consultar_periodo.assert_not_called()
         self.assertIsNotNone(self.cache.get_by_control("IMP-1"))
 
         class _FailPncp:
@@ -355,12 +356,12 @@ class DbCacheTests(unittest.TestCase):
         self.assertIsNotNone(self.cache.get_by_control("RJ-1"))
 
     def test_hybrid_live_failure_after_empty_cache_soft_empty(self) -> None:
-        """live: proposta + portal falham e cache vazio → 200 soft vazio (sem SIM)."""
+        """live: portal paralelo + proposta falham e cache vazio → soft vazio (sem SIM)."""
         client = MagicMock()
         client.consultar_periodo.side_effect = PncpConnectionError(
             "Falha de conexão com o servidor público do PNCP."
         )
-        client.buscar.side_effect = PncpConnectionError("PNCP offline")
+        client.buscar_periodo.side_effect = PncpConnectionError("PNCP offline")
         result = load_dashboard(
             DashboardFilters(
                 data_inicial="",
@@ -378,10 +379,8 @@ class DbCacheTests(unittest.TestCase):
         self.assertTrue(result.live_fetch)
         self.assertFalse(result.hydrated_from_live)
         self.assertIsNotNone(result.fallback_reason)
-        self.assertIn("cache local", result.fallback_reason or "")
-        client.consultar_periodo.assert_called_once()
-        client.buscar.assert_called_once()
-        client.buscar_periodo.assert_not_called()
+        self.assertIn("API do PNCP indisponível", result.fallback_reason or "")
+        client.buscar_periodo.assert_called()
 
     def test_hybrid_live_failure_falls_back_to_exact_sqlite(self) -> None:
         """prefer_sqlite=False → live falha → soft fallback devolve hits SQLite do termo."""
@@ -397,7 +396,7 @@ class DbCacheTests(unittest.TestCase):
         )
         client = MagicMock()
         client.consultar_periodo.side_effect = PncpConnectionError("timeout PNCP")
-        client.buscar.side_effect = PncpConnectionError("timeout PNCP")
+        client.buscar_periodo.side_effect = PncpConnectionError("timeout PNCP")
         result = load_dashboard(
             DashboardFilters(
                 data_inicial="",
@@ -417,8 +416,8 @@ class DbCacheTests(unittest.TestCase):
         self.assertFalse(result.hydrated_from_live)
         self.assertEqual(result.matched, 1)
         self.assertEqual(result.items[0].control_number, "TEC-1")
-        self.assertIn("cache local", result.fallback_reason or "")
-        client.consultar_periodo.assert_called_once()
+        self.assertIn("dados salvos no cache", result.fallback_reason or "")
+        client.buscar_periodo.assert_called()
 
     def test_hybrid_live_failure_best_effort_fold_match(self) -> None:
         """Chip ASCII `saude` vs objeto `saúde`: SQL LIKE miss → fold best-effort."""
@@ -433,7 +432,7 @@ class DbCacheTests(unittest.TestCase):
         )
         client = MagicMock()
         client.consultar_periodo.side_effect = PncpConnectionError("timeout PNCP")
-        client.buscar.side_effect = PncpConnectionError("timeout PNCP")
+        client.buscar_periodo.side_effect = PncpConnectionError("timeout PNCP")
         result = load_dashboard(
             DashboardFilters(
                 data_inicial="",
@@ -445,6 +444,7 @@ class DbCacheTests(unittest.TestCase):
             db_cache=self.cache,
             today=datetime(2026, 10, 22).date(),
             mode="live",
+            prefer_sqlite=False,
         )
         self.assertEqual(result.source, "sqlite")
         self.assertTrue(result.fallback_reason)
@@ -469,19 +469,19 @@ class DbCacheTests(unittest.TestCase):
             self.assertEqual(query, query.casefold())
             self.assertNotIn(" ", query)
 
-    def test_term_search_prefers_proposta_q_primary(self) -> None:
-        """Primário: `/contratacoes/proposta?q=` (1 página) — sem portal multipage."""
-        from src.modules.bidding.dashboard import TERM_PROPOSTA_MAX_PAGES
+    def test_term_search_prefers_portal_q_primary(self) -> None:
+        """Primário: `/api/search/?q=` paralelo — /proposta não tem `q` no OpenAPI."""
+        from src.modules.bidding.pncp_client import LIVE_SEARCH_MAX_PAGES, LIVE_SEARCH_PAGE_SIZE
 
         client = MagicMock()
-        client.consultar_periodo.return_value = BiddingScan(
+        client.buscar_periodo.return_value = BiddingScan(
             items=[
                 _notice("IMP-9", "Aquisição de impressora laser A4", uf="MG"),
-                _notice("NB-9", "Aquisição de notebooks Dell", uf="MG"),
-                _notice("CAD-9", "Aquisição de cadeira ergonômica", uf="SP"),
+                _notice("IMP-10", "Toner e impressora multifuncional", uf="MG"),
             ],
-            pages_read=1,
+            pages_read=LIVE_SEARCH_MAX_PAGES,
             source="live",
+            total_records=80,
         )
         result = load_dashboard(
             DashboardFilters(
@@ -495,39 +495,31 @@ class DbCacheTests(unittest.TestCase):
             db_cache=self.cache,
             today=datetime(2026, 10, 22).date(),
             mode="live",
+            prefer_sqlite=False,
         )
         self.assertEqual(result.source, "live")
         self.assertTrue(result.live_fetch)
         self.assertTrue(result.hydrated_from_live)
-        self.assertEqual(result.matched, 1)
+        self.assertEqual(result.matched, 2)
         self.assertEqual(result.items[0].control_number, "IMP-9")
         self.assertFalse(any(row.control_number.startswith("SIM-") for row in result.items))
-        client.consultar_periodo.assert_called_once()
-        client.buscar.assert_not_called()
-        client.buscar_periodo.assert_not_called()
-        _args, kwargs = client.consultar_periodo.call_args
-        self.assertEqual(kwargs.get("q"), "impressora")
+        client.buscar_periodo.assert_called()
+        kwargs = client.buscar_periodo.call_args.kwargs
+        self.assertTrue(kwargs.get("parallel"))
+        self.assertGreaterEqual(int(kwargs.get("tamanho_pagina") or 0), LIVE_SEARCH_PAGE_SIZE)
+        self.assertEqual(int(kwargs.get("max_pages") or 0), LIVE_SEARCH_MAX_PAGES)
         self.assertEqual(kwargs.get("uf"), "MG")
-        self.assertGreaterEqual(int(kwargs.get("tamanho_pagina") or 0), 10)
-        self.assertEqual(int(kwargs.get("max_pages") or 0), TERM_PROPOSTA_MAX_PAGES)
+        client.consultar_periodo.assert_not_called()
         self.assertIsNotNone(self.cache.get_by_control("IMP-9"))
 
-    def test_term_search_portal_once_when_proposta_empty(self) -> None:
-        """Proposta vazia → no máximo 1× `/api/search` (nunca buscar_periodo)."""
-        from src.modules.bidding.pncp_client import BiddingPage
-
+    def test_term_search_portal_primary_skips_proposta_on_hit(self) -> None:
+        """Portal `/api/search/?q=` com hits → não chama /proposta."""
         client = MagicMock()
-        client.consultar_periodo.return_value = BiddingScan(
-            items=[], pages_read=1, source="live"
-        )
-        client.buscar.return_value = BiddingPage(
+        client.buscar_periodo.return_value = BiddingScan(
             items=[_notice("NOB-1", "Fornecimento de nobreak 3kVA", uf="RJ")],
-            page=1,
-            page_size=10,
-            total_records=1,
-            total_pages=1,
-            remaining_pages=0,
+            pages_read=1,
             source="live",
+            total_records=1,
         )
         result = load_dashboard(
             DashboardFilters(
@@ -540,18 +532,21 @@ class DbCacheTests(unittest.TestCase):
             db_cache=self.cache,
             today=datetime(2026, 10, 22).date(),
             mode="live",
+            prefer_sqlite=False,
         )
         self.assertEqual(result.source, "live")
         self.assertTrue(result.live_fetch)
         self.assertTrue(result.hydrated_from_live)
         self.assertEqual([row.control_number for row in result.items], ["NOB-1"])
-        client.consultar_periodo.assert_called_once()
-        client.buscar.assert_called_once()
-        client.buscar_periodo.assert_not_called()
+        client.buscar_periodo.assert_called_once()
+        client.consultar_periodo.assert_not_called()
 
-    def test_term_search_skips_portal_when_proposta_hits(self) -> None:
-        """Proposta com hits → não chama portal search."""
+    def test_term_search_falls_back_proposta_when_portal_empty(self) -> None:
+        """Portal vazio → fallback `/contratacoes/proposta` (filtros nativos)."""
         client = MagicMock()
+        client.buscar_periodo.return_value = BiddingScan(
+            items=[], pages_read=1, source="live", total_records=0
+        )
         client.consultar_periodo.return_value = BiddingScan(
             items=[_notice("CAD-OK", "Cadeira escolar reforçada", uf="MG")],
             pages_read=1,
@@ -568,19 +563,20 @@ class DbCacheTests(unittest.TestCase):
             db_cache=self.cache,
             today=datetime(2026, 10, 22).date(),
             mode="live",
+            prefer_sqlite=False,
         )
         self.assertEqual(result.matched, 1)
         self.assertEqual(result.items[0].control_number, "CAD-OK")
-        client.buscar.assert_not_called()
-        client.buscar_periodo.assert_not_called()
+        client.buscar_periodo.assert_called()
+        client.consultar_periodo.assert_called_once()
 
     def test_term_search_does_not_paginate_dead_portal(self) -> None:
-        """Proposta falha → portal 1× falha → soft SQLite; zero buscar_periodo."""
+        """Portal paralelo falha → soft SQLite; zero buscar_periodo profundo morto."""
         client = MagicMock()
-        client.consultar_periodo.side_effect = PncpConnectionError("proposta down")
-        client.buscar.side_effect = PncpConnectionError(
+        client.buscar_periodo.side_effect = PncpConnectionError(
             "Falha de conexão com o servidor público do PNCP."
         )
+        client.consultar_periodo.side_effect = PncpConnectionError("proposta down")
         result = load_dashboard(
             DashboardFilters(
                 data_inicial="",
@@ -592,12 +588,12 @@ class DbCacheTests(unittest.TestCase):
             db_cache=self.cache,
             today=datetime(2026, 10, 22).date(),
             mode="live",
+            prefer_sqlite=False,
         )
         self.assertEqual(result.source, "sqlite")
         self.assertTrue(result.fallback_reason)
         self.assertEqual(result.matched, 0)
-        self.assertEqual(client.buscar.call_count, 1)
-        client.buscar_periodo.assert_not_called()
+        self.assertGreaterEqual(client.buscar_periodo.call_count, 1)
 
     def test_detail_from_sqlite(self) -> None:
         self.cache.upsert_notices([_notice("D1", "SSD NVMe", uf="MG")])

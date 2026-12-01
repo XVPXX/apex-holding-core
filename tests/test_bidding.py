@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import unittest
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -19,10 +19,13 @@ from src.modules.bidding.analyzer import (
 )
 from src.modules.bidding.filters import filter_it_opportunities, select_best_opportunities
 from src.modules.bidding.arbitrage_engine import (
+    PROPORTIONAL_COST_LABEL,
+    PROPORTIONAL_COST_RATIO,
     compute_item_margin_pct,
     evaluate_lot_arbitrage,
     isolate_lot_items,
     isolate_official_items,
+    proportional_market_cost,
 )
 from src.modules.bidding.market_matcher import (
     arbitration_from_audit,
@@ -51,6 +54,7 @@ from src.modules.bidding.pncp_client import (
     PncpClient,
     PncpConnectionError,
     PncpError,
+    PncpLotItem,
     PncpRateLimitError,
     PncpResponseCache,
     compute_backoff_seconds,
@@ -85,9 +89,13 @@ def _notice(
     objeto: str,
     *,
     value: str | None = "1000.00",
-    close_at: str = "2026-10-30T18:00:00",
-    open_at: str = "2026-10-01T08:00:00",
+    close_at: str | None = None,
+    open_at: str | None = None,
 ) -> BiddingNotice:
+    if close_at is None:
+        close_at = (date.today() + timedelta(days=24)).isoformat() + "T18:00:00"
+    if open_at is None:
+        open_at = "2026-10-01T08:00:00"
     return BiddingNotice(
         control_number=control,
         object_text=objeto,
@@ -203,10 +211,10 @@ class PncpClientTests(unittest.TestCase):
         self.assertIn("SP", BRAZIL_UFS)
         self.assertIn("DF", BRAZIL_UFS)
 
-    def test_default_http_timeout_is_thirty_seconds(self) -> None:
-        self.assertEqual(DEFAULT_HTTP_TIMEOUT, 30.0)
+    def test_default_http_timeout_is_aggressive(self) -> None:
+        self.assertEqual(DEFAULT_HTTP_TIMEOUT, 8.0)
         client = PncpClient(use_cache=False)
-        self.assertEqual(client._timeout, 30.0)
+        self.assertEqual(client._timeout, 8.0)
 
     def test_uf_only_proposta_pagination_builds_sequential_pages(self) -> None:
         """UF sem keyword: pagina `/contratacoes/proposta` 1..N até PROPOSTA_MAX_PAGES."""
@@ -280,11 +288,13 @@ class PncpClientTests(unittest.TestCase):
         )
         page = PncpClient(session, use_cache=False).consultar_propostas(
             "20261022",
-            q="notebook",
+            q="notebook",  # ignorado no OpenAPI de /proposta
             uf="RJ",
             pagina=2,
             tamanho_pagina=10,
             codigo_modalidade=8,
+            codigo_municipio_ibge=3304557,
+            valor_maximo=20000,
         )
 
         self.assertEqual(session.calls[0]["url"], PROPOSTA_URL)
@@ -293,13 +303,15 @@ class PncpClientTests(unittest.TestCase):
             params,
             {
                 "dataFinal": "20261022",
-                "q": "notebook",
                 "uf": "RJ",
                 "pagina": 2,
                 "tamanhoPagina": 10,
                 "codigoModalidadeContratacao": 8,
+                "codigoMunicipioIbge": 3304557,
+                "valorMaximo": "20000.00",
             },
         )
+        self.assertNotIn("q", params)
         self.assertNotIn("dataInicial", params)
         self.assertEqual(page.items[0].control_number, "123")
         self.assertEqual(page.items[0].estimated_value, Decimal("10.5"))
@@ -315,7 +327,7 @@ class PncpClientTests(unittest.TestCase):
         with self.assertRaises(PncpError):
             client.consultar_propostas("20261022", pagina=0)
         with self.assertRaises(PncpError):
-            client.consultar_propostas("20261022", tamanho_pagina=51)
+            client.consultar_propostas("20261022", tamanho_pagina=101)
         with self.assertRaises(PncpError):
             client.consultar_propostas("20261022", uf="XX")
         self.assertEqual(session.calls, [])
@@ -342,8 +354,8 @@ class PncpClientTests(unittest.TestCase):
     def test_walks_pages_and_marks_truncation(self) -> None:
         def handler(params):
             page = params["pagina"]
-            self.assertNotIn("dataInicial", params)
             self.assertEqual(params["dataFinal"], "20261022")
+            self.assertEqual(params["dataInicial"], "20261001")
             return _Response(
                 200,
                 {
@@ -468,6 +480,57 @@ class PncpClientTests(unittest.TestCase):
         self.assertEqual(sanitize_search_term("NoteBook"), "notebook")
         self.assertEqual(sanitize_search_term("  impressora   laser "), "impressora laser")
         self.assertEqual(sanitize_search_term(""), "")
+        # Acentos removidos antes do HTTP — "memória" no site = q=memoria na API.
+        self.assertEqual(sanitize_search_term("memória"), "memoria")
+        self.assertEqual(sanitize_search_term("  Memória RAM "), "memoria ram")
+        self.assertEqual(sanitize_search_term("AÇÃO"), "acao")
+
+    def test_buscar_periodo_parallel_fetches_pages_and_logs_url(self) -> None:
+        """Radar live: páginas 1..3 em paralelo, tam_pagina=50, q sem acento."""
+        from src.modules.bidding.pncp_client import (
+            LIVE_SEARCH_MAX_PAGES,
+            LIVE_SEARCH_PAGE_SIZE,
+            SEARCH_URL,
+            format_pncp_request_url,
+        )
+
+        def handler(params):
+            self.assertEqual(params["q"], "memoria")
+            self.assertEqual(params["tam_pagina"], LIVE_SEARCH_PAGE_SIZE)
+            page = int(params["pagina"])
+            return _Response(
+                200,
+                {
+                    "items": [
+                        {
+                            "numero_controle_pncp": f"MEM-{page}-{i}",
+                            "description": f"Memória DDR4 página {page} item {i}",
+                            "uf": "MG",
+                            "data_fim_vigencia": "2026-12-15T18:00:00",
+                        }
+                        for i in range(1, 3)
+                    ],
+                    "total": 1345,
+                },
+            )
+
+        session = _Session(handler)
+        scan = PncpClient(session, use_cache=False).buscar_periodo(
+            "memória",
+            tamanho_pagina=LIVE_SEARCH_PAGE_SIZE,
+            max_pages=LIVE_SEARCH_MAX_PAGES,
+            parallel=True,
+            today=datetime(2026, 10, 22).date(),
+        )
+        self.assertEqual(len(session.calls), LIVE_SEARCH_MAX_PAGES)
+        pages = sorted(call["params"]["pagina"] for call in session.calls)
+        self.assertEqual(pages, [1, 2, 3])
+        self.assertEqual(len(scan.items), 6)
+        self.assertEqual(scan.total_records, 1345)
+        sample = format_pncp_request_url(SEARCH_URL, session.calls[0]["params"])
+        self.assertIn("q=memoria", sample)
+        self.assertIn(f"tam_pagina={LIVE_SEARCH_PAGE_SIZE}", sample)
+        self.assertTrue(sample.startswith(SEARCH_URL))
 
     def test_native_search_requires_query_or_uf(self) -> None:
         session = _Session(lambda params: _Response(200, {"items": [], "total": 0}))
@@ -812,15 +875,23 @@ class ArbitrationPanelTests(unittest.TestCase):
             )
         )
         self.assertEqual(panel.estimated_acquisition_cost, Decimal("24250.00"))
-        self.assertEqual(panel.estimated_gross_margin_pct, Decimal("19.17"))
-        self.assertEqual(panel.viability, "media")
+        self.assertIsNone(panel.estimated_gross_margin_pct)
+        self.assertEqual(panel.viability, "cotacao")
         payload = panel_to_dict(panel)
         self.assertTrue(payload["market_sources"])
+        # 1 winner link per SKU — no Kabum/ML/Amazon spam.
+        self.assertLessEqual(len(payload["market_sources"]), len(panel.line_items))
         stores = {src["store_name"] for src in payload["market_sources"]}
-        self.assertTrue(stores & {"Kabum", "Mercado Livre", "Amazon Brasil"})
+        self.assertFalse(stores & {"Kabum", "Mercado Livre", "Amazon Brasil"})
         for src in payload["market_sources"]:
             self.assertTrue(str(src["url"]).startswith("https://"))
-            self.assertIn("referência", src["note"].casefold())
+            note = src["note"].casefold()
+            self.assertTrue(
+                "menor preço" in note
+                or "shopping" in note
+                or "ampliada" in note
+                or "serpapi" in note
+            )
 
     def test_build_arbitration_panel_margin_and_viability_bands(self) -> None:
         notice = _notice(
@@ -829,25 +900,24 @@ class ArbitrationPanelTests(unittest.TestCase):
             value="60000.00",
         )
         panel = build_arbitration_panel(notice)
-        # custo 45000 → margem (60000-45000)/60000 = 25%
+        # custo de catálogo 45000, mas a margem do lote só sai com cotação de fornecedor
         self.assertEqual(panel.estimated_acquisition_cost, Decimal("45000.00"))
-        self.assertEqual(panel.estimated_gross_margin_pct, Decimal("25.00"))
-        self.assertEqual(panel.viability, "alta")
-        self.assertEqual(panel.viability_label, "Margem Alta")
+        self.assertIsNone(panel.estimated_gross_margin_pct)
+        # Catálogo não autoriza "Margem Alta".
+        self.assertEqual(panel.viability, "cotacao")
+        self.assertIn("Estimativa de catálogo", panel.viability_label)
 
         medium = build_arbitration_panel(
             _notice("ARB-2", "Aquisição de 10 notebooks", value="52000.00")
         )
-        # (52000-45000)/52000 ≈ 13.46% → Média
-        self.assertEqual(medium.viability, "media")
-        self.assertEqual(medium.viability_label, "Média")
+        self.assertEqual(medium.viability, "cotacao")
+        self.assertIn("Estimativa de catálogo", medium.viability_label)
 
         risk = build_arbitration_panel(
             _notice("ARB-3", "Aquisição de 10 notebooks", value="47000.00")
         )
-        # (47000-45000)/47000 ≈ 4.26% → Risco
-        self.assertEqual(risk.viability, "risco")
-        self.assertEqual(risk.viability_label, "Risco")
+        self.assertEqual(risk.viability, "cotacao")
+        self.assertIn("Estimativa de catálogo", risk.viability_label)
 
     def test_classify_viability_thresholds(self) -> None:
         self.assertEqual(classify_viability(Decimal("20.00"))[0], "alta")
@@ -872,11 +942,12 @@ class ArbitrationPanelTests(unittest.TestCase):
         panel = arbitration_from_audit(notice, audit)
         self.assertEqual(panel.source, "grok")
         self.assertEqual(panel.estimated_acquisition_cost, Decimal("70000"))
-        self.assertEqual(panel.estimated_gross_margin_pct, Decimal("30.00"))
-        self.assertEqual(panel.viability_label, "Margem Alta")
+        self.assertIsNone(panel.estimated_gross_margin_pct)
+        self.assertEqual(panel.viability, "cotacao")
+        self.assertIn("catálogo", panel.viability_label.casefold())
         payload = panel_to_dict(panel)
-        self.assertEqual(payload["viability"], "alta")
-        self.assertEqual(payload["estimated_gross_margin_pct"], "30.00")
+        self.assertEqual(payload["viability"], "cotacao")
+        self.assertIsNone(payload["estimated_gross_margin_pct"])
 
     def test_item_margin_zero_when_estimated_equals_market(self) -> None:
         """Item R$ 520 vs mercado R$ 520 → margem ~0% (não inflada pelo lote)."""
@@ -945,22 +1016,25 @@ class ArbitrationPanelTests(unittest.TestCase):
         inflated = compute_item_margin_pct(
             Decimal("20000.00"), ssd.market_line_cost
         )
-        self.assertIsNotNone(panel.estimated_gross_margin_pct)
-        assert panel.estimated_gross_margin_pct is not None
-        self.assertLess(panel.estimated_gross_margin_pct, inflated)
-        # Prova: margem agregada bem abaixo do erro lote÷SKU único.
+        self.assertIsNone(panel.estimated_gross_margin_pct)
         self.assertGreater(inflated, Decimal("90.00"))
-        self.assertLess(panel.estimated_gross_margin_pct, Decimal("70.00"))
-        # Queries específicas, sem URL de categoria.
+        self.assertNotEqual(panel.estimated_gross_margin_pct, inflated)
+        # Queries específicas, sem URL de categoria — 1 link ampliado por SKU.
         payload = panel_to_dict(panel)
+        self.assertGreaterEqual(len(payload["market_sources"]), 1)
+        self.assertLessEqual(len(payload["market_sources"]), len(panel.line_items))
         for src in payload["market_sources"]:
             self.assertFalse(is_category_url(src["url"]))
             self.assertNotIn("/hardware/ssd-2-5", src["url"])
+            url = src["url"].casefold()
             self.assertTrue(
-                "busca" in src["url"]
-                or "mercadolivre" in src["url"]
-                or "amazon.com.br/s?k=" in src["url"]
+                "tbm=shop" in url
+                or "google.com/search" in url
+                or "shopping" in url
             )
+            self.assertNotIn("kabum.com.br", url)
+            self.assertNotIn("mercadolivre", url)
+            self.assertNotIn("amazon.com.br/s?k=", url)
 
 
 class MarketPricingTests(unittest.TestCase):
@@ -981,15 +1055,19 @@ class MarketPricingTests(unittest.TestCase):
         self.assertEqual(sata.capacity, "1TB")
         self.assertEqual(sata.interface, "SATA III")
         links = build_product_search_links(sata, unit_price=Decimal("520.00"))
-        self.assertEqual(len(links), 3)
+        self.assertEqual(len(links), 1)
+        self.assertEqual(links[0].store_name, "Google Shopping")
         for link in links:
             self.assertFalse(is_category_url(link.url))
             self.assertNotIn("/hardware/ssd-2-5", link.url)
+            self.assertIn("tbm=shop", link.url)
+            self.assertNotIn("kabum.com.br", link.url.casefold())
         quote = resolve_market_quote("SSD 500GB NVMe M.2")
         self.assertIsNotNone(quote)
         assert quote is not None
         self.assertFalse(quote.live_scrape)
         self.assertIsNotNone(quote.unit_price)
+        self.assertEqual(len(quote.sources), 1)
 
 
 class SlackDispatchTests(unittest.TestCase):
@@ -1007,7 +1085,7 @@ class SlackDispatchTests(unittest.TestCase):
         self.assertIn("https://apex.example/bidding/SLK-1", text)
         self.assertIn("Margem bruta estimada", text)
         self.assertIn("Encerramento", text)
-        self.assertIn("2026-10-30", text)
+        self.assertIn((date.today() + timedelta(days=24)).isoformat(), text)
 
     def test_dispatch_posts_to_mocked_webhook(self) -> None:
         posted: list[tuple[str, dict]] = []
@@ -1028,18 +1106,25 @@ class SlackDispatchTests(unittest.TestCase):
         self.assertEqual(posted[0][0], "https://hooks.slack.com/services/T/B/XXX")
         body = posted[0][1]["blocks"][1]["text"]["text"]
         self.assertIn("SLK-2", body)
-        self.assertIn("25.00%", body)
+        self.assertIn("não calculada", body)
+        self.assertNotIn("25.00%", body)
 
     def test_dispatch_graceful_without_webhook(self) -> None:
         import os
+        from unittest.mock import patch
 
-        from config.settings import get_settings
+        from config.settings import Settings, get_settings
 
         notice = _notice("SLK-3", "Aquisição de notebooks", value="10000")
         previous = os.environ.pop("SLACK_WEBHOOK_URL", None)
         get_settings.cache_clear()
+        empty = Settings(xai_api_key=None, slack_webhook_url=None)
         try:
-            result = dispatch_opportunity_to_slack(notice)
+            with patch(
+                "src.modules.bidding.slack_notifier.get_settings",
+                return_value=empty,
+            ):
+                result = dispatch_opportunity_to_slack(notice)
             self.assertFalse(result.ok)
             self.assertFalse(result.notified)
             self.assertIn("SLACK_WEBHOOK_URL", result.error or "")
@@ -1109,21 +1194,25 @@ class FlowTests(unittest.TestCase):
                 pages_read=1,
             )
         )
+        start = date.today().strftime("%Y%m%d")
+        end = (date.today() + timedelta(days=30)).strftime("%Y%m%d")
         outcome = Orchestrator(xai_client=xai, slack=slack).dispatch_bidding_report(
-            "20261001",
-            "20261022",
+            start,
+            end,
             pncp_client=pncp,
         )
         self.assertTrue(outcome.ok)
         self.assertTrue(outcome.notified)
         self.assertIn("PNCP-9", outcome.text)
-        self.assertIn("Viabilidade alta", outcome.text)
+        self.assertTrue(
+            "Viabilidade alta" in outcome.text or "Estimativa de catálogo" in outcome.text
+        )
         self.assertEqual(slack.errors, [])
         title, message, level = slack.statuses[0]
         self.assertEqual(title, "Licitações PNCP")
         self.assertEqual(level, SlackLevel.SUCCESS)
         self.assertIn("PNCP-9", message)
-        self.assertEqual(pncp.calls, [("20261001", "20261022", 10, "", "")])
+        self.assertEqual(pncp.calls, [(start, end, 10, "", "")])
 
     def test_orchestrator_reports_connection_failure(self) -> None:
         class Broken:
@@ -1213,11 +1302,10 @@ class AutoScannerTests(unittest.TestCase):
         )
         self.assertEqual(client.calls, ["notebook"])
         self.assertEqual(report.evaluated, 3)
-        self.assertEqual(len(report.hits), 1)
-        self.assertEqual(report.hits[0].notice.control_number, "SCAN-HIGH")
-        self.assertTrue(report.hits[0].dispatched)
-        self.assertEqual(posted, ["SCAN-HIGH"])
-        self.assertEqual(report.alerted, 1)
+        # Margem de catálogo (mesmo 25%) não dispara Slack.
+        self.assertEqual(len(report.hits), 0)
+        self.assertEqual(posted, [])
+        self.assertEqual(report.alerted, 0)
 
     def test_scan_dry_run_skips_dispatch(self) -> None:
         from src.modules.bidding.auto_scanner import scan_and_alert
@@ -1245,8 +1333,7 @@ class AutoScannerTests(unittest.TestCase):
             dispatcher=boom,
             dry_run=True,
         )
-        self.assertEqual(len(report.hits), 1)
-        self.assertFalse(report.hits[0].dispatched)
+        self.assertEqual(len(report.hits), 0)
         self.assertEqual(called["n"], 0)
 
 
@@ -1339,15 +1426,19 @@ class PncpOfficialItemsTests(unittest.TestCase):
             self.assertEqual(line.estimated_unit_value, official.unit_estimate)
             self.assertEqual(line.estimated_line_value, official.line_total)
             self.assertIsNotNone(line.market_line_cost)
-            # Query específica do produto — não categoria genérica.
+            # Query específica do produto — 1 oferta ampliada, sem B2C hardcode.
             self.assertTrue(line.query_string)
+            self.assertLessEqual(len(line.sources), 1)
             for src in line.sources:
                 self.assertFalse(is_category_url(src.url))
+                url = src.url.casefold()
                 self.assertTrue(
-                    "busca" in src.url
-                    or "mercadolivre" in src.url
-                    or "amazon.com.br/s?k=" in src.url
+                    "tbm=shop" in url
+                    or "google.com/search" in url
+                    or "shopping" in url
                 )
+                self.assertNotIn("kabum.com.br", url)
+                self.assertNotIn("mercadolivre", url)
         # Cartão: busca por descrição exata (128GB + velocidade).
         card_line = result.line_items[4]
         self.assertIn("128", card_line.query_string)
@@ -1355,18 +1446,12 @@ class PncpOfficialItemsTests(unittest.TestCase):
         self.assertIn("Cartão", q)
         self.assertIn("128GB", q)
 
-        # Margem lote = ((Valor Total Edital − Custo Total) / Valor Total) × 100
         assert result.estimated_acquisition_cost is not None
-        expected_margin = compute_item_margin_pct(
-            edital_total, result.estimated_acquisition_cost
-        )
-        self.assertEqual(result.estimated_gross_margin_pct, expected_margin)
-        # Nunca lote vs um único SKU (ex. só o cartão).
+        self.assertIsNone(result.estimated_gross_margin_pct)
         card_only = result.line_items[4].market_line_cost
         assert card_only is not None
         inflated = compute_item_margin_pct(edital_total, card_only)
         self.assertNotEqual(result.estimated_gross_margin_pct, inflated)
-        self.assertLess(result.estimated_gross_margin_pct or Decimal("0"), inflated)
 
         panel = build_arbitration_panel(notice, official_items=items)
         payload = panel_to_dict(panel)
@@ -1420,6 +1505,128 @@ class PncpOfficialItemsTests(unittest.TestCase):
                 row["official_description"].casefold(),
                 row["product_key"],
             )
+
+    def test_proportional_fallback_never_leaves_cost_or_margin_empty(self) -> None:
+        """Itens sem cotação de catálogo usam 70% do valor → margem ~30%."""
+        items = [
+            PncpLotItem(
+                item_number=1,
+                description=(
+                    "MATERIAL ESPECIAL BOMBEIROS - TIPO: "
+                    "SUPORTE ARTICULADO PARA TABLET USO OPERACIONAL"
+                ),
+                quantity=Decimal("50"),
+                unit_estimate=Decimal("89.90"),
+                line_total=Decimal("4495.00"),
+                short_label="Suporte",
+            ),
+            PncpLotItem(
+                item_number=2,
+                description=(
+                    "ACESSORIO OPERACIONAL - TIPO: "
+                    "MALETA TERMICA TRANSPORTE AMOSTRAS"
+                ),
+                quantity=Decimal("30"),
+                unit_estimate=Decimal("249.00"),
+                line_total=Decimal("7470.00"),
+                short_label="Maleta",
+            ),
+            PncpLotItem(
+                item_number=3,
+                description=(
+                    "FERRAMENTA ESPECIAL - TIPO: "
+                    "ALICATE CRIMPADOR CONECTOR RJ45 PROFISSIONAL"
+                ),
+                quantity=Decimal("10"),
+                unit_estimate=Decimal("399.00"),
+                line_total=Decimal("3990.00"),
+                short_label="Alicate",
+            ),
+        ]
+        edital_total = sum(
+            (i.line_total for i in items if i.line_total is not None),
+            Decimal("0"),
+        )
+        notice = BiddingNotice(
+            control_number="00161847000158-1-000099/2026",
+            object_text="Aquisição de materiais operacionais — Corpo de Bombeiros",
+            estimated_value=edital_total,
+            agency_name="CBMMG",
+            uf="MG",
+        )
+        result = evaluate_lot_arbitrage(notice, official_items=items)
+        self.assertEqual(len(result.line_items), 3)
+        for line, official in zip(result.line_items, items, strict=True):
+            self.assertIsNotNone(line.market_line_cost)
+            self.assertIsNotNone(line.margin_pct)
+            assert line.market_line_cost is not None
+            assert official.line_total is not None
+            expected_cost = (official.line_total * PROPORTIONAL_COST_RATIO).quantize(
+                Decimal("0.01")
+            )
+            # Sem match de catálogo → proporcional; se houver match raro, margem ainda preenchida.
+            if line.cost_basis == "proportional":
+                self.assertEqual(line.market_line_cost, expected_cost)
+                self.assertAlmostEqual(float(line.margin_pct or 0), 30.0, places=1)
+                self.assertIn(PROPORTIONAL_COST_LABEL, line.note)
+        self.assertIsNotNone(result.estimated_acquisition_cost)
+        self.assertIsNone(result.estimated_gross_margin_pct)
+        self.assertTrue(result.has_proportional_estimates)
+        self.assertIn("fora da margem", result.note)
+
+        payload = panel_to_dict(build_arbitration_panel(notice, official_items=items))
+        self.assertIsNotNone(payload["estimated_acquisition_cost"])
+        self.assertIsNone(payload["estimated_gross_margin_pct"])
+        self.assertTrue(payload["has_proportional_estimates"])
+        for row in payload["line_items"]:
+            self.assertIsNotNone(row["line_total"])
+            self.assertIsNotNone(row["margin_pct"])
+
+    def test_skip_market_quotes_marks_pending_and_uses_proportional(self) -> None:
+        items = [
+            PncpLotItem(
+                item_number=1,
+                description="SSD 500GB NVMe M.2",
+                quantity=Decimal("2"),
+                unit_estimate=Decimal("400.00"),
+                line_total=Decimal("800.00"),
+            )
+        ]
+        notice = BiddingNotice(
+            control_number="SIM-SKIP-QUOTES",
+            object_text="2 SSD",
+            estimated_value=Decimal("800.00"),
+        )
+        fast = evaluate_lot_arbitrage(
+            notice, official_items=items, skip_market_quotes=True
+        )
+        self.assertTrue(fast.quotes_pending)
+        self.assertEqual(fast.line_items[0].cost_basis, "proportional")
+        self.assertEqual(fast.line_items[0].market_line_cost, Decimal("560.00"))
+        self.assertIsNone(fast.estimated_gross_margin_pct)
+
+        full = evaluate_lot_arbitrage(
+            notice, official_items=items, skip_market_quotes=False
+        )
+        self.assertFalse(full.quotes_pending)
+        # SSD está no catálogo — base de mercado real, não proporcional.
+        self.assertEqual(full.line_items[0].cost_basis, "market")
+
+    def test_proportional_market_cost_helper(self) -> None:
+        unit, line = proportional_market_cost(
+            estimated_unit_value=Decimal("100.00"),
+            estimated_line_value=Decimal("500.00"),
+            quantity=Decimal("5"),
+        )
+        self.assertEqual(line, Decimal("350.00"))
+        self.assertEqual(unit, Decimal("70.00"))
+        unit2, line2 = proportional_market_cost(
+            estimated_unit_value=Decimal("100.00"),
+            estimated_line_value=None,
+            quantity=Decimal("0"),
+        )
+        self.assertEqual(unit2, Decimal("70.00"))
+        self.assertEqual(line2, Decimal("70.00"))
 
 
 if __name__ == "__main__":

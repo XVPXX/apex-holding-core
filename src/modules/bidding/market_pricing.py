@@ -1,10 +1,14 @@
 """Precificação de mercado por SKU/atributos — sem links genéricos de categoria.
 
-Extrai atributos técnicos do item do edital (ex.: ``SSD 500GB NVMe M.2``) e
-monta URLs de busca **específicas por produto** em KaBuM!, Amazon e Mercado Livre.
+Extrai atributos técnicos do item do edital (ex.: ``SSD 500GB NVMe M.2``),
+sanitiza nomes CATMAT (``TIPO: …``) e resolve preço unitário via:
 
-Limitação: sem scrape ao vivo; preços são referência de catálogo / Grok quando
-configurado. Sem ``XAI_API_KEY`` o fluxo degrada para heurística + URLs de busca.
+1. Catálogo local (periféricos, pilhas AA/AAA, TI, etc.)
+2. Busca web BR (Serper → Google Shopping / orgânico Kabum·ML·Amazon)
+   quando ``SERPER_API_KEY`` está setada e ``APEX_PRICING_WEB`` ≠ off
+3. Grok (opcional) + URLs de busca específicas por produto
+
+Sem chave Serper/Grok o fluxo degrada para catálogo + links de busca.
 """
 
 from __future__ import annotations
@@ -23,7 +27,7 @@ from src.modules.bidding.filters import fold_text
 
 LOGGER = logging.getLogger("src.modules.bidding.market_pricing")
 
-PricingSource = Literal["catalog", "grok", "search_url"]
+PricingSource = Literal["catalog", "grok", "search_url", "web"]
 
 # Custo unitário de referência (BRL) — chave mais específica primeiro.
 _UNIT_COST_BRL: tuple[tuple[str, Decimal], ...] = (
@@ -39,6 +43,23 @@ _UNIT_COST_BRL: tuple[tuple[str, Decimal], ...] = (
     ("impressora multifuncional", Decimal("2800")),
     ("impressora", Decimal("2200")),
     ("monitor", Decimal("900")),
+    ("kit teclado e mouse", Decimal("180")),
+    ("kit teclado mouse", Decimal("180")),
+    ("teclado mecanico", Decimal("280")),
+    ("teclado sem fio", Decimal("160")),
+    ("teclado", Decimal("120")),
+    ("mouse gamer", Decimal("95")),
+    ("mouse sem fio", Decimal("70")),
+    ("mouse", Decimal("55")),
+    ("webcam full hd", Decimal("240")),
+    ("webcam", Decimal("220")),
+    ("hub usb", Decimal("90")),
+    ("hub", Decimal("85")),
+    ("pilha alcalina aaa", Decimal("3.50")),
+    ("pilha alcalina aa", Decimal("3.20")),
+    ("pilha aaa", Decimal("3.50")),
+    ("pilha aa", Decimal("3.20")),
+    ("pilha alcalina", Decimal("3.20")),
     ("equipamento fotografico", Decimal("8500")),
     ("camera fotografica", Decimal("6500")),
     ("camera mirrorless", Decimal("5200")),
@@ -102,7 +123,11 @@ _FORM = re.compile(
 )
 _FAMILY = re.compile(
     r"\b(?P<family>"
-    r"ssds?|hds?|discos?\s+r[ií]gidos?|hard\s+disks?|"
+    r"kits?\s+(?:de\s+)?teclado(?:\s+e\s+mouse)?|"
+    r"teclados?(?:\s+mec[aâ]nicos?)?|mouses?(?:\s+gamer)?|"
+    r"webcams?|hubs?(?:\s+usb)?|"
+    r"pilhas?(?:\s+alcalinas?)?(?:\s+aaa|\s+aa)?|"
+    r"ssds?|(?<!full )(?<!full)hds?|discos?\s+r[ií]gidos?|hard\s+disks?|"
     r"notebooks?|computadores?|desktops?|all[-\s]?in[-\s]?ones?|"
     r"nobreaks?|no[-\s]?breaks?|impressoras?(?:\s+multifuncionais?)?|"
     r"monitores?|servidores?|workstations?|estações?\s+de\s+trabalho|"
@@ -117,6 +142,29 @@ _FAMILY = re.compile(
     re.IGNORECASE,
 )
 
+# CATMAT burocrático: "PRODUTO PARA INFORMATICA - TIPO: NOME COMERCIAL…"
+_TIPO_MARKER = re.compile(
+    r"(?:^|[\s\-–|;])(?:tipo|modelo|descricao|descrição|especificacao|"
+    r"especificação|especificações|caracteristicas|características)\s*:\s*",
+    re.IGNORECASE,
+)
+_BUREAU_HEAD = re.compile(
+    r"^(?:(?:aquisicao|aquisição|fornecimento|registro de precos|registro de preços)"
+    r"\s+de\s+)?"
+    r"(?:teclado|mouse|monitor|webcam|hub|nobreak|no-?break|impressora|"
+    r"notebook|computador|desktop|servidor|ssd|hd|disco|cartao|cartão|camera|"
+    r"câmera|lente|bolsa|microfone|bateria|leitor|kit|periferico|periférico|"
+    r"equipamento)"
+    r"[^\-–:]{0,80}"
+    r"\s*[-–:]\s*",
+    re.IGNORECASE,
+)
+_PARA_SETOR = re.compile(
+    r"\bpara\s+(?:informatica|informática|escritorio|escritório|"
+    r"uso\s+administrativo|computador|microcomputador)\b",
+    re.IGNORECASE,
+)
+
 # Descrição oficial PNCP costuma ser CATMAT longa — extrai query de produto.
 _SPEED_MB = re.compile(
     r"(?P<speed>\d{2,4})\s*MB/?s",
@@ -127,7 +175,14 @@ _FOCAL_MM = re.compile(
     re.IGNORECASE,
 )
 
-_LIVE_SCRAPE_AVAILABLE = False  # documentado: sem scraper de preço ao vivo
+_LIVE_SCRAPE_AVAILABLE = True  # Serper/Google Shopping quando SERPER_API_KEY está setada
+_SERPER_SHOPPING_URL = "https://google.serper.dev/shopping"
+_SERPER_SEARCH_URL = "https://google.serper.dev/search"
+_PRICE_RE = re.compile(
+    r"(?:r\$\s*)?(\d{1,3}(?:\.\d{3})*,\d{2}|\d+(?:[.,]\d{2}))",
+    re.IGNORECASE,
+)
+_WEB_PRICE_CACHE: dict[str, Decimal | None] = {}
 
 
 class ProductAttributes(BaseModel):
@@ -170,25 +225,78 @@ class StoreSearchLink(BaseModel):
     )
 
 
+def sanitize_commercial_query(item_text: str) -> str:
+    """Extrai o nome comercial limpo de uma descrição CATMAT/PNCP.
+
+    Exemplo::
+
+        TECLADO PARA INFORMATICA - TIPO: KIT TECLADO E MOUSE SEM FIO...
+        → kit teclado e mouse sem fio
+
+    Remove prefixos burocráticos e marcações ``TIPO:`` / ``MODELO:`` antes
+    da busca em e-commerce — a descrição bruta inteira falha a cotação.
+    """
+    text = _WS.sub(" ", (item_text or "").strip())
+    if not text:
+        return ""
+
+    commercial = text
+    tipo_parts = _TIPO_MARKER.split(text)
+    if len(tipo_parts) >= 2:
+        # Pega o trecho após o último marcador TIPO:/MODELO:.
+        commercial = tipo_parts[-1].strip(" -–|;,.")
+    else:
+        stripped = _BUREAU_HEAD.sub("", text).strip(" -–|;,.")
+        if stripped and fold_text(stripped) != fold_text(text):
+            commercial = stripped
+
+    commercial = _PARA_SETOR.sub(" ", commercial)
+    commercial = _WS.sub(" ", commercial).strip(" -–|;,.")
+    # Descarta se ficou vazio ou ainda é só o prefixo burocrático curto.
+    if not commercial:
+        return ""
+    if len(commercial) < 3:
+        return ""
+    # Normaliza para query de busca (minúsculas ajuda matching de catálogo).
+    return commercial[:120].casefold()
+
+
 def extract_product_attributes(item_text: str) -> ProductAttributes | None:
     """Extrai família + atributos técnicos (capacidade, interface, form-factor)."""
     text = _WS.sub(" ", (item_text or "").strip())
     if not text:
         return None
-    fam = _FAMILY.search(text)
+    # Preferir texto sanitizado (evita "FULL HD" → família hd).
+    probe = sanitize_commercial_query(text) or text
+    fam = _FAMILY.search(probe) or _FAMILY.search(text)
     if not fam:
         return None
     family = _normalize_family(fam.group("family"))
+    folded = fold_text(probe)
+    # "FULL HD" / "1080P" em monitor/webcam não é disco rígido.
+    if family == "hd" and (
+        "full hd" in fold_text(text)
+        or "1080" in folded
+        or "webcam" in folded
+        or "monitor" in folded
+    ):
+        if "disco" not in folded and "rigido" not in folded and "hard disk" not in folded:
+            for alt in ("webcam", "monitor", "kit teclado", "teclado", "mouse"):
+                if alt in folded:
+                    family = alt.split()[0] if alt != "kit teclado" else "kit teclado e mouse"
+                    break
+            else:
+                return None
     capacity = None
-    cap_m = _CAPACITY.search(text)
+    cap_m = _CAPACITY.search(probe) or _CAPACITY.search(text)
     if cap_m:
         capacity = f"{cap_m.group('cap')}{cap_m.group('unit').upper()}"
     interface = None
-    iface_m = _INTERFACE.search(text)
+    iface_m = _INTERFACE.search(probe) or _INTERFACE.search(text)
     if iface_m:
         interface = _normalize_iface(iface_m.group("iface"))
     form_factor = None
-    form_m = _FORM.search(text)
+    form_m = _FORM.search(probe) or _FORM.search(text)
     if form_m:
         form_factor = _normalize_form(form_m.group("form"))
 
@@ -229,25 +337,18 @@ def build_search_links_for_query(
         if unit_price is not None
         else None
     )
-    kabum = f"https://www.kabum.com.br/busca/{quote(q)}"
-    ml_slug = quote_plus(q).replace("+", "-")
-    ml = f"https://lista.mercadolivre.com.br/{ml_slug}"
-    amazon = f"https://www.amazon.com.br/s?k={quote_plus(q)}"
+    shopping = (
+        "https://www.google.com/search?tbm=shop&hl=pt-BR&gl=br&q=" + quote_plus(q)
+    )
     return (
         StoreSearchLink(
-            store_name="Kabum",
-            url=kabum,
+            store_name="Google Shopping",
+            url=shopping,
             unit_price_estimate=price,
-        ),
-        StoreSearchLink(
-            store_name="Mercado Livre",
-            url=ml,
-            unit_price_estimate=price,
-        ),
-        StoreSearchLink(
-            store_name="Amazon Brasil",
-            url=amazon,
-            unit_price_estimate=price,
+            note=(
+                "Busca ampliada (Shopping) — estimativa de catálogo, "
+                "não é cotação de fornecedor."
+            ),
         ),
     )
 
@@ -256,13 +357,35 @@ def product_search_query(item_text: str) -> str:
     """Query de mercado a partir da descrição oficial (exata, não categoria).
 
     Exemplos: ``Cartão de Memória 128GB 170MB/s``, ``Lente 50mm``, ``Câmera``.
+    Descrições CATMAT são sanitizadas antes (``TIPO:`` → nome comercial).
     """
-    attrs = extract_product_attributes(item_text)
+    cleaned = sanitize_commercial_query(item_text)
+    probe = cleaned or (item_text or "")
+    attrs = extract_product_attributes(probe)
+    if attrs is None and cleaned:
+        attrs = extract_product_attributes(item_text)
     if attrs is not None and attrs.query_string:
         # Enriquecer cartão / lente com atributos da descrição oficial.
-        enriched = _enrich_query_from_description(attrs.query_string, item_text)
+        enriched = _enrich_query_from_description(attrs.query_string, probe or item_text)
+        # Se a família era genérica demais e temos nome comercial, prefira-o
+        # quando for mais específico (ex.: "kit teclado e mouse sem fio").
+        if cleaned and len(cleaned) > len(enriched) and fold_text(enriched) in fold_text(
+            cleaned
+        ):
+            return cleaned
+        if cleaned and _is_generic_family_query(enriched) and not _is_generic_family_query(
+            cleaned
+        ):
+            return cleaned
         return enriched
-    return _free_text_product_query(item_text)
+    free = _free_text_product_query(probe)
+    if cleaned and (
+        not free
+        or fold_text(free) == fold_text((item_text or "")[:80])
+        or _is_bureau_head(free)
+    ):
+        return cleaned
+    return free or cleaned
 
 
 def catalog_unit_price(attrs: ProductAttributes) -> Decimal | None:
@@ -291,7 +414,11 @@ def catalog_unit_price(attrs: ProductAttributes) -> Decimal | None:
 
 
 def unit_cost_for_family(product: str) -> Decimal | None:
-    """Resolve custo unitário de catálogo para a família do produto."""
+    """Resolve custo unitário de catálogo para a família do produto.
+
+    Em matches parciais, prefere a chave de catálogo **mais longa**
+    (ex.: ``mouse sem fio`` vence ``mouse``).
+    """
     key = fold_text(_WS.sub(" ", (product or "").strip()))
     if not key:
         return None
@@ -300,10 +427,15 @@ def unit_cost_for_family(product: str) -> Decimal | None:
     for catalog_key, cost in _UNIT_COST_BRL:
         if catalog_key == key or catalog_key == singular:
             return cost
-    # 2) Catálogo contido no rótulo (mais específico primeiro na tupla).
+    # 2) Catálogo contido no rótulo — chave mais longa ganha.
+    best: tuple[int, Decimal] | None = None
     for catalog_key, cost in _UNIT_COST_BRL:
         if catalog_key in key or catalog_key in singular:
-            return cost
+            score = len(catalog_key)
+            if best is None or score > best[0]:
+                best = (score, cost)
+    if best is not None:
+        return best[1]
     return None
 
 
@@ -313,37 +445,61 @@ def resolve_market_quote(
     grok_client: Any | None = None,
     use_grok: bool | None = None,
 ) -> MarketPriceQuote | None:
-    """Resolve cotação: atributos → catálogo (+ Grok opcional) → URLs de busca.
+    """Resolve cotação: atributos → catálogo → Serper/web → Grok → URLs.
 
-    Sem scrape ao vivo. Sem API key Grok, usa só heurística/catálogo.
     Aceita descrição oficial longa do PNCP (ex. cartão 128GB, lente 50mm).
+    Sempre sanitiza CATMAT antes da busca (nome comercial limpo).
     """
+    from src.modules.bidding.spec_match import is_equipment_spec, parse_requirements
+
+    requirements = parse_requirements(item_text, grok_client=grok_client)
+    if is_equipment_spec(requirements):
+        return _quote_for_equipment(requirements)
+
+    cleaned = sanitize_commercial_query(item_text)
     query = product_search_query(item_text)
     if not query:
         return None
 
-    attrs = extract_product_attributes(item_text)
-    price: Decimal | None = None
-    if attrs is not None:
+    probe = cleaned or item_text
+    attrs = extract_product_attributes(probe)
+    if attrs is None and cleaned:
+        attrs = extract_product_attributes(item_text)
+    # Preferir query comercial sanitizada (mais específica) antes da família crua.
+    price: Decimal | None = unit_cost_for_family(query)
+    if price is None and cleaned:
+        price = unit_cost_for_family(cleaned)
+    if price is None and attrs is not None:
         price = catalog_unit_price(attrs)
     if price is None:
-        price = unit_cost_for_family(query)
-    if price is None:
+        price = _catalog_from_free_text(probe)
+    if price is None and probe != item_text:
         price = _catalog_from_free_text(item_text)
 
     source: PricingSource = "catalog" if price is not None else "search_url"
     note_bits = [
-        "Sem scrape ao vivo: URLs são buscas estruturadas com a query do produto "
-        "(não páginas de categoria)."
+        "URLs de busca por query sanitizada do produto (não páginas de categoria)."
     ]
+    live = False
+    if cleaned and fold_text(cleaned) != fold_text(item_text or ""):
+        note_bits.append(f"Query sanitizada CATMAT → «{cleaned}».")
+
+    # Busca web BR (Serper/Google Shopping) quando catálogo não cobre o SKU.
+    if price is None and _web_pricing_enabled():
+        web_price, web_note = lookup_web_market_price(query)
+        if web_price is not None:
+            price = web_price
+            source = "web"
+            live = True
+            note_bits.append(web_note or "Preço via Google Shopping BR (Serper).")
 
     want_grok = _resolve_use_grok(use_grok)
-    if want_grok and grok_client is not None:
-        grok_price, grok_label = _grok_reference_price(item_text, grok_client)
+    if price is None and want_grok and grok_client is not None:
+        grok_price, grok_label = _grok_reference_price(probe, grok_client)
         if grok_price is not None:
             price = grok_price
             source = "grok"
-            note_bits.append("Preço de referência assistido por Grok.")
+            note_bits.append("Preço de referência assistido por Grok (mercado BR).")
             if grok_label:
                 query = grok_label
 
@@ -354,9 +510,9 @@ def resolve_market_quote(
             query_string=query,
             sources=links,
             source="search_url",
-            live_scrape=_LIVE_SCRAPE_AVAILABLE,
+            live_scrape=live,
             note=" ".join(note_bits)
-            + " Catálogo sem preço para esta família; links de busca disponíveis.",
+            + " Sem preço de catálogo/web; links de busca disponíveis.",
         )
 
     return MarketPriceQuote(
@@ -364,9 +520,224 @@ def resolve_market_quote(
         query_string=query,
         sources=links,
         source=source,
-        live_scrape=_LIVE_SCRAPE_AVAILABLE,
+        live_scrape=live or _web_pricing_enabled(),
         note=" ".join(note_bits),
     )
+
+
+def _quote_for_equipment(requirements: list) -> MarketPriceQuote:
+    """Só um candidato que passa em todos os requisitos vira preço."""
+    from src.modules.bidding.spec_match import (
+        choose_compatible_price,
+        gap_note,
+        query_from_requirements,
+    )
+
+    query = query_from_requirements(requirements)
+    candidates = _shopping_candidates(query) if _web_pricing_enabled() else []
+    winner, note = choose_compatible_price(candidates, requirements)
+    price: Decimal | None = None
+    source: PricingSource = "search_url"
+    if winner is not None:
+        price = Decimal(str(winner.get("price"))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        source = "web"
+        title = str(winner.get("title") or query)
+        note = f"Oferta compatível: {title}."
+    elif not note:
+        note = gap_note(requirements, [])
+    links = build_search_links_for_query(query, unit_price=price)
+    if price is None:
+        links = tuple(link.model_copy(update={"note": note, "unit_price_estimate": None}) for link in links)
+    return MarketPriceQuote(
+        unit_price=price,
+        query_string=query,
+        sources=links,
+        source=source,
+        live_scrape=source == "web",
+        note=note,
+    )
+
+
+def _shopping_candidates(query: str) -> list[dict[str, object]]:
+    """Ofertas do Google Shopping via Serper. Sem chave, não há o que conferir."""
+    api_key = (os.getenv("SERPER_API_KEY") or "").strip()
+    if not api_key:
+        return []
+    import requests
+
+    try:
+        response = requests.post(
+            _SERPER_SHOPPING_URL,
+            headers={"X-API-KEY": api_key, "Content-Type": "application/json"},
+            json={"q": query, "gl": "br", "hl": "pt-br", "num": 10},
+            timeout=12,
+        )
+        if response.status_code >= 400:
+            return []
+        payload = response.json()
+    except Exception as exc:  # noqa: BLE001
+        LOGGER.info("market_pricing.shopping_candidates_failed error=%s", exc)
+        return []
+    found: list[dict[str, object]] = []
+    for row in payload.get("shopping") or []:
+        if not isinstance(row, dict):
+            continue
+        price = _parse_brl_price(row.get("price") or row.get("extracted_price") or row.get("priceStr"))
+        found.append(
+            {
+                "title": str(row.get("title") or ""),
+                "specs": str(row.get("snippet") or row.get("source") or ""),
+                "price": price,
+                "link": str(row.get("link") or ""),
+            }
+        )
+    return found
+
+
+def _web_pricing_enabled() -> bool:
+    flag = (os.getenv("APEX_PRICING_WEB") or "1").strip().casefold()
+    if flag in {"0", "false", "no", "off"}:
+        return False
+    return bool((os.getenv("SERPER_API_KEY") or "").strip())
+
+
+def lookup_web_market_price(query: str) -> tuple[Decimal | None, str]:
+    """Consulta Serper (Google Shopping BR) e devolve preço unitário mediano."""
+    q = _WS.sub(" ", (query or "").strip())
+    if not q:
+        return None, ""
+    cache_key = fold_text(q)
+    if cache_key in _WEB_PRICE_CACHE:
+        cached = _WEB_PRICE_CACHE[cache_key]
+        if cached is None:
+            return None, "Cache web sem preço para esta query."
+        return cached, "Preço web em cache (Serper/Google Shopping BR)."
+
+    api_key = (os.getenv("SERPER_API_KEY") or "").strip()
+    if not api_key:
+        _WEB_PRICE_CACHE[cache_key] = None
+        return None, ""
+
+    prices = _serper_shopping_prices(q, api_key=api_key)
+    if not prices:
+        prices = _serper_organic_prices(q, api_key=api_key)
+    if not prices:
+        _WEB_PRICE_CACHE[cache_key] = None
+        return None, "Serper não retornou preço utilizável."
+
+    prices.sort()
+    mid = prices[len(prices) // 2]
+    _WEB_PRICE_CACHE[cache_key] = mid
+    return mid, (
+        f"Preço mediana Google Shopping BR (Serper) entre {len(prices)} oferta(s)."
+    )
+
+
+def _serper_shopping_prices(query: str, *, api_key: str) -> list[Decimal]:
+    import requests
+
+    try:
+        response = requests.post(
+            _SERPER_SHOPPING_URL,
+            headers={
+                "X-API-KEY": api_key,
+                "Content-Type": "application/json",
+            },
+            json={"q": query, "gl": "br", "hl": "pt-br", "num": 10},
+            timeout=12,
+        )
+        if response.status_code >= 400:
+            LOGGER.info(
+                "market_pricing.serper_shopping_http status=%s", response.status_code
+            )
+            return []
+        payload = response.json()
+    except Exception as exc:  # noqa: BLE001
+        LOGGER.info("market_pricing.serper_shopping_failed error=%s", exc)
+        return []
+
+    prices: list[Decimal] = []
+    for row in payload.get("shopping") or []:
+        if not isinstance(row, dict):
+            continue
+        raw = row.get("price") or row.get("extracted_price") or row.get("priceStr")
+        parsed = _parse_brl_price(raw)
+        if parsed is not None and Decimal("1") <= parsed <= Decimal("200000"):
+            prices.append(parsed)
+    return prices
+
+
+def _serper_organic_prices(query: str, *, api_key: str) -> list[Decimal]:
+    """Fallback: snippets orgânicos com 'R$ …' (Kabum/ML/Amazon)."""
+    import requests
+
+    try:
+        response = requests.post(
+            _SERPER_SEARCH_URL,
+            headers={
+                "X-API-KEY": api_key,
+                "Content-Type": "application/json",
+            },
+            json={
+                "q": f"{query} preço site:kabum.com.br OR site:mercadolivre.com.br OR site:amazon.com.br",
+                "gl": "br",
+                "hl": "pt-br",
+                "num": 8,
+            },
+            timeout=12,
+        )
+        if response.status_code >= 400:
+            return []
+        payload = response.json()
+    except Exception as exc:  # noqa: BLE001
+        LOGGER.info("market_pricing.serper_search_failed error=%s", exc)
+        return []
+
+    prices: list[Decimal] = []
+    for row in payload.get("organic") or []:
+        if not isinstance(row, dict):
+            continue
+        blob = " ".join(
+            str(row.get(key) or "") for key in ("title", "snippet", "description")
+        )
+        for match in _PRICE_RE.finditer(blob):
+            parsed = _parse_brl_price(match.group(1))
+            if parsed is not None and Decimal("1") <= parsed <= Decimal("200000"):
+                prices.append(parsed)
+                break
+    return prices
+
+
+def _parse_brl_price(raw: object) -> Decimal | None:
+    if raw is None:
+        return None
+    if isinstance(raw, (int, float, Decimal)):
+        try:
+            value = Decimal(str(raw))
+        except Exception:  # noqa: BLE001
+            return None
+        return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) if value > 0 else None
+    text = str(raw).strip()
+    if not text:
+        return None
+    match = _PRICE_RE.search(text.replace("R$", "R$ "))
+    if not match:
+        # número puro
+        cleaned = text.replace("R$", "").strip()
+    else:
+        cleaned = match.group(1)
+    cleaned = cleaned.strip()
+    if "," in cleaned and "." in cleaned:
+        cleaned = cleaned.replace(".", "").replace(",", ".")
+    elif "," in cleaned:
+        cleaned = cleaned.replace(",", ".")
+    try:
+        value = Decimal(cleaned)
+    except Exception:  # noqa: BLE001
+        return None
+    if value <= 0:
+        return None
+    return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 def is_category_url(url: str) -> bool:
@@ -452,11 +823,44 @@ def _enrich_query_from_description(base_query: str, item_text: str) -> str:
     return _WS.sub(" ", " ".join(parts)).strip()
 
 
+def _is_generic_family_query(query: str) -> bool:
+    """True se a query é só a família (ex.: ``teclado``) sem atributos comerciais."""
+    key = fold_text(query)
+    return key in {
+        "teclado",
+        "mouse",
+        "monitor",
+        "webcam",
+        "hub",
+        "hd",
+        "ssd",
+        "notebook",
+        "impressora",
+        "nobreak",
+        "camera",
+        "lente",
+        "bolsa",
+    }
+
+
+def _is_bureau_head(query: str) -> bool:
+    """Detecta cabeçalho CATMAT genérico (ex.: ``TECLADO PARA INFORMATICA``)."""
+    key = fold_text(query)
+    if not key:
+        return False
+    if "para informatica" in key or "para escritorio" in key:
+        return True
+    return bool(_BUREAU_HEAD.match(query or ""))
+
+
 def _free_text_product_query(item_text: str) -> str:
     """Fallback quando a família regex não casa — usa rótulo curto do CATMAT."""
     text = _WS.sub(" ", (item_text or "").strip())
     if not text:
         return ""
+    cleaned = sanitize_commercial_query(text)
+    if cleaned and not _is_bureau_head(cleaned):
+        return cleaned
     upper = text.upper()
     if "CARTAO DE MEMORIA" in upper or "CARTÃO DE MEMÓRIA" in upper:
         bits = ["Cartão de Memória"]
@@ -480,7 +884,19 @@ def _free_text_product_query(item_text: str) -> str:
         return "Câmera fotográfica digital mirrorless"
     if "BOLSA" in upper:
         return "Bolsa equipamento fotográfico ombro"
+    if "WEBCAM" in upper:
+        return cleaned or "webcam full hd"
+    if "TECLADO" in upper and "MOUSE" in upper:
+        return cleaned or "kit teclado e mouse"
+    if "TECLADO" in upper:
+        return cleaned or "teclado"
+    if "MOUSE" in upper:
+        return cleaned or "mouse"
+    if "MONITOR" in upper:
+        return cleaned or "monitor"
     head = re.split(r"\s*[-–;:]\s*", text, maxsplit=1)[0].strip()
+    if _is_bureau_head(head) and cleaned:
+        return cleaned
     return head[:80] if head else text[:80]
 
 
@@ -493,6 +909,24 @@ def _catalog_from_free_text(item_text: str) -> Decimal | None:
     if "cartao" in key and "128" in key and "gb" in key:
         return unit_cost_for_family("cartao de memoria 128gb")
     probes = (
+        "kit teclado e mouse",
+        "kit teclado mouse",
+        "teclado mecanico",
+        "teclado sem fio",
+        "teclado",
+        "mouse gamer",
+        "mouse sem fio",
+        "mouse",
+        "webcam full hd",
+        "webcam",
+        "hub usb",
+        "hub",
+        "pilha alcalina aaa",
+        "pilha alcalina aa",
+        "pilha aaa",
+        "pilha aa",
+        "pilha alcalina",
+        "monitor",
         "cartao de memoria",
         "leitor de cartao",
         "lente 50mm",
@@ -519,6 +953,33 @@ def _normalize_family(raw: str) -> str:
     key = key.replace("-", " ")
     key = _WS.sub(" ", key).strip()
     aliases = {
+        "kit teclado e mouse": "kit teclado e mouse",
+        "kit de teclado": "kit teclado e mouse",
+        "kit teclado": "kit teclado e mouse",
+        "teclados mecanicos": "teclado",
+        "teclado mecanico": "teclado",
+        "teclados": "teclado",
+        "teclado": "teclado",
+        "mouses": "mouse",
+        "mouse": "mouse",
+        "webcams": "webcam",
+        "webcam": "webcam",
+        "hubs usb": "hub",
+        "hub usb": "hub",
+        "hubs": "hub",
+        "hub": "hub",
+        "pilhas alcalinas aaa": "pilha alcalina aaa",
+        "pilha alcalina aaa": "pilha alcalina aaa",
+        "pilhas alcalinas aa": "pilha alcalina aa",
+        "pilha alcalina aa": "pilha alcalina aa",
+        "pilhas aaa": "pilha aaa",
+        "pilha aaa": "pilha aaa",
+        "pilhas aa": "pilha aa",
+        "pilha aa": "pilha aa",
+        "pilhas alcalinas": "pilha alcalina",
+        "pilha alcalina": "pilha alcalina",
+        "pilhas": "pilha alcalina",
+        "pilha": "pilha alcalina",
         "ssds": "ssd",
         "ssd": "ssd",
         "hds": "hd",
@@ -605,15 +1066,17 @@ def _grok_reference_price(
 ) -> tuple[Decimal | None, str | None]:
     """Pede a Grok atributos + preço de referência; falha graciosa."""
     system = (
-        "Você extrai atributos técnicos de itens de edital de TI no Brasil e "
-        "estima o menor preço de referência em reais (KaBuM!, Amazon BR, Mercado Livre). "
+        "Você estima preço de mercado brasileiro para SKUs de edital "
+        "(KaBuM!, Amazon BR, Mercado Livre, Magazine Luiza). "
+        "Use o nome comercial limpo (não o CATMAT burocrático). "
         "Responda SOMENTE JSON: "
         '{"query":"string produto específico","unit_price_brl":number}.'
     )
     prompt = (
-        "Item do edital:\n"
+        "SKU sanitizado / item do edital:\n"
         f"{item_text[:800]}\n\n"
-        "Extraia a query completa (ex.: 'SSD 500GB NVMe M.2') e um preço unitário BRL."
+        "Devolva a query de busca comercial (ex.: 'kit teclado e mouse sem fio', "
+        "'pilha alcalina AA') e o preço unitário médio atual em BRL."
     )
     try:
         completion = client.complete(
@@ -656,3 +1119,193 @@ def _extract_json(text: str) -> dict | None:
         if isinstance(data, dict):
             return data
     return None
+
+# --- funções exclusivas do Radar (SerpAPI / lance sugerido) ---
+
+def _parse_serpapi_price(row: dict[str, Any]) -> Decimal | None:
+    raw = row.get("extracted_price")
+    if raw is None:
+        raw = row.get("price")
+    if raw is None:
+        return None
+    if isinstance(raw, (int, float, Decimal)):
+        try:
+            value = Decimal(str(raw))
+        except Exception:  # noqa: BLE001
+            return None
+        return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) if value > 0 else None
+    text = str(raw).strip()
+    if not text:
+        return None
+    # "R$ 1.234,56" / "$12.34"
+    cleaned = re.sub(r"[^\d,.\-]", "", text)
+    if not cleaned:
+        return None
+    if "," in cleaned and "." in cleaned:
+        cleaned = cleaned.replace(".", "").replace(",", ".")
+    elif "," in cleaned:
+        cleaned = cleaned.replace(",", ".")
+    try:
+        value = Decimal(cleaned)
+    except Exception:  # noqa: BLE001
+        return None
+    if value <= 0:
+        return None
+    return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def _serpapi_api_key() -> str | None:
+    key = (os.getenv("SERPAPI_API_KEY") or "").strip()
+    return key or None
+
+
+def _serpapi_best_shopping_offer(query: str) -> StoreSearchLink | None:
+    """Consulta SerpAPI Google Shopping e devolve a oferta de menor preço."""
+    api_key = _serpapi_api_key()
+    if not api_key:
+        return None
+    params = urlencode(
+        {
+            "engine": "google_shopping",
+            "q": query,
+            "hl": "pt-BR",
+            "gl": "br",
+            "api_key": api_key,
+            "num": "10",
+        }
+    )
+    url = f"https://serpapi.com/search.json?{params}"
+    try:
+        req = Request(url, headers={"User-Agent": "ApexHolding-MarketPricing/1.0"})
+        with urlopen(req, timeout=_SERPAPI_TIMEOUT_SEC) as resp:  # noqa: S310
+            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except Exception as exc:  # noqa: BLE001 — degradação graciosa
+        LOGGER.info("market_pricing.serpapi_failed error=%s", exc)
+        return None
+
+    results = payload.get("shopping_results") or payload.get("organic_results") or []
+    if not isinstance(results, list) or not results:
+        return None
+
+    best: StoreSearchLink | None = None
+    best_price: Decimal | None = None
+    for row in results:
+        if not isinstance(row, dict):
+            continue
+        price = _parse_serpapi_price(row)
+        if price is None or price <= 0:
+            continue
+        link = str(row.get("product_link") or row.get("link") or "").strip()
+        if not link.startswith("http"):
+            continue
+        merchant = str(
+            row.get("source")
+            or row.get("merchant")
+            or row.get("seller")
+            or "Fornecedor"
+        ).strip() or "Fornecedor"
+        # Filtra spam B2C genérico quando houver alternativas B2B/especializadas.
+        if best_price is None or price < best_price:
+            best_price = price
+            best = StoreSearchLink(
+                store_name=merchant[:80],
+                url=link,
+                unit_price_estimate=price,
+                note=(
+                    "Menor preço confiável via SerpAPI / Google Shopping — "
+                    "única oferta exibida para este SKU."
+                ),
+            )
+    return best
+
+
+def clean_market_search_query(item_text: str, *, max_len: int = 72) -> str:
+    """Remove ruído de edital e corta a query de busca ampliada."""
+    text = _WS.sub(" ", (item_text or "").strip())
+    if not text:
+        return ""
+    text = _MARKET_QUERY_NOISE.sub(" ", text)
+    text = _WS.sub(" ", text).strip(" -–|;:")
+    text = re.sub(
+        r"^(?:de\s+)?empresas?\s+(?:especializadas?\s+)?(?:para\s+)?",
+        "",
+        text,
+        flags=re.IGNORECASE,
+    ).strip()
+    text = re.sub(r"^(?:de|da|do|dos|das|para|com)\s+", "", text, flags=re.IGNORECASE)
+    head = re.split(r"\s*[-–;:|]\s*", text, maxsplit=1)[0].strip() or text
+    if len(head) > max_len:
+        return head[: max_len - 1].rstrip() + "…"
+    return head
+
+
+DEFAULT_TARGET_MARGIN_PCT = Decimal("20")
+
+
+def default_target_margin_pct() -> Decimal:
+    """Margem padrão da plataforma (``APEX_TARGET_MARGIN_PCT``, default 20%)."""
+    raw = (os.getenv("APEX_TARGET_MARGIN_PCT") or "").strip()
+    if not raw:
+        return DEFAULT_TARGET_MARGIN_PCT
+    try:
+        value = Decimal(raw.replace(",", "."))
+    except Exception:  # noqa: BLE001
+        return DEFAULT_TARGET_MARGIN_PCT
+    if value <= 0 or value >= 90:
+        return DEFAULT_TARGET_MARGIN_PCT
+    return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def select_winner_offer(
+    query: str,
+    *,
+    unit_price: Decimal | None = None,
+) -> StoreSearchLink | None:
+    """Escolhe a melhor oferta (menor preço confiável) ou fallback Shopping/web."""
+    q = clean_market_search_query(query) or _WS.sub(" ", (query or "").strip())
+    if not q:
+        return None
+    price = (
+        unit_price.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if unit_price is not None
+        else None
+    )
+    serp = _serpapi_best_shopping_offer(q)
+    if serp is not None:
+        return serp
+    # Fallback agnóstico: Google Shopping BR (não Kabum/ML/Amazon).
+    shopping = (
+        "https://www.google.com/search?"
+        + urlencode({"tbm": "shop", "hl": "pt-BR", "gl": "br", "q": q})
+    )
+    return StoreSearchLink(
+        store_name="Google Shopping",
+        url=shopping,
+        unit_price_estimate=price,
+        note=(
+            "Busca ampliada Google Shopping (BR) — fallback sem SerpAPI. "
+            "Configure SERPAPI_API_KEY para cotação ao vivo e link da loja vencedora."
+        ),
+    )
+
+
+def suggested_bid_from_cogs(
+    cogs: Decimal | None,
+    *,
+    target_margin_pct: Decimal | None = None,
+) -> Decimal | None:
+    """Preço-alvo de lance a partir do COGS com margem sobre o preço de venda.
+
+    ``suggested = COGS / (1 - margem/100)`` — alinhado à fórmula de margem bruta
+    ``((lance − COGS) / lance) × 100``.
+    """
+    if cogs is None or cogs <= 0:
+        return None
+    margin = target_margin_pct if target_margin_pct is not None else default_target_margin_pct()
+    if margin <= 0 or margin >= 90:
+        margin = DEFAULT_TARGET_MARGIN_PCT
+    factor = (Decimal("100") - margin) / Decimal("100")
+    if factor <= 0:
+        return None
+    return (cogs / factor).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+

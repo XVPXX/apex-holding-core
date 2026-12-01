@@ -7,7 +7,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&family=Source+Serif+4:opsz,wght@8..60,500;8..60,600;8..60,700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Serif:wght@500;600&display=swap"
       rel="stylesheet"
     />
     <link rel="stylesheet" href="/static/dashboard.css" />
@@ -18,11 +18,11 @@
 
     <div class="detail-shell">
       <nav class="detail-nav">
-        <a class="back-link" href="/">← Dashboard</a>
+        <a class="back-link" id="back-link" href="/#radar">← Voltar ao Radar</a>
         <p class="brand-inline">Apex Holding</p>
       </nav>
 
-      <header class="detail-hero">
+      <header class="detail-hero glass">
         <div class="detail-hero-top">
           <p class="control-badge" id="detail-control" aria-label="Número de controle">—</p>
           <span class="countdown-pill" id="detail-countdown" hidden>—</span>
@@ -43,8 +43,16 @@
             <dd id="detail-municipality">—</dd>
           </div>
           <div>
+            <dt>Modalidade</dt>
+            <dd id="detail-modality">—</dd>
+          </div>
+          <div>
             <dt>Valor estimado</dt>
             <dd id="detail-value">—</dd>
+          </div>
+          <div>
+            <dt>Abertura</dt>
+            <dd id="detail-open">—</dd>
           </div>
           <div>
             <dt>Encerramento</dt>
@@ -55,29 +63,123 @@
             <dd id="detail-status">—</dd>
           </div>
         </dl>
+        <p class="detail-window-note muted" id="detail-window-note" hidden></p>
       </header>
 
-      <section class="arbitration-panel" id="arbitration-panel" aria-label="Painel de Arbitragem Financeira">
+      <div id="doc-flag" class="state-error" hidden></div>
+      <div id="qty-warning" class="state-error" hidden></div>
+
+      <div class="detail-layout">
+      <div class="detail-main">
+      <section class="detail-secondary glass" id="detail-items-panel">
+        <header class="panel-subheader">
+          <h2>Itens oficiais</h2>
+        </header>
+        <div class="arb-items-block" id="arb-breakdown" hidden>
+          <div class="arb-items-head">
+            <h3>Itens oficiais do edital</h3>
+            <p class="muted" id="arb-items-sub">Comparativo órgão × mercado por linha.</p>
+          </div>
+          <div class="arb-accordion" id="arb-lines" role="list"></div>
+          <details class="arb-sources-block" id="arb-sources-wrap">
+            <summary>Menor preço encontrado só quando o produto é compatível</summary>
+            <ul class="arb-sources" id="arb-sources"></ul>
+            <p class="arb-disclaimer">
+              Busca ampliada. Exibe a melhor oferta de referência por item.
+              A margem viável usa só a cotação de fornecedor.
+            </p>
+          </details>
+        </div>
+        <h3>Documentos do edital</h3>
+        <p id="pdf-tr-badge" class="badge" hidden>Termo de referência analisado</p>
+        <p class="muted" id="edital-docs">Os PDFs oficiais aparecem abaixo. A habilitação da empresa fica em Configurações.</p>
+        <ul id="edital-files" class="doc-list"></ul>
+        <h3>Prazos da disputa</h3>
+        <form id="deadline-form" class="supplier-form">
+          <label>Prazo da proposta <input id="deadline-proposal" type="text" inputmode="numeric" placeholder="DD/MM/AAAA" maxlength="10"></label>
+          <label>Sessão <input id="deadline-session" type="text" inputmode="numeric" placeholder="DD/MM/AAAA" maxlength="10"></label>
+          <label>Entrega <input id="deadline-delivery" type="text" inputmode="numeric" placeholder="DD/MM/AAAA" maxlength="10"></label>
+          <label>Pagamento previsto <input id="deadline-payment" type="text" inputmode="numeric" placeholder="DD/MM/AAAA" maxlength="10"></label>
+          <button type="submit" class="row-cta secondary">Salvar prazos</button>
+        </form>
+        <p id="deadline-status" class="muted" hidden></p>
+      </section>
+
+      <section class="supplier-quote glass" id="supplier-quote" aria-label="Cotação de fornecedor">
+        <header>
+          <p class="section-kicker">Em cotação</p>
+          <h2>Custo do fornecedor</h2>
+          <p class="muted">A margem usa a melhor cotação de cada item (menor custo + frete). O histórico fica abaixo.</p>
+        </header>
+        <div id="missing-quotes" class="state-empty">Itens sem cotação aparecem depois que o edital carrega.</div>
+        <form id="supplier-quote-form" class="supplier-form">
+          <label>Item <input id="quote-item" type="number" min="0" step="1" value="1"></label>
+          <label>Fornecedor
+            <select id="quote-supplier-id"><option value="">Nome livre</option></select>
+          </label>
+          <label>Nome <input id="quote-supplier" type="text" placeholder="Nome"></label>
+          <label>Marca / modelo <input id="quote-brand" type="text" required placeholder="Obrigatório no pregão"></label>
+          <label>Custo unitário (R$) <input id="quote-unit" type="text" inputmode="decimal" required></label>
+          <label>Frete do item (R$) <input id="quote-freight" type="text" inputmode="decimal" value="0"></label>
+          <button type="submit" class="row-cta primary">Salvar cotação</button>
+        </form>
+        <p id="quote-status" class="settings-hint" hidden></p>
+        <ul id="quote-list" class="quote-list"></ul>
+        <form id="offer-terms" class="supplier-form">
+          <label>Validade da proposta (dias) <input id="offer-validity" type="number" min="1" value="60"></label>
+          <label>Prazo de entrega <input id="offer-delivery" type="text" placeholder="Ex.: 30 dias após a ordem de fornecimento"></label>
+          <label>Condições de pagamento <input id="offer-payment" type="text" placeholder="Conforme o edital"></label>
+          <button type="submit" class="row-cta primary">Salvar preços da proposta</button>
+        </form>
+        <p id="offer-status" class="settings-hint" hidden></p>
+        <p class="offer-links">
+          <a id="proposal-link" class="row-cta secondary" href="#">Proposta ao órgão</a>
+          <a id="cost-sheet-link" class="row-cta secondary" href="#">Planilha de custos</a>
+        </p>
+        <p class="muted">A planilha fica só com você. A proposta enviada ao órgão não mostra fornecedor nem custo.</p>
+      </section>
+      </div>
+
+      <div class="detail-side">
+      <section class="arbitration-panel glass" id="arbitration-panel" aria-label="Conta da margem">
         <header class="arb-header">
           <div>
-            <p class="audit-kicker">Arbitragem financeira</p>
+            <p class="audit-kicker">Conta da margem</p>
             <h2>Resumo do lote</h2>
           </div>
           <p class="arb-anchor muted" id="arb-anchor">
             Âncora: valor estimado do edital (máx. do lote)
           </p>
         </header>
+        <div class="arb-secret-box" id="arb-secret-box" hidden>
+          <p class="arb-secret-title">
+            <span class="sigiloso-badge">Sigiloso (Lei 14.133)</span>
+            Teto do lote oculto no PNCP
+          </p>
+          <p class="muted" id="arb-secret-copy">
+            O valor do órgão está oculto. A sugestão de lance usa o custo informado
+            e a margem que você definiu.
+          </p>
+        </div>
+        <div class="arb-concession-box" id="arb-concession-box" hidden>
+          <p class="arb-concession-title" id="arb-concession-title">
+            Contrato de Concessão / Imóvel — Sem Custos de Insumos de Revenda.
+            Analisar viabilidade contratual via Auditoria Grok.
+          </p>
+        </div>
+        <p class="arb-coverage muted" id="arb-coverage" hidden></p>
         <div class="arbitration-metrics" id="arbitration-metrics">
           <div class="arb-metric">
-            <span class="label">Valor Total Edital</span>
+            <span class="label" id="arb-max-bid-label">Valor Total Edital</span>
             <strong id="arb-max-bid">—</strong>
           </div>
-          <div class="arb-metric">
-            <span class="label">Custo Total Itens</span>
+          <div class="arb-metric" id="arb-cost-metric">
+            <span class="label">Custo Estimado de Aquisição</span>
             <strong id="arb-cost">—</strong>
+            <span class="arb-metric-hint muted" id="arb-cost-hint" hidden></span>
           </div>
           <div class="arb-metric">
-            <span class="label">Margem do Lote</span>
+            <span class="label" id="arb-margin-label">Margem do Lote</span>
             <strong id="arb-margin">—</strong>
           </div>
           <div class="arb-metric arb-viability-wrap">
@@ -86,38 +188,20 @@
           </div>
         </div>
         <p class="margin-note" id="arb-note"></p>
-
-        <div class="arb-items-block" id="arb-breakdown" hidden>
-          <h3>Itens oficiais do edital</h3>
-          <div class="arb-accordion" id="arb-lines" role="list"></div>
-
-          <details class="arb-sources-block">
-            <summary>Fontes de mercado (busca por produto)</summary>
-            <ul class="arb-sources" id="arb-sources"></ul>
-            <p class="arb-disclaimer">
-              Links de busca derivados da descrição oficial — KaBuM!, Amazon,
-              Mercado Livre. Sem scrape ao vivo.
-            </p>
-          </details>
-        </div>
       </section>
 
-      <section class="detail-actions" aria-label="Ações do edital">
-        <button type="button" class="row-cta primary gold-interactive" id="favorite-btn">
-          Adicionar às Favoritas
-        </button>
-        <button
-          type="button"
-          class="row-cta secondary"
-          id="pipeline-add-btn"
-          hidden
-          title="Disponível após favoritar"
-        >
-          Enviar ao Pipeline
-        </button>
+      <section class="detail-action-bar glass" aria-label="Ações do edital">
+        <div class="detail-actions-primary">
+          <button type="button" class="row-cta primary gold-interactive" id="audit-btn">
+            Auditar Edital &amp; Margem
+          </button>
+          <button type="button" class="row-cta primary gold-interactive" id="favorite-btn">
+            Favoritar
+          </button>
+        </div>
         <a
           id="pncp-link"
-          class="row-cta secondary"
+          class="row-cta secondary detail-pncp-cta"
           href="#"
           target="_blank"
           rel="noopener noreferrer"
@@ -125,36 +209,16 @@
         >
           Abrir no PNCP
         </a>
-        <button type="button" class="row-cta secondary" id="audit-btn">
-          Auditar Edital &amp; Margem
-        </button>
-        <button type="button" class="row-cta ghost" id="dispatch-btn">
-          Despachar para o Slack
-        </button>
       </section>
       <p id="pipeline-status" class="dispatch-status" hidden aria-live="polite"></p>
+      <!-- Hooks legados (fluxo Radar → Favoritar → Pipeline; Slack via API interna) -->
+      <button type="button" id="pipeline-add-btn" hidden tabindex="-1" aria-hidden="true"></button>
+      <button type="button" id="dispatch-btn" hidden tabindex="-1" aria-hidden="true"></button>
       <p id="dispatch-status" class="dispatch-status" hidden aria-live="polite"></p>
 
       <details class="detail-secondary glass" id="detail-secondary">
-        <summary>Dados complementares do edital</summary>
-        <div class="secondary-grid">
-          <div>
-            <h3>Prazos &amp; modalidade</h3>
-            <dl class="kv">
-              <div>
-                <dt>Abertura</dt>
-                <dd id="detail-open">—</dd>
-              </div>
-              <div>
-                <dt>Modalidade</dt>
-                <dd id="detail-modality">—</dd>
-              </div>
-              <div>
-                <dt>Logística</dt>
-                <dd id="detail-logistics">—</dd>
-              </div>
-            </dl>
-          </div>
+        <summary>Objeto e informações complementares</summary>
+        <div class="secondary-grid secondary-grid-single">
           <div>
             <h3>Objeto completo</h3>
             <p id="detail-object" class="object-full">—</p>
@@ -162,11 +226,13 @@
           </div>
         </div>
       </details>
+      <!-- Kept for JS hooks; logistics HQ bias removed from UI -->
+      <span id="detail-logistics" hidden></span>
 
-      <section class="audit-panel-inline" id="audit-panel" hidden>
+      <section class="audit-panel-inline glass" id="audit-panel" hidden>
         <header>
-          <p class="audit-kicker">Auditoria Grok</p>
-          <h2>Margem &amp; riscos</h2>
+          <p class="audit-kicker">Análise do edital</p>
+          <h2>Margem e riscos</h2>
         </header>
         <div id="audit-body">
           <p class="empty">Preparando análise…</p>
@@ -174,6 +240,8 @@
       </section>
 
       <p id="error" class="error" hidden></p>
+      </div>
+      </div>
     </div>
     <script src="/static/detail.js"></script>
   </body>

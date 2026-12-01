@@ -7,7 +7,7 @@ import os
 import threading
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
-from typing import Literal
+from typing import Literal, Sequence
 from urllib.parse import unquote
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -23,6 +23,10 @@ from src.modules.bidding.pncp_client import (
     BRASILIA,
     BRAZIL_UFS,
     DEFAULT_SEARCH_STATUS,
+    LIVE_PROPOSTA_MAX_PAGES,
+    LIVE_SEARCH_MAX_PAGES,
+    LIVE_SEARCH_PAGE_SIZE,
+    MAX_PAGE_SIZE,
     MIN_PAGE_SIZE,
     PROPOSTA_MAX_PAGES,
     BiddingNotice,
@@ -35,6 +39,7 @@ from src.modules.bidding.pncp_client import (
     edital_public_url_for_control,
     filter_active_notices,
     parse_control_number,
+    parse_pncp_reference,
     sanitize_search_term,
     simulated_notices,
     window_bounds,
@@ -51,12 +56,41 @@ from src.modules.grok_client import GrokClient
 LOGGER = logging.getLogger("src.modules.bidding.dashboard")
 
 StatusFilter = Literal["all", "active", "closed"]
-SortMode = Literal["close_asc", "value_desc"]
+SortMode = Literal["close_asc", "close_desc", "value_desc", "value_asc"]
+OfferKind = Literal["all", "produto", "servico"]
+# Slugs alinhados a `codigoModalidadeContratacao` da API pública PNCP.
+ModalityFilter = Literal[
+    "all",
+    "pregao_eletronico",
+    "dispensa",
+    "credenciamento",
+    "concorrencia_eletronica",
+]
 DataSource = Literal["live", "cache", "sim", "sqlite"]
 DashboardMode = Literal["live", "cache", "sim", "auto"]
 
-# Tokens curtos dos atalhos do Radar — evita timeout PNCP em queries longas.
-# Mantidos em sync com `data-q` em `src/core/static/dashboard.html`.
+# Códigos oficiais PNCP (`codigoModalidadeContratacao`).
+PNCP_MODALITY_CODES: dict[str, int | None] = {
+    "all": None,
+    "pregao_eletronico": 6,
+    "dispensa": 8,
+    "credenciamento": 12,
+    "concorrencia_eletronica": 4,
+}
+PNCP_MODALITY_NAME_HINTS: dict[str, tuple[str, ...]] = {
+    "pregao_eletronico": ("pregao - eletronico", "pregao eletronico"),
+    "dispensa": ("dispensa",),
+    "credenciamento": ("credenciamento",),
+    "concorrencia_eletronica": (
+        "concorrencia - eletronica",
+        "concorrencia eletronica",
+    ),
+}
+# Cache fino de produtos → live com Pregão Eletrônico (aquisição).
+_PRODUTO_LIVE_MODALITY_CODE = 6
+_PRODUTO_CACHE_THIN_FLOOR = 10
+
+# Legado (atalhos antigos) — a busca agnóstica NÃO injeta estes termos em `q`.
 CATEGORY_CHIP_QUERIES: dict[str, str] = {
     "Tecnologia & TI": "tecnologia",
     "Obras & Engenharia": "obra",
@@ -64,6 +98,14 @@ CATEGORY_CHIP_QUERIES: dict[str, str] = {
     "Saúde & Insumos": "saude",
     "Serviços Gerais": "servicos",
 }
+
+# Removido do motor de busca: macros estáticas de interesse → `q`.
+# Tags dinâmicas vêm de `semantic_tags.classify_notice_semantics` pós-fetch.
+INTEREST_Q_MACROS: dict[str, tuple[str, ...]] = {}
+
+PNCP_EMPTY_FILTERS_MSG = (
+    "Nenhum edital encontrado no PNCP para os filtros selecionados"
+)
 
 _SQLITE_BEST_EFFORT_LIMIT = 500
 
@@ -87,6 +129,11 @@ class DashboardFilters(BaseModel):
     min_value: Decimal | None = None
     max_value: Decimal | None = None
     sort: SortMode = "close_asc"
+    offer_kind: OfferKind = "all"
+    modality: ModalityFilter = "all"
+    registro_preco: bool = False
+    # Chips de interesse legados — não alimentam `q`; filtro local opcional.
+    interests: tuple[str, ...] = Field(default_factory=tuple)
 
 
 class DashboardRow(BaseModel):
@@ -104,6 +151,7 @@ class DashboardRow(BaseModel):
     status_name: str
     status: StatusFilter
     estimated_value: str | None = None
+    budget_secret: bool = False
     proposal_open_at: str | None = None
     proposal_close_at: str | None = None
     seconds_remaining: int | None = None
@@ -114,6 +162,12 @@ class DashboardRow(BaseModel):
     distance_km: float | None = None
     low_logistics_cost: bool = False
     logistics_badge: str = ""
+    category_tag: str = ""
+    object_nature: str = ""
+    skip_goods_cogs: bool = False
+    relevance_score: int = 0
+    relevance_band: str = ""
+    relevance_reasons: tuple[str, ...] = Field(default_factory=tuple)
 
 
 class DashboardMetrics(BaseModel):
@@ -145,8 +199,17 @@ class DashboardResult(BaseModel):
     available_municipalities: tuple[str, ...] = Field(default_factory=tuple)
     # Hybrid search: true when empty SQLite miss triggered an immediate PNCP call.
     live_fetch: bool = False
+    # Contagens honestas do pool pré-filtro de kind/modalidade (transparência UX).
+    kind_counts: dict[str, int] = Field(default_factory=dict)
+    modality_counts: dict[str, int] = Field(default_factory=dict)
+    live_modality_code: int | None = None
     # True when live results were upserted into SQLite during this request.
     hydrated_from_live: bool = False
+    # Contagens de diagnóstico (API bruta × pós-filtro de tags).
+    api_item_count: int | None = None
+    interest_matched_count: int | None = None
+    # Aviso quando tags/interesses zeram um pool regional não-vazio.
+    filter_empty_reason: str | None = None
 
 
 class NoticeDetail(BaseModel):
@@ -166,6 +229,7 @@ class NoticeDetail(BaseModel):
     status_name: str = ""
     status: StatusFilter = "all"
     estimated_value: str | None = None
+    budget_secret: bool = False
     proposal_open_at: str | None = None
     proposal_close_at: str | None = None
     seconds_remaining: int | None = None
@@ -178,6 +242,17 @@ class NoticeDetail(BaseModel):
     distance_km: float | None = None
     low_logistics_cost: bool = False
     logistics_badge: str = ""
+    category_tag: str = ""
+    object_nature: str = ""
+    skip_goods_cogs: bool = False
+    # Metadados do dossiê SQLite (PDF TR) — pintura offline-first.
+    pdf_analyzed: bool = False
+    pdf_attachment_title: str = ""
+    pdf_error: str | None = None
+    dossier_source: str = ""
+    relevance_score: int = 0
+    relevance_band: str = ""
+    relevance_reasons: tuple[str, ...] = Field(default_factory=tuple)
 
 
 def notice_status(notice: BiddingNotice, *, today: date | None = None) -> StatusFilter:
@@ -262,38 +337,281 @@ def matches_value_range(
     return True
 
 
+_SERVICE_HINTS = (
+    "servico",
+    "serviço",
+    "servicos",
+    "serviços",
+    "prestacao",
+    "prestação",
+    "credenciamento",
+    "mao de obra",
+    "mão de obra",
+    "consultoria",
+    "locacao de serv",
+    "locação de serv",
+    "manutencao",
+    "manutenção",
+    "vigilancia",
+    "vigilância",
+    "limpeza",
+    "terceiriz",
+)
+_PRODUCT_HINTS = (
+    "aquisicao",
+    "aquisição",
+    "fornecimento",
+    "compra de",
+    "material",
+    "equipamento",
+    "produto",
+    "mercadoria",
+    "insumo",
+    "pecas",
+    "peças",
+)
+
+
+def classify_offer_kind(notice: BiddingNotice) -> Literal["produto", "servico"]:
+    """Heurística produto × serviço a partir do objeto (+ modalidade como sinal fraco).
+
+    O PNCP não expõe Material/Serviço na listagem — só nos itens do edital
+    (`materialOuServico`). Aqui usamos dicas no objeto: aquisição/fornecimento
+    → produto; prestação/mão de obra → serviço.
+
+    Credenciamento **não** força serviço: muitos credenciamentos oficiais são
+    de fornecimento (Material). Empate com dicas de produto → produto.
+    Modalidades tipicamente de compra (pregão/dispensa) sem dica → produto.
+    """
+    from src.modules.bidding.filters import fold_text
+
+    modality = fold_text(notice.modality_name or "")
+    blob = fold_text(
+        " ".join(
+            [
+                notice.modality_name or "",
+                notice.object_text or "",
+                notice.complementary_info or "",
+            ]
+        )
+    )
+    service_hits = sum(1 for hint in _SERVICE_HINTS if hint in blob)
+    product_hits = sum(1 for hint in _PRODUCT_HINTS if hint in blob)
+    if product_hits > service_hits:
+        return "produto"
+    if service_hits > product_hits:
+        return "servico"
+    if product_hits and service_hits:
+        # Empate (ex.: "credenciamento" + "fornecimento") → produto.
+        return "produto"
+    if product_hits:
+        return "produto"
+    if service_hits:
+        return "servico"
+    if "pregao" in modality or "dispensa" in modality:
+        return "produto"
+    return "servico"
+
+
+def matches_offer_kind(
+    notice: BiddingNotice,
+    offer_kind: OfferKind | str | None,
+) -> bool:
+    """Filtro produto / serviço / todos."""
+    kind = (offer_kind or "all").strip().casefold()
+    if kind in ("", "all", "*", "ambos", "tudo"):
+        return True
+    if kind not in ("produto", "servico"):
+        return True
+    return classify_offer_kind(notice) == kind
+
+
+def normalize_modality_filter(value: str | None) -> ModalityFilter:
+    """Normaliza slug de modalidade (UI / query) → ModalityFilter."""
+    raw = (value or "all").strip().casefold().replace(" ", "_").replace("-", "_")
+    aliases = {
+        "": "all",
+        "all": "all",
+        "*": "all",
+        "todas": "all",
+        "tudo": "all",
+        "pregao": "pregao_eletronico",
+        "pregao_eletronico": "pregao_eletronico",
+        "pregao_eletrnico": "pregao_eletronico",
+        "pregão_eletrônico": "pregao_eletronico",
+        "6": "pregao_eletronico",
+        "dispensa": "dispensa",
+        "8": "dispensa",
+        "credenciamento": "credenciamento",
+        "12": "credenciamento",
+        "concorrencia": "concorrencia_eletronica",
+        "concorrencia_eletronica": "concorrencia_eletronica",
+        "concorrência_eletrônica": "concorrencia_eletronica",
+        "4": "concorrencia_eletronica",
+    }
+    cleaned = aliases.get(raw, raw)
+    if cleaned not in PNCP_MODALITY_CODES:
+        return "all"
+    return cleaned  # type: ignore[return-value]
+
+
+def modality_code_for(modality: ModalityFilter | str | None) -> int | None:
+    """Código PNCP `codigoModalidadeContratacao` ou None (= todas)."""
+    slug = normalize_modality_filter(None if modality is None else str(modality))
+    return PNCP_MODALITY_CODES.get(slug)
+
+
+def resolve_live_modality_code(filters: DashboardFilters) -> int | None:
+    """Código enviado ao PNCP no live: modalidade explícita ou bias de produto.
+
+    - Modalidade escolhida na UI → código oficial.
+    - `offer_kind=produto` sem modalidade → Pregão Eletrônico (6), onde a
+      maior parte das aquisições de Material aparece no portal.
+    """
+    explicit = modality_code_for(filters.modality)
+    if explicit is not None:
+        return explicit
+    if filters.offer_kind == "produto":
+        return _PRODUTO_LIVE_MODALITY_CODE
+    return None
+
+
+def build_pncp_text_query(
+    interests: Sequence[str] | None,
+    user_search: str = "",
+) -> tuple[str, tuple[str, ...]]:
+    """Monta `q` HTTP agnóstico: exatamente o termo digitado (sanitizado).
+
+    Tags de interesse **não** expandem macros — a plataforma é universal.
+    ``interests`` é ignorado aqui (mantido na assinatura por compat).
+    Retorna ``(http_q, local_terms)``; `q` vazio → omitir na API (listar por filtros).
+    """
+    _ = interests
+    user = sanitize_search_term(user_search or "")
+    if not user:
+        return "", ()
+    return user, (user,)
+
+
+def resolve_municipio_ibge(uf: str, municipality: str) -> int | None:
+    """Resolve código IBGE do município (MG completo; demais UFs best-effort)."""
+    from src.modules.bidding.mg_municipalities import fold_name, load_mg_municipalities
+
+    wanted = fold_name(municipality or "")
+    if not wanted:
+        return None
+    code = (uf or "").strip().upper()
+    if code == "MG":
+        try:
+            for row in load_mg_municipalities():
+                if fold_name(str(row.get("name") or "")) == wanted:
+                    ibge = row.get("ibge")
+                    return int(ibge) if ibge is not None else None
+        except Exception as exc:  # pragma: no cover
+            LOGGER.warning("dashboard.municipio_ibge_mg_failed error=%s", exc)
+    return None
+
+
+def matches_interest_macro(
+    notice: BiddingNotice,
+    interests: Sequence[str] | None,
+    *,
+    extra_terms: Sequence[str] | None = None,
+) -> bool:
+    """Compat: interesses não restringem mais a busca (motor agnóstico)."""
+    _ = notice, interests, extra_terms
+    return True
+
+
+
+def matches_modality(
+    notice: BiddingNotice,
+    modality: ModalityFilter | str | None,
+) -> bool:
+    """Filtro local por nome de modalidade (após live ou no cache SQLite)."""
+    from src.modules.bidding.filters import fold_text
+
+    slug = normalize_modality_filter(None if modality is None else str(modality))
+    if slug == "all":
+        return True
+    hints = PNCP_MODALITY_NAME_HINTS.get(slug) or ()
+    folded = fold_text(notice.modality_name or "")
+    if not folded:
+        return False
+    return any(hint in folded for hint in hints)
+
+
+def count_offer_kinds(notices: list[BiddingNotice]) -> dict[str, int]:
+    """Contagem produto/serviço no pool (transparência do feed)."""
+    counts = {"produto": 0, "servico": 0}
+    for notice in notices:
+        counts[classify_offer_kind(notice)] += 1
+    return counts
+
+
+def count_modalities(notices: list[BiddingNotice]) -> dict[str, int]:
+    """Contagem por nome de modalidade no pool."""
+    counts: dict[str, int] = {}
+    for notice in notices:
+        label = (notice.modality_name or "").strip() or "(sem modalidade)"
+        counts[label] = counts.get(label, 0) + 1
+    return dict(sorted(counts.items(), key=lambda item: (-item[1], item[0])))
+
+
 def sort_notices(
     notices: list[BiddingNotice],
     sort: SortMode,
 ) -> list[BiddingNotice]:
-    """Ordena por encerramento (urgentes primeiro) ou valor estimado (maior primeiro)."""
+    """Ordena por encerramento ou valor estimado (asc/desc)."""
     items = list(notices)
-    if sort == "value_desc":
+    if sort in ("value_desc", "value_asc"):
+        ascending = sort == "value_asc"
 
         def value_key(notice: BiddingNotice) -> tuple:
             value = notice.estimated_value
             if value is None:
                 return (1, Decimal("0"))
-            return (0, -value)
+            return (0, value if ascending else -value)
 
         items.sort(key=value_key)
         return items
 
-    # close_asc — mais urgentes (menor data de encerramento) primeiro
+    # close_asc — urgentes; close_desc — prazo mais longo primeiro
+    reverse_close = sort == "close_desc"
+
     def close_key(notice: BiddingNotice) -> tuple:
         close_at = notice.proposal_close_at
         if close_at is None:
             return (1, datetime.max.replace(tzinfo=BRASILIA))
-        return (0, close_at)
+        # Invert via timestamp sign for desc without reversing unstable ties oddly.
+        if reverse_close:
+            return (0, -close_at.timestamp())
+        return (0, close_at.timestamp())
 
     items.sort(key=close_key)
     return items
 
 
-def detail_path_for(control_number: str) -> str:
+def encode_control_path_segment(control_number: str) -> str:
+    """Codifica o número de controle para path HTTP.
+
+    O controle PNCP contém ``/`` (ano). ``%2F`` no path é rejeitado/decodificado
+    por vários proxies — trocamos ``/`` por ``@`` (seguro em path).
+    """
     from urllib.parse import quote
 
-    return f"/bidding/{quote(control_number or '', safe='')}"
+    cleaned = (control_number or "").strip().replace("/", "@")
+    return quote(cleaned, safe="@")
+
+
+def decode_control_path_segment(raw: str) -> str:
+    """Inverso de ``encode_control_path_segment``."""
+    text = unquote((raw or "").strip())
+    return text.replace("@", "/")
+
+
+def detail_path_for(control_number: str) -> str:
+    return f"/bidding/{encode_control_path_segment(control_number)}"
 
 
 def remember_notices(notices: list[BiddingNotice]) -> None:
@@ -315,6 +633,17 @@ def get_indexed_notice(control_number: str) -> BiddingNotice | None:
         return _NOTICE_BY_CONTROL.get(key)
 
 
+def _serialize_estimated_value(notice: BiddingNotice) -> tuple[str | None, bool]:
+    """Valor monetário serializado + flag de orçamento sigiloso (Lei 14.133)."""
+    secret = bool(getattr(notice, "budget_secret", False))
+    amount = notice.estimated_value
+    if secret or (amount is not None and amount == 0):
+        return None, True
+    if amount is None:
+        return None, False
+    return f"{amount:.2f}", False
+
+
 def serialize_notice(
     notice: BiddingNotice,
     *,
@@ -322,10 +651,10 @@ def serialize_notice(
     grok_client: GrokClient | None = None,
     include_object: bool = False,
 ) -> DashboardRow:
+    from src.modules.bidding.semantic_tags import classify_notice_semantics
+
     status = notice_status(notice, today=today)
-    value: str | None = None
-    if notice.estimated_value is not None:
-        value = f"{notice.estimated_value:.2f}"
+    value, budget_secret = _serialize_estimated_value(notice)
     summary = summarize_object(notice.object_text, grok_client=grok_client)
     # Listagem não inclui object_text longo — só o resumo executivo.
     _ = include_object  # reservado / API estável
@@ -335,6 +664,17 @@ def serialize_notice(
         uf=notice.uf,
     )
     countdown = countdown_fields(notice.proposal_close_at)
+    semantics = classify_notice_semantics(notice)
+    relevance = {"score": 0, "band": "", "reasons": []}
+    try:
+        from src.modules.bidding.company_profile import (
+            load_active_profile,
+            relevance_for_notice,
+        )
+
+        relevance = relevance_for_notice(notice, load_active_profile())
+    except Exception:
+        relevance = {"score": 0, "band": "", "reasons": []}
     return DashboardRow(
         control_number=notice.control_number,
         executive_summary=summary.text,
@@ -346,6 +686,7 @@ def serialize_notice(
         status_name=notice.status_name or status,
         status=status,
         estimated_value=value,
+        budget_secret=budget_secret,
         proposal_open_at=_fmt_dt(notice.proposal_open_at),
         proposal_close_at=_fmt_dt(notice.proposal_close_at),
         seconds_remaining=countdown["seconds_remaining"],  # type: ignore[arg-type]
@@ -356,6 +697,12 @@ def serialize_notice(
         distance_km=logistics["distance_km"],  # type: ignore[arg-type]
         low_logistics_cost=bool(logistics["low_logistics_cost"]),
         logistics_badge=str(logistics["logistics_badge"] or ""),
+        category_tag=str(semantics["category_tag"] or ""),
+        object_nature=str(semantics["object_nature"] or ""),
+        skip_goods_cogs=bool(semantics["skip_goods_cogs"]),
+        relevance_score=int(relevance.get("score") or 0),
+        relevance_band=str(relevance.get("band") or ""),
+        relevance_reasons=tuple(relevance.get("reasons") or ()),
     )
 
 
@@ -368,30 +715,116 @@ def serialize_notice_detail(
     arbitration: ArbitrationPanel | None = None,
     official_items: list[PncpLotItem] | tuple[PncpLotItem, ...] | None = None,
     pncp_client: PncpClient | None = None,
+    fetch_official_items: bool = False,
+    skip_market_quotes: bool = True,
+    allow_pncp_items: bool = True,
+    db_cache: BiddingDbCache | None = None,
+    prefer_dossier_arbitration: bool = True,
 ) -> NoticeDetail:
+    """Serializa o dossiê.
+
+    Por padrão ``skip_market_quotes=True``: metadados + margem preliminar
+    pintam na hora; o cliente busca cotações em ``/api/bids/<id>/quotes``.
+
+    ``fetch_official_items=True`` (enrich) força itens oficiais do PNCP.
+    Com ``allow_pncp_items=False``, itens vêm só do SQLite/dossiê.
+    """
     status = notice_status(notice, today=today)
-    value: str | None = None
-    if notice.estimated_value is not None:
-        value = f"{notice.estimated_value:.2f}"
-    summary = summarize_object(notice.object_text, grok_client=grok_client)
+    value, budget_secret = _serialize_estimated_value(notice)
+    # Resumo local rápido — Grok só sob demanda (auditoria), não no paint inicial.
+    summary = summarize_object(notice.object_text, grok_client=None)
+
+    cache = db_cache if db_cache is not None else _default_db_cache()
+    dossier = _safe_dossier(cache, notice.control_number)
+    dossier_source = "sqlite" if dossier else ""
+    allow_items = bool(allow_pncp_items or fetch_official_items)
+
     items = official_items
     if items is None and arbitration is None:
-        items = _load_official_items(notice.control_number, pncp_client=pncp_client)
-    panel = arbitration or build_arbitration_panel(
-        notice,
-        official_items=items,
-    )
+        items = _load_official_items(
+            notice.control_number,
+            pncp_client=pncp_client if allow_items else None,
+            db_cache=cache,
+            allow_pncp=allow_items,
+            dossier=dossier,
+        )
+    if items and allow_items and cache is not None:
+        try:
+            cache.save_official_items(
+                notice.control_number,
+                [item.model_dump(mode="json") for item in items],
+            )
+        except Exception as exc:  # pragma: no cover
+            LOGGER.debug("dashboard.official_items_save_skip error=%s", exc)
+    if items and any(getattr(item, "budget_secret", False) for item in items):
+        budget_secret = True
+        value = None
+        if not getattr(notice, "budget_secret", False) or notice.estimated_value is not None:
+            notice = notice.model_copy(
+                update={"budget_secret": True, "estimated_value": None}
+            )
+
+    panel_dict: dict | None = None
+    if arbitration is not None:
+        panel_dict = panel_to_dict(arbitration)
+    elif (
+        prefer_dossier_arbitration
+        and skip_market_quotes
+        and not items
+        and isinstance(dossier, dict)
+        and isinstance(dossier.get("arbitration"), dict)
+        and (dossier["arbitration"].get("line_items") or [])
+    ):
+        panel_dict = dict(dossier["arbitration"])
+        panel_dict["quotes_pending"] = True
+        dossier_source = "sqlite"
+    else:
+        quotes, tax, regime = _supplier_context(notice.control_number)
+        panel = build_arbitration_panel(
+            notice,
+            official_items=items,
+            skip_market_quotes=skip_market_quotes,
+            supplier_quotes=quotes,
+            tax_percent=tax,
+            tax_regime=regime,
+        )
+        panel_dict = panel_to_dict(panel)
     logistics = logistics_fields_for_notice(
         municipality=notice.municipality,
         agency_name=notice.agency_name,
         uf=notice.uf,
     )
     countdown = countdown_fields(notice.proposal_close_at)
+    from src.modules.bidding.semantic_tags import classify_notice_semantics
+
+    semantics = classify_notice_semantics(notice)
     source_url = (notice.source_url or "").strip()
     # Sempre preferir /app/editais/{cnpj}/{ano}/{sequencial} quando o controle parseia.
     edital_url = edital_public_url_for_control(notice.control_number)
     if edital_url:
         source_url = edital_url
+    arb = dict(panel_dict or {})
+    if budget_secret:
+        arb["budget_secret"] = True
+        arb["max_bid_value"] = None
+    if semantics.get("skip_goods_cogs"):
+        arb["skip_goods_cogs"] = True
+        arb["object_nature"] = semantics.get("object_nature")
+        arb["category_tag"] = semantics.get("category_tag")
+
+    pdf_analyzed = bool(dossier.get("pdf_analyzed")) if dossier else False
+    pdf_title = str(dossier.get("pdf_attachment_title") or "") if dossier else ""
+    pdf_error = dossier.get("pdf_error") if dossier else None
+    relevance = {"score": 0, "band": "", "reasons": []}
+    try:
+        from src.modules.bidding.company_profile import (
+            load_active_profile,
+            relevance_for_notice,
+        )
+
+        relevance = relevance_for_notice(notice, load_active_profile())
+    except Exception:
+        relevance = {"score": 0, "band": "", "reasons": []}
     return NoticeDetail(
         control_number=notice.control_number,
         executive_summary=summary.text,
@@ -405,6 +838,7 @@ def serialize_notice_detail(
         status_name=notice.status_name or status,
         status=status,
         estimated_value=value,
+        budget_secret=budget_secret,
         proposal_open_at=_fmt_dt(notice.proposal_open_at),
         proposal_close_at=_fmt_dt(notice.proposal_close_at),
         seconds_remaining=countdown["seconds_remaining"],  # type: ignore[arg-type]
@@ -413,19 +847,113 @@ def serialize_notice_detail(
         matched_terms=notice.matched_terms,
         detail_path=detail_path_for(notice.control_number),
         source=source,
-        arbitration=panel_to_dict(panel),
+        arbitration=arb,
         distance_km=logistics["distance_km"],  # type: ignore[arg-type]
         low_logistics_cost=bool(logistics["low_logistics_cost"]),
         logistics_badge=str(logistics["logistics_badge"] or ""),
+        category_tag=str(semantics["category_tag"] or ""),
+        object_nature=str(semantics["object_nature"] or ""),
+        skip_goods_cogs=bool(semantics["skip_goods_cogs"]),
+        pdf_analyzed=pdf_analyzed,
+        pdf_attachment_title=pdf_title,
+        pdf_error=str(pdf_error) if pdf_error else None,
+        dossier_source=dossier_source,
+        relevance_score=int(relevance.get("score") or 0),
+        relevance_band=str(relevance.get("band") or ""),
+        relevance_reasons=tuple(relevance.get("reasons") or ()),
     )
+
+
+def _supplier_context(
+    control_number: str,
+) -> tuple[list[dict] | None, Decimal | None, str | None]:
+    """Cotações, alíquota e regime. MEI não aplica percentual no edital."""
+    try:
+        from src.modules.bidding.company_profile import (
+            best_quotes_for_margin,
+            load_active_profile,
+        )
+
+        profile = load_active_profile()
+        quotes = best_quotes_for_margin(
+            control_number,
+            descriptions=_item_descriptions(control_number),
+        )
+        regime = str(profile.get("tax_regime") or "mei")
+        tax = Decimal(str(profile.get("tax_percent") or "0"))
+        return (quotes or None), tax, regime
+    except Exception:
+        return None, None, None
+
+
+def _item_descriptions(control_number: str) -> dict[int, str]:
+    dossier = _safe_dossier(_default_db_cache(), control_number)
+    found: dict[int, str] = {}
+    for row in (dossier or {}).get("official_items") or []:
+        if not isinstance(row, dict):
+            continue
+        try:
+            number = int(row.get("item_number") or 0)
+        except (TypeError, ValueError):
+            number = 0
+        if number > 0:
+            found[number] = str(row.get("description") or "")
+    return found
+
+
+def _safe_dossier(
+    cache: BiddingDbCache | None, control_number: str
+) -> dict | None:
+    if cache is None:
+        return None
+    try:
+        return cache.get_edital_dossier(control_number)
+    except Exception as exc:  # pragma: no cover
+        LOGGER.debug(
+            "dashboard.dossier_read_skip control=%s error=%s",
+            control_number,
+            exc,
+        )
+        return None
+
+
+def _items_from_dossier(dossier: dict | None) -> list[PncpLotItem] | None:
+    if not dossier:
+        return None
+    raw_items = dossier.get("official_items") or []
+    if not isinstance(raw_items, list) or not raw_items:
+        return None
+    try:
+        parsed = [
+            PncpLotItem.model_validate(row)
+            for row in raw_items
+            if isinstance(row, dict)
+        ]
+    except Exception as exc:  # pragma: no cover
+        LOGGER.debug("dashboard.dossier_items_invalid error=%s", exc)
+        return None
+    return parsed or None
 
 
 def _load_official_items(
     control_number: str,
     *,
     pncp_client: PncpClient | None = None,
+    db_cache: BiddingDbCache | None = None,
+    allow_pncp: bool = True,
+    dossier: dict | None = None,
 ) -> list[PncpLotItem] | None:
-    """Busca itens oficiais PNCP; falha graciosa (None) se controle inválido/rede."""
+    """Itens oficiais: dossiê SQLite primeiro; PNCP só se ``allow_pncp`` e faltar."""
+    cache = db_cache if db_cache is not None else _default_db_cache()
+    if dossier is None:
+        dossier = _safe_dossier(cache, control_number)
+    local_items = _items_from_dossier(dossier)
+    if local_items:
+        return local_items
+
+    if not allow_pncp:
+        return None
+
     if parse_control_number(control_number) is None:
         return None
     client = pncp_client or PncpClient(use_cache=True)
@@ -510,8 +1038,26 @@ def apply_dashboard_filters(
             max_value=filters.max_value,
         ):
             continue
+        if not matches_offer_kind(notice, filters.offer_kind):
+            continue
+        if not matches_modality(notice, filters.modality):
+            continue
+        if getattr(filters, "registro_preco", False):
+            from src.modules.bidding.semantic_tags import matches_registro_preco
+
+            if not matches_registro_preco(notice):
+                continue
+        # Interesses legados não restringem a listagem (busca agnóstica).
         selected.append(notice)
     return selected
+
+
+def _matches_interests(
+    notice: BiddingNotice, interests: tuple[str, ...] | list[str] | None
+) -> bool:
+    """Compat no-op: interesses não filtram mais a busca (motor agnóstico)."""
+    _ = notice, interests
+    return True
 
 
 def _filter_it_without_date_window(
@@ -550,7 +1096,9 @@ def build_metrics(
             closed += 1
         if notice.uf:
             ufs.add(notice.uf.strip().upper())
-        if notice.estimated_value is not None:
+        if getattr(notice, "budget_secret", False):
+            continue
+        if notice.estimated_value is not None and notice.estimated_value != 0:
             total += notice.estimated_value
             has_value = True
     return DashboardMetrics(
@@ -618,28 +1166,23 @@ def load_dashboard(
     grok_client: GrokClient | None = None,
     db_cache: BiddingDbCache | None = None,
     prefer_sqlite: bool = True,
+    force_live: bool = False,
 ) -> DashboardResult:
-    """Lista avisos: **híbrido** SQLite → PNCP live → upsert.
+    """Lista avisos: cache SQLite (opcional) → PNCP live nativo → upsert.
 
-    1. Consulta SQLite local com o termo e/ou UF (alvo <50ms).
-    2. Se a consulta local devolver **0 itens** → chamada **imediata** ao PNCP
-       oficial (`?q=`±`uf` sem datas no HTTP; UF-only → proposta paginada).
-    3. Auto-persist (upsert) dos resultados live no SQLite.
-    4. Resposta com `source` (`sqlite`|`live`) + `live_fetch` /
-       `hydrated_from_live` quando o passo 2 rodou.
-
-    `live`/`auto`: **nunca** caem para mocks `sim`. `sim` só via env/`mode=`.
-    Falha PNCP após cache miss → soft fallback SQLite (termo / best-effort
-    fold-aware); se o cache não tiver nada útil → lista vazia com
-    `fallback_reason` (HTTP 200), sem 502 e sem SIM.
+    ``force_live=True`` (botão Buscar no PNCP): sempre consulta a API oficial
+    com macros de interesse → ``q``, UF, município IBGE, modalidade e capital.
     """
+    import time as _time
+
+    wall_start = _time.monotonic()
     if filters.status not in ("all", "active", "closed"):
         raise PncpError("status deve ser all, active ou closed.")
     resolved = resolve_dashboard_mode(
         mode if isinstance(mode, str) or mode is None else str(mode)
     )
-    # Busca nativa `?q=` — não re-filtrar termo em memória (só no caminho live).
-    term_query = bool((filters.search or "").strip())
+    http_q, macro_terms = build_pncp_text_query(filters.interests, filters.search)
+    term_query = bool(http_q)
     if resolved == "sim":
         return _result_from_notices(
             simulated_notices(today=today),
@@ -656,7 +1199,17 @@ def load_dashboard(
         )
 
     cache = db_cache if db_cache is not None else _default_db_cache()
-    if prefer_sqlite and cache is not None:
+    explicit_modality = modality_code_for(filters.modality) is not None
+    # Capital (valorMin/Max) e modalidade nativos: ir ao PNCP, não ao cache limitado.
+    native_capital = filters.min_value is not None or filters.max_value is not None
+    use_sqlite = (
+        prefer_sqlite
+        and not force_live
+        and cache is not None
+        and not explicit_modality
+        and not native_capital
+    )
+    if use_sqlite:
         try:
             notices = cache.query(
                 search=filters.search or "",
@@ -667,8 +1220,7 @@ def load_dashboard(
             LOGGER.warning("dashboard.sqlite_unavailable error=%s", exc)
             notices = []
         if notices:
-            # Hit local para o termo/UF (ou pool completo sem escopo). Sem rede.
-            return _result_from_notices(
+            local_result = _result_from_notices(
                 notices,
                 filters,
                 today=today,
@@ -681,19 +1233,70 @@ def load_dashboard(
                 fallback_reason=None,
                 live_fetch=False,
                 hydrated_from_live=False,
+                live_modality_code=None,
             )
-        # 0 itens no SQLite para este termo/UF (ou DB vazio) → live imediato.
+            produto_needs_live = filters.offer_kind == "produto" and (
+                not (filters.search or "").strip()
+                or local_result.matched < _PRODUTO_CACHE_THIN_FLOOR
+            )
+            interests_blocked = (
+                bool(filters.interests)
+                and local_result.matched == 0
+                and (local_result.api_item_count or 0) > 0
+            )
+            if not produto_needs_live and not interests_blocked:
+                LOGGER.info(
+                    "dashboard.sqlite_hit matched=%s api_pool=%s interests=%s "
+                    "elapsed_ms=%.0f",
+                    local_result.matched,
+                    local_result.api_item_count,
+                    list(filters.interests or ()),
+                    (_time.monotonic() - wall_start) * 1000.0,
+                )
+                return local_result
+            LOGGER.info(
+                "dashboard.escalating_live reason=%s matched=%s q=%r",
+                "produto" if produto_needs_live else "interests_empty",
+                local_result.matched,
+                http_q[:80],
+            )
 
     client = pncp_client or PncpClient(use_cache=True)
-    # live / auto / cache: falha PNCP → SQLite soft (nunca SIM).
     try:
-        scan = _fetch_scan(client, filters, today=today)
+        scan = _fetch_scan(
+            client,
+            filters,
+            today=today,
+            http_q=http_q,
+            macro_terms=macro_terms,
+        )
     except (PncpRateLimitError, PncpConnectionError, PncpError) as exc:
         LOGGER.warning(
-            "dashboard.pncp_failure mode=%s soft_sqlite_fallback error=%s",
+            "dashboard.pncp_failure mode=%s soft_sqlite_fallback error=%s "
+            "elapsed_ms=%.0f",
             resolved,
             exc,
+            (_time.monotonic() - wall_start) * 1000.0,
         )
+        if force_live:
+            # Buscar no PNCP: não mascarar com cache — aviso claro e loading off.
+            empty = _result_from_notices(
+                [],
+                filters,
+                today=today,
+                source="live",
+                mode=resolved,
+                pages_read=0,
+                truncated=False,
+                local_search=False,
+                grok_client=grok_client,
+                fallback_reason=str(exc),
+                live_fetch=True,
+                hydrated_from_live=False,
+            )
+            return empty.model_copy(
+                update={"filter_empty_reason": PNCP_EMPTY_FILTERS_MSG}
+            )
         return _soft_sqlite_fallback_result(
             cache,
             filters,
@@ -703,7 +1306,6 @@ def load_dashboard(
             live_error=exc,
         )
     hydrated = False
-    # Popula SQLite para as próximas leituras instantâneas.
     if cache is not None and scan.items:
         try:
             cache.upsert_notices(scan.items)
@@ -711,17 +1313,36 @@ def load_dashboard(
         except Exception as exc:  # pragma: no cover
             LOGGER.warning("dashboard.sqlite_upsert_failed error=%s", exc)
     source: DataSource = _map_scan_source(scan.source)
-    return _result_from_scan(
+    # Live já veio do `q`/macros: não re-filtra o termo digitado; tags/capital sim.
+    result = _result_from_scan(
         scan,
         filters,
         today=today,
         source=source,
         mode=resolved,
-        local_search=not term_query,
+        local_search=False,
         grok_client=grok_client,
         live_fetch=True,
         hydrated_from_live=hydrated,
     )
+    if result.matched == 0 and not result.filter_empty_reason:
+        result = result.model_copy(
+            update={"filter_empty_reason": PNCP_EMPTY_FILTERS_MSG}
+        )
+    LOGGER.info(
+        "dashboard.live_done source=%s q=%r api_items=%s matched=%s "
+        "interest_matched=%s pages=%s interests=%s elapsed_ms=%.0f filter_empty=%s",
+        source,
+        http_q[:120],
+        result.api_item_count,
+        result.matched,
+        result.interest_matched_count,
+        result.pages_read,
+        list(filters.interests or ()),
+        (_time.monotonic() - wall_start) * 1000.0,
+        result.filter_empty_reason,
+    )
+    return result
 
 
 def _sqlite_soft_fallback_notices(
@@ -780,12 +1401,12 @@ def _soft_sqlite_fallback_result(
     notices = _sqlite_soft_fallback_notices(cache, filters)
     if notices:
         reason = (
-            "PNCP indisponível ou timeout — exibindo resultados do cache local."
+            "API do PNCP indisponível no momento — exibindo dados salvos no cache."
         )
     else:
         reason = (
-            "PNCP indisponível ou timeout — nenhum resultado no cache local "
-            "para este filtro."
+            "API do PNCP indisponível no momento — nenhum resultado no cache "
+            "local para este filtro."
         )
     LOGGER.info(
         "dashboard.soft_sqlite_fallback hits=%s error=%s",
@@ -818,25 +1439,42 @@ def load_notice_detail(
     data_final: str | None = None,
     grok_client: GrokClient | None = None,
     db_cache: BiddingDbCache | None = None,
+    fetch_official_items: bool = False,
+    skip_market_quotes: bool = True,
+    local_only: bool = False,
 ) -> NoticeDetail:
-    """Resolve um edital pelo número de controle para a página de detalhe."""
+    """Resolve um edital pelo número de controle para a página de detalhe.
+
+    ``fetch_official_items=False`` e ``skip_market_quotes=True``: pintura rápida.
+    ``local_only=True`` lê índice/SQLite/dossiê e não chama o PNCP.
+    """
     key = unquote((control_number or "").strip())
     if not key:
         raise PncpError("control_number é obrigatório.")
 
-    client = pncp_client or PncpClient(use_cache=True)
+    cache = db_cache if db_cache is not None else _default_db_cache()
+    allow_pncp = (not local_only) and (fetch_official_items or not skip_market_quotes)
+
+    def _serialize_local(
+        notice: BiddingNotice, *, source: DataSource
+    ) -> NoticeDetail:
+        return serialize_notice_detail(
+            notice,
+            today=today,
+            source=source,
+            grok_client=grok_client,
+            pncp_client=pncp_client if allow_pncp else None,
+            fetch_official_items=fetch_official_items,
+            skip_market_quotes=skip_market_quotes,
+            allow_pncp_items=allow_pncp or fetch_official_items,
+            db_cache=cache,
+            prefer_dossier_arbitration=True,
+        )
 
     indexed = get_indexed_notice(key)
     if indexed is not None:
-        return serialize_notice_detail(
-            indexed,
-            today=today,
-            source="cache",
-            grok_client=grok_client,
-            pncp_client=client,
-        )
+        return _serialize_local(indexed, source="cache")
 
-    cache = db_cache if db_cache is not None else _default_db_cache()
     if cache is not None:
         try:
             cached = cache.get_by_control(key)
@@ -844,13 +1482,7 @@ def load_notice_detail(
             LOGGER.warning("dashboard.sqlite_detail_failed error=%s", exc)
             cached = None
         if cached is not None:
-            return serialize_notice_detail(
-                cached,
-                today=today,
-                source="sqlite",
-                grok_client=grok_client,
-                pncp_client=client,
-            )
+            return _serialize_local(cached, source="sqlite")
 
     filters = DashboardFilters(
         data_inicial=(data_inicial or "").strip(),
@@ -873,13 +1505,51 @@ def load_notice_detail(
                     today=today,
                     source="sim",
                     grok_client=grok_client,
-                    pncp_client=client,
+                    pncp_client=None,
                     official_items=None,
+                    fetch_official_items=False,
+                    skip_market_quotes=skip_market_quotes,
+                    allow_pncp_items=False,
+                    db_cache=cache,
                 )
-        if resolved == "sim":
+        if resolved == "sim" or local_only:
             raise PncpError(f"Edital não encontrado: {key}")
 
+    if local_only:
+        raise PncpError(
+            f"Edital não encontrado no cache local: {key}. "
+            "Processe-o na Análise de Edital ou aguarde a sincronização."
+        )
+
+    client = pncp_client or PncpClient(use_cache=True)
     try:
+        # Caminho direto do Copiloto: compra oficial com fallback /api/search.
+        if parse_control_number(key) is not None or parse_pncp_reference(key) is not None:
+            try:
+                direct = client.resolver_contratacao(key)
+                remember_notices([direct])
+                if cache is not None:
+                    try:
+                        cache.upsert_notices([direct])
+                    except Exception as exc:  # pragma: no cover
+                        LOGGER.debug("dashboard.detail_upsert_skip error=%s", exc)
+                return serialize_notice_detail(
+                    direct,
+                    today=today,
+                    source="live",
+                    grok_client=grok_client,
+                    pncp_client=client,
+                    skip_market_quotes=skip_market_quotes,
+                    allow_pncp_items=True,
+                    db_cache=cache,
+                )
+            except PncpError as exc:
+                LOGGER.info(
+                    "dashboard.detail_resolver_miss control=%s error=%s",
+                    key,
+                    exc,
+                )
+
         # Busca nativa pelo próprio número de controle (só q — sem datas no HTTP).
         scan = client.buscar_periodo(
             sanitize_search_term(key),
@@ -896,6 +1566,10 @@ def load_notice_detail(
                     source=_map_scan_source(scan.source),
                     grok_client=grok_client,
                     pncp_client=client,
+                    fetch_official_items=fetch_official_items,
+                    skip_market_quotes=skip_market_quotes,
+                    allow_pncp_items=True,
+                    db_cache=cache,
                 )
         # Fallback: consulta proposta (somente dataFinal no HTTP; sem dataInicial).
         # Horizonte sintético só no HTTP quando o usuário não informou data.
@@ -914,6 +1588,10 @@ def load_notice_detail(
                     source=_map_scan_source(scan.source),
                     grok_client=grok_client,
                     pncp_client=client,
+                    fetch_official_items=fetch_official_items,
+                    skip_market_quotes=skip_market_quotes,
+                    allow_pncp_items=True,
+                    db_cache=cache,
                 )
     except (PncpRateLimitError, PncpConnectionError, PncpError) as exc:
         # live/auto/cache: sem swap para sim. Só mode=sim ou chave SIM-* acima.
@@ -928,6 +1606,108 @@ def load_notice_detail(
     raise PncpError(f"Edital não encontrado: {key}")
 
 
+def _resolve_notice_local(
+    control_number: str,
+    *,
+    db_cache: BiddingDbCache | None = None,
+    today: date | None = None,
+    mode: DashboardMode | str | None = None,
+) -> BiddingNotice | None:
+    """Resolve notice só de índice/SQLite/SIM — sem rede."""
+    key = unquote((control_number or "").strip())
+    if not key:
+        return None
+    indexed = get_indexed_notice(key)
+    if indexed is not None:
+        return indexed
+    cache = db_cache if db_cache is not None else _default_db_cache()
+    if cache is not None:
+        try:
+            cached = cache.get_by_control(key)
+        except Exception:  # pragma: no cover
+            cached = None
+        if cached is not None:
+            return cached
+    resolved = resolve_dashboard_mode(
+        mode if isinstance(mode, str) or mode is None else str(mode)
+    )
+    if resolved == "sim" or key.startswith("SIM-"):
+        for notice in simulated_notices(today=today):
+            if notice.control_number == key:
+                return notice
+    return None
+
+
+def load_notice_quotes(
+    control_number: str,
+    *,
+    pncp_client: PncpClient | None = None,
+    today: date | None = None,
+    mode: DashboardMode | str | None = None,
+    data_inicial: str | None = None,
+    data_final: str | None = None,
+    grok_client: GrokClient | None = None,
+    db_cache: BiddingDbCache | None = None,
+) -> dict:
+    """Cotações de mercado locais (fetch parcial assíncrono do dossiê).
+
+    Offline-first: resolve o edital e os itens oficiais só do cache/SQLite,
+    aplica ``market_pricing`` (catálogo/Serper) e grava a arbitragem no dossiê.
+    Não chama o PNCP — evita timeout na atualização de R$ Mercado.
+    """
+    del pncp_client, data_inicial, data_final  # API estável; rede intencionalmente off.
+    cache = db_cache if db_cache is not None else _default_db_cache()
+    notice = _resolve_notice_local(
+        control_number, db_cache=cache, today=today, mode=mode
+    )
+    if notice is None:
+        raise PncpError(
+            f"Edital não encontrado no cache local: {control_number}. "
+            "Sem consulta ao PNCP neste endpoint."
+        )
+
+    dossier = _safe_dossier(cache, notice.control_number)
+    items = _items_from_dossier(dossier)
+    quotes, tax, regime = _supplier_context(notice.control_number)
+    panel = build_arbitration_panel(
+        notice,
+        official_items=items,
+        skip_market_quotes=False,
+        supplier_quotes=quotes,
+        tax_percent=tax,
+        tax_regime=regime,
+    )
+    arbitration = panel_to_dict(panel)
+
+    # Persiste arbitragem recalculada para a próxima pintura instantânea.
+    if cache is not None:
+        try:
+            cache.save_edital_dossier(
+                notice.control_number,
+                official_items=(
+                    [item.model_dump(mode="json") for item in items]
+                    if items
+                    else None
+                ),
+                arbitration=arbitration,
+            )
+        except Exception as exc:  # pragma: no cover
+            LOGGER.debug("dashboard.quotes_dossier_persist_skip error=%s", exc)
+
+    return {
+        "ok": True,
+        "control_number": notice.control_number,
+        "quotes_ready": True,
+        "quotes_pending": bool(arbitration.get("quotes_pending")),
+        "has_proportional_estimates": bool(
+            arbitration.get("has_proportional_estimates")
+        ),
+        "arbitration": arbitration,
+        "source": "sqlite" if dossier or cache else "cache",
+        "dossier_source": "sqlite" if dossier else "local",
+    }
+
+
 def _pncp_search_status(status: StatusFilter) -> str:
     """Mapeia filtro do dashboard para o `status` da API de busca do PNCP."""
     if status == "closed":
@@ -936,9 +1716,8 @@ def _pncp_search_status(status: StatusFilter) -> str:
     return DEFAULT_SEARCH_STATUS
 
 
-# Termo via `/contratacoes/proposta`: 1 página basta para hidratar SQLite (~11–30s).
-# Não paginar o portal `/api/search` morto antes disso.
-TERM_PROPOSTA_MAX_PAGES = 1
+# Termo livre / tags → portal `/api/search/` com páginas paralelas.
+TERM_PROPOSTA_MAX_PAGES = LIVE_PROPOSTA_MAX_PAGES
 
 
 def _fetch_scan(
@@ -946,89 +1725,198 @@ def _fetch_scan(
     filters: DashboardFilters,
     *,
     today: date | None = None,
+    http_q: str = "",
+    macro_terms: tuple[str, ...] = (),
 ) -> BiddingScan:
-    """Termo → **proposta `q=` primeiro**; portal search só como 2ª via (1 página).
+    """Live nativo alinhado à UI/OpenAPI do PNCP.
 
-    Com termo (hybrid live miss):
-    1. Primário: `/v1/contratacoes/proposta?q=&uf?&dataFinal=` (`tamanhoPagina` ≥ 10,
-       ≤`TERM_PROPOSTA_MAX_PAGES`=1) + match local no objeto/órgão — hidrata SQLite
-       sem gastar o budget em `/api/search`.
-    2. Secundário opcional: **uma** chamada a `/api/search` (`buscar`, não
-       `buscar_periodo`). Se conexão/vazio → **não** pagina o portal morto.
-    Sem fallback SIM em live.
-
-    UF sem keyword: pagina proposta (sem q) até `PROPOSTA_MAX_PAGES`.
-    Datas/valores do form ficam como filtro secundário em memória.
+    - Texto / tags → ``q`` em ``/api/search/`` (páginas 1..3 em paralelo,
+      ``tam_pagina`` 50–100; sem re-filtro local que descarte hits do governo).
+    - ``/contratacoes/proposta``: ``uf``, ``codigoMunicipioIbge``,
+      ``codigoModalidadeContratacao``, ``valorMinimo``/``valorMaximo``
+      **somente** quando o usuário selecionou teto/modalidade/município.
     """
-    query = sanitize_search_term(filters.search)
-    # PNCP HTTP aceita 1 UF; multi-UF → nacional no live + filtro local matches_uf.
+    import time as _time
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    if not http_q and not macro_terms:
+        http_q, macro_terms = build_pncp_text_query(filters.interests, filters.search)
+
     uf_filter = _normalize_filter_ufs(filters.uf or "")
     uf_parts = [p for p in uf_filter.split(",") if p] if uf_filter else []
-    if len(uf_parts) == 1:
-        uf = uf_parts[0]
-    else:
-        uf = ""  # nacional / multi — filtra em memória
+    uf = uf_parts[0] if len(uf_parts) == 1 else ""
     data_final = filters.data_final or proposta_http_data_final(today=today)
-    page_size = max(int(filters.tamanho_pagina or MIN_PAGE_SIZE), MIN_PAGE_SIZE)
-    if query:
-        proposta_error: BaseException | None = None
-        scan = BiddingScan(items=[], pages_read=0, source="live")
+    # Busca textual: página grande (50–100). Sem termo: /proposta menor.
+    requested = int(filters.tamanho_pagina or 0)
+    if http_q or macro_terms:
+        page_size = (
+            LIVE_SEARCH_PAGE_SIZE
+            if requested <= MIN_PAGE_SIZE
+            else min(max(requested, LIVE_SEARCH_PAGE_SIZE), MAX_PAGE_SIZE)
+        )
+    else:
+        page_size = min(
+            max(requested or MIN_PAGE_SIZE, MIN_PAGE_SIZE),
+            MAX_PAGE_SIZE,
+        )
+    codigo_modalidade = resolve_live_modality_code(filters)
+    municipio_ibge = resolve_municipio_ibge(uf or (uf_parts[0] if uf_parts else ""), filters.municipality)
+    # Capital: só quando o usuário escolheu teto — nunca default implícito.
+    valor_min = filters.min_value
+    valor_max = filters.max_value
+    started = _time.monotonic()
+
+    LOGGER.info(
+        "dashboard.pncp_native_params q=%r uf=%s municipio_ibge=%s modalidade=%s "
+        "valor_min=%s valor_max=%s page_size=%s interests=%s",
+        http_q[:160],
+        uf or ",".join(uf_parts) or "BR",
+        municipio_ibge,
+        codigo_modalidade,
+        valor_min,
+        valor_max,
+        page_size,
+        list(filters.interests or ()),
+    )
+
+    registro_preco = bool(getattr(filters, "registro_preco", False))
+
+    def _proposta_kwargs(target_uf: str | None) -> dict:
+        return {
+            "uf": target_uf or None,
+            "tamanho_pagina": min(page_size, 50),
+            "data_inicial": filters.data_inicial or None,
+            "max_pages": LIVE_PROPOSTA_MAX_PAGES,
+            "codigo_modalidade": codigo_modalidade,
+            "codigo_municipio_ibge": municipio_ibge,
+            "valor_minimo": valor_min,
+            "valor_maximo": valor_max,
+            "registro_preco": True if registro_preco else None,
+        }
+
+    # 1) Termo digitado → portal /api/search/?q= (exato; sem macros de interesse).
+    if http_q:
+        target_uf = uf or (uf_parts[0] if len(uf_parts) == 1 else None)
         try:
-            scan = _proposta_term_scan(
+            portal = _portal_term_deep(
                 client,
-                query=query,
-                uf=uf or None,
-                data_final=data_final,
-                data_inicial=filters.data_inicial or None,
+                query=http_q,
+                uf=target_uf,
                 tamanho_pagina=page_size,
                 status=filters.status,
                 today=today,
-                max_pages=TERM_PROPOSTA_MAX_PAGES,
-            )
-            if scan.items:
-                return scan
-            LOGGER.info(
-                "dashboard.proposta_term_empty try_portal_once q=%s uf=%s",
-                query,
-                uf or "",
+                max_pages=LIVE_SEARCH_MAX_PAGES,
             )
         except (PncpRateLimitError, PncpConnectionError, PncpError) as exc:
-            proposta_error = exc
             LOGGER.warning(
-                "dashboard.proposta_term_failed try_portal_once q=%s uf=%s error=%s",
-                query,
-                uf or "",
+                "dashboard.portal_term_failed q=%s uf=%s error=%s",
+                http_q,
+                uf or "BR",
                 exc,
             )
-        # Secundário: no máximo 1 página do portal — nunca buscar_periodo (evita
-        # connection_fallback_cache pagina 2/3… queimando o timeout).
-        try:
-            portal = _portal_term_once(
-                client,
-                query=query,
-                uf=uf or None,
-                tamanho_pagina=page_size,
-                status=filters.status,
-                today=today,
+            portal = None
+            last_portal_error: BaseException | None = exc
+        else:
+            last_portal_error = None
+        if portal and portal.items:
+            merged = list(portal.items)
+            if registro_preco:
+                from src.modules.bidding.semantic_tags import matches_registro_preco
+
+                merged = [n for n in merged if matches_registro_preco(n)]
+            LOGGER.info(
+                "dashboard.portal_q_hit q=%r api_items=%s declared_total=%s "
+                "pages=%s elapsed_ms=%.0f",
+                http_q[:80],
+                len(merged),
+                portal.total_records,
+                portal.pages_read,
+                (_time.monotonic() - started) * 1000.0,
             )
-            if portal.items:
-                return portal
-            if proposta_error is not None:
-                raise proposta_error
-            return scan if scan.pages_read else portal
-        except (PncpRateLimitError, PncpConnectionError, PncpError) as portal_exc:
-            if proposta_error is not None:
-                raise portal_exc from proposta_error
-            raise
-    # UF-only ou browse sem termo: proposta pública (dataFinal obrigatória; sem dataInicial).
-    return client.consultar_periodo(
-        data_final,
-        q="",
-        uf=uf or None,
-        tamanho_pagina=page_size,
-        data_inicial=filters.data_inicial or None,
-        max_pages=PROPOSTA_MAX_PAGES,
+            print(
+                f"[Radar] portal q={http_q!r} uf={uf or 'BR'} "
+                f"raw_items={len(merged)} declared_total={portal.total_records} "
+                f"pages={portal.pages_read}",
+                flush=True,
+            )
+            return BiddingScan(
+                items=merged,
+                truncated=bool(
+                    portal.total_records and portal.total_records > len(merged)
+                ),
+                pages_read=max(1, portal.pages_read),
+                source=portal.source,
+                total_records=portal.total_records or len(merged),
+            )
+        LOGGER.info(
+            "dashboard.portal_q_empty fallback_proposta q=%r error=%s",
+            http_q[:80],
+            last_portal_error,
+        )
+
+    # 2) /contratacoes/proposta com filtros nativos (sem q).
+    def _one_uf(target_uf: str | None) -> BiddingScan:
+        return client.consultar_periodo(data_final, **_proposta_kwargs(target_uf))
+
+    targets = uf_parts if uf_parts else [uf or None]
+    if len(targets) > 1:
+        merged_items: list[BiddingNotice] = []
+        pages_read = 0
+        sources_m: set[str] = set()
+        with ThreadPoolExecutor(max_workers=min(4, len(targets))) as pool:
+            futures = {pool.submit(_one_uf, part): part for part in targets}
+            for fut in as_completed(futures):
+                part = futures[fut]
+                try:
+                    part_scan = fut.result()
+                except (PncpRateLimitError, PncpConnectionError, PncpError) as exc:
+                    LOGGER.warning(
+                        "dashboard.multi_uf_part_failed uf=%s error=%s", part, exc
+                    )
+                    continue
+                merged_items.extend(part_scan.items)
+                pages_read += part_scan.pages_read
+                sources_m.add(part_scan.source)
+        LOGGER.info(
+            "dashboard.proposta_native_multi ufs=%s api_items=%s pages=%s elapsed_ms=%.0f",
+            ",".join(str(t) for t in targets),
+            len(merged_items),
+            pages_read,
+            (_time.monotonic() - started) * 1000.0,
+        )
+        return BiddingScan(
+            items=merged_items,
+            truncated=False,
+            pages_read=max(1, pages_read),
+            source=(
+                "cache"
+                if sources_m == {"cache"}
+                else ("mixed" if len(sources_m) > 1 else next(iter(sources_m), "live"))
+            ),
+            total_records=len(merged_items),
+        )
+
+    scan = _one_uf(targets[0] if targets else None)
+    if registro_preco:
+        from src.modules.bidding.semantic_tags import matches_registro_preco
+
+        filtered = [n for n in scan.items if matches_registro_preco(n)]
+        scan = BiddingScan(
+            items=filtered,
+            truncated=scan.truncated,
+            pages_read=scan.pages_read,
+            source=scan.source,
+            total_records=len(filtered),
+        )
+    LOGGER.info(
+        "dashboard.proposta_native_scan uf=%s ibge=%s api_items=%s pages=%s elapsed_ms=%.0f",
+        targets[0] if targets else "BR",
+        municipio_ibge,
+        len(scan.items),
+        scan.pages_read,
+        (_time.monotonic() - started) * 1000.0,
     )
+    return scan
 
 
 def _proposta_term_scan(
@@ -1042,6 +1930,7 @@ def _proposta_term_scan(
     status: StatusFilter,
     today: date | None,
     max_pages: int = TERM_PROPOSTA_MAX_PAGES,
+    codigo_modalidade: int | None = None,
 ) -> BiddingScan:
     """Primário: `/contratacoes/proposta` com `q=` + match local do termo."""
     scan = client.consultar_periodo(
@@ -1051,6 +1940,7 @@ def _proposta_term_scan(
         tamanho_pagina=tamanho_pagina,
         data_inicial=data_inicial,
         max_pages=max(1, int(max_pages)),
+        codigo_modalidade=codigo_modalidade,
     )
     matched = [notice for notice in scan.items if matches_search(notice, query)]
     if status == "active":
@@ -1074,6 +1964,48 @@ def _proposta_term_scan(
     )
 
 
+def _portal_term_deep(
+    client: PncpClient,
+    *,
+    query: str,
+    uf: str | None,
+    tamanho_pagina: int,
+    status: StatusFilter,
+    today: date | None,
+    max_pages: int = LIVE_SEARCH_MAX_PAGES,
+) -> BiddingScan:
+    """Varredura fidedigna: `/api/search/?q=` com páginas 1..N em paralelo.
+
+    Confia nos itens brutos do PNCP (sem `matches_search` local que descarta
+    hits legítimos do governo). ``somente_ativas`` respeita o status da UI.
+    """
+    page_size = min(
+        max(int(tamanho_pagina or LIVE_SEARCH_PAGE_SIZE), MIN_PAGE_SIZE),
+        MAX_PAGE_SIZE,
+    )
+    scan = client.buscar_periodo(
+        query,
+        tamanho_pagina=page_size,
+        status=_pncp_search_status(status),
+        data_inicio=None,
+        data_fim=None,
+        uf=uf,
+        max_pages=max(1, int(max_pages)),
+        somente_ativas=status == "active",
+        today=today,
+        parallel=True,
+    )
+    LOGGER.info(
+        "dashboard.portal_term_deep q=%s uf=%s raw_items=%s declared_total=%s pages=%s",
+        sanitize_search_term(query)[:80],
+        uf or "BR",
+        len(scan.items),
+        scan.total_records,
+        scan.pages_read,
+    )
+    return scan
+
+
 def _portal_term_once(
     client: PncpClient,
     *,
@@ -1083,33 +2015,15 @@ def _portal_term_once(
     status: StatusFilter,
     today: date | None,
 ) -> BiddingScan:
-    """Secundário: uma única página `/api/search` — sem paginação profunda."""
-    page = client.buscar(
-        query,
-        pagina=1,
-        tamanho_pagina=tamanho_pagina,
-        status=_pncp_search_status(status),
-        data_inicio=None,
-        data_fim=None,
+    """Compat: delega à varredura profunda (páginas paralelas)."""
+    return _portal_term_deep(
+        client,
+        query=query,
         uf=uf,
-        somente_ativas=status == "active",
+        tamanho_pagina=tamanho_pagina,
+        status=status,
         today=today,
-    )
-    matched = [notice for notice in page.items if matches_search(notice, query)]
-    if not matched and page.items:
-        matched = list(page.items)
-    LOGGER.info(
-        "dashboard.portal_term_once q=%s uf=%s matched=%s",
-        query,
-        uf or "",
-        len(matched),
-    )
-    return BiddingScan(
-        items=matched,
-        truncated=page.remaining_pages > 0,
-        pages_read=1,
-        source=page.source if page.source in ("live", "cache", "mixed") else "live",
-        total_records=len(matched),
+        max_pages=LIVE_SEARCH_MAX_PAGES,
     )
 
 
@@ -1131,8 +2045,10 @@ def _result_from_scan(
     grok_client: GrokClient | None = None,
     live_fetch: bool = False,
     hydrated_from_live: bool = False,
+    live_modality_code: int | None = None,
 ) -> DashboardResult:
-    return _result_from_notices(
+    note = (getattr(scan, "note", "") or "").strip() or None
+    result = _result_from_notices(
         scan.items,
         filters,
         today=today,
@@ -1145,7 +2061,11 @@ def _result_from_scan(
         grok_client=grok_client,
         live_fetch=live_fetch,
         hydrated_from_live=hydrated_from_live,
+        live_modality_code=live_modality_code,
     )
+    if note and not result.items and not result.filter_empty_reason:
+        return result.model_copy(update={"filter_empty_reason": note})
+    return result
 
 
 def _result_from_notices(
@@ -1162,32 +2082,84 @@ def _result_from_notices(
     grok_client: GrokClient | None = None,
     live_fetch: bool = False,
     hydrated_from_live: bool = False,
+    live_modality_code: int | None = None,
 ) -> DashboardResult:
     remember_notices(notices)
-    # UFs / municípios disponíveis a partir do pool pré-filtro geo
-    # (após TI/status/search; sem UF nem município).
-    pre_geo = [
+    # 1) Região / modalidade / termo / valor — SEM tags de interesse.
+    base_filters = filters.model_copy(update={"interests": ()})
+    regional = apply_dashboard_filters(
+        notices,
+        base_filters,
+        today=today,
+        local_search=local_search,
+    )
+    api_item_count = len(regional)
+    # Contagens do pool bruto (antes de kind/modalidade) para o subtítulo do feed.
+    pool_for_counts = [
         notice
         for notice in apply_dashboard_filters(
             notices,
-            filters.model_copy(update={"uf": "", "municipality": ""}),
+            filters.model_copy(
+                update={"offer_kind": "all", "modality": "all", "interests": ()}
+            ),
             today=today,
             local_search=local_search,
         )
     ]
-    matched = apply_dashboard_filters(
-        notices,
-        filters,
-        today=today,
-        local_search=local_search,
-    )
+    # UFs / municípios disponíveis a partir do pool pré-filtro geo
+    # (após status/search; sem UF nem município nem tags).
+    pre_geo = [
+        notice
+        for notice in apply_dashboard_filters(
+            notices,
+            filters.model_copy(
+                update={"uf": "", "municipality": "", "interests": ()}
+            ),
+            today=today,
+            local_search=local_search,
+        )
+    ]
+    # 2) Normalização de tags (interesses) sobre o pool regional.
+    if filters.interests:
+        matched = [
+            notice
+            for notice in regional
+            if _matches_interests(notice, filters.interests)
+        ]
+    else:
+        matched = list(regional)
+    interest_matched_count = len(matched) if filters.interests else None
+    filter_empty_reason: str | None = None
+    if filters.interests and api_item_count > 0 and not matched:
+        filter_empty_reason = (
+            "Nenhum edital encontrado para estes filtros específicos "
+            "(interesse/tag sem match no objeto)."
+        )
+        LOGGER.info(
+            "dashboard.interest_filter_empty api_items=%s interests=%s",
+            api_item_count,
+            list(filters.interests),
+        )
     matched = sort_notices(matched, filters.sort)
     rows = [
         serialize_notice(item, today=today, grok_client=grok_client)
         for item in matched
     ]
-    # Métricas sobre o volume completo da varredura profunda (todas as páginas
-    # lidas), já filtrado — não só a primeira página da API.
+    applied_code = (
+        live_modality_code
+        if live_modality_code is not None
+        else (resolve_live_modality_code(filters) if live_fetch else None)
+    )
+    LOGGER.info(
+        "dashboard.filter_diag source=%s scanned=%s api_items=%s "
+        "interest_matched=%s final_matched=%s interests=%s",
+        source,
+        len(notices),
+        api_item_count,
+        interest_matched_count,
+        len(rows),
+        list(filters.interests or ()),
+    )
     return DashboardResult(
         items=rows,
         scanned=len(notices),
@@ -1203,6 +2175,12 @@ def _result_from_notices(
         available_municipalities=available_municipalities(pre_geo),
         live_fetch=live_fetch,
         hydrated_from_live=hydrated_from_live,
+        kind_counts=count_offer_kinds(pool_for_counts),
+        modality_counts=count_modalities(pool_for_counts),
+        live_modality_code=applied_code,
+        api_item_count=api_item_count,
+        interest_matched_count=interest_matched_count,
+        filter_empty_reason=filter_empty_reason,
     )
 
 
@@ -1274,16 +2252,33 @@ def parse_dashboard_filters(
     min_value: str | Decimal | None = None,
     max_value: str | Decimal | None = None,
     sort: str = "close_asc",
+    offer_kind: str = "all",
+    modality: str = "all",
+    interests: str | list[str] | tuple[str, ...] | None = None,
+    registro_preco: bool | str = False,
 ) -> DashboardFilters:
     """Normaliza query params HTTP em DashboardFilters."""
     cleaned_status = (status or "active").strip().casefold()
     if cleaned_status not in ("all", "active", "closed"):
         raise PncpError("status deve ser all, active ou closed.")
     cleaned_sort = (sort or "close_asc").strip().casefold()
-    if cleaned_sort not in ("close_asc", "value_desc"):
+    if cleaned_sort not in ("close_asc", "close_desc", "value_desc", "value_asc"):
         raise PncpError(
-            "sort deve ser close_asc (encerramento) ou value_desc (valor)."
+            "sort deve ser close_asc, close_desc, value_desc ou value_asc."
         )
+    cleaned_kind = (offer_kind or "all").strip().casefold()
+    if cleaned_kind in ("ambos", "tudo", "*", ""):
+        cleaned_kind = "all"
+    if cleaned_kind not in ("all", "produto", "servico"):
+        raise PncpError("offer_kind deve ser all, produto ou servico.")
+    cleaned_modality = normalize_modality_filter(modality)
+    if (modality or "").strip() and cleaned_modality == "all":
+        raw_mod = (modality or "").strip().casefold()
+        if raw_mod not in ("", "all", "*", "todas", "tudo"):
+            raise PncpError(
+                "modality deve ser all, pregao_eletronico, dispensa, "
+                "credenciamento ou concorrencia_eletronica."
+            )
     if isinstance(it_only, str):
         cleaned_it = it_only.strip().casefold()
         if cleaned_it in ("", "0", "false", "no", "off"):
@@ -1294,6 +2289,10 @@ def parse_dashboard_filters(
             it_flag = False
     else:
         it_flag = bool(it_only)
+    if isinstance(registro_preco, str):
+        srp_flag = registro_preco.strip().casefold() in ("1", "true", "yes", "on", "srp")
+    else:
+        srp_flag = bool(registro_preco)
     try:
         page_size = int(tamanho_pagina)
     except (TypeError, ValueError) as exc:
@@ -1310,6 +2309,28 @@ def parse_dashboard_filters(
         and parsed_min > parsed_max
     ):
         raise PncpError("min_value não pode ser maior que max_value.")
+    interest_keys: list[str] = []
+    if isinstance(interests, (list, tuple)):
+        raw_parts = [str(part) for part in interests]
+    else:
+        raw_parts = (str(interests or "")).replace(";", ",").split(",")
+    seen_i: set[str] = set()
+    for part in raw_parts:
+        key = part.strip().casefold()
+        # Aliases UI → chave canônica do motor de tags.
+        if key in ("ti", "tic", "informatica", "informática", "tecnologia"):
+            key = "tecnologia"
+        elif key in ("obras", "engenharia"):
+            key = "obra"
+        elif key in ("veiculos", "veículos", "frota"):
+            key = "veiculo"
+        elif key in ("saúde",):
+            key = "saude"
+        elif key in ("serviços", "servico", "serviço"):
+            key = "servicos"
+        if key and key not in seen_i:
+            seen_i.add(key)
+            interest_keys.append(key)
     return DashboardFilters(
         data_inicial=parse_dashboard_date(data_inicial),
         data_final=parse_dashboard_date(data_final),
@@ -1322,6 +2343,10 @@ def parse_dashboard_filters(
         min_value=parsed_min,
         max_value=parsed_max,
         sort=cleaned_sort,  # type: ignore[arg-type]
+        offer_kind=cleaned_kind,  # type: ignore[arg-type]
+        modality=cleaned_modality,
+        interests=tuple(interest_keys),
+        registro_preco=srp_flag,
     )
 
 

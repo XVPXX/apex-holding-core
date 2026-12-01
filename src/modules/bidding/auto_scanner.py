@@ -90,6 +90,49 @@ def resolve_keywords(raw: Sequence[str] | None = None) -> tuple[str, ...]:
     return DEFAULT_KEYWORDS
 
 
+def _profile_scan_defaults() -> tuple[tuple[str, ...], tuple[str, ...], Decimal]:
+    """Keywords, UFs e limiar do perfil ativo. Falha de banco não derruba o CLI."""
+    try:
+        from src.modules.bidding.company_profile import load_active_profile
+
+        profile = load_active_profile()
+    except Exception as exc:  # pragma: no cover - ambiente sem sqlite
+        LOGGER.warning("auto_scanner.profile_unavailable error=%s", exc)
+        return (), (), MARGIN_ALERT_THRESHOLD_PCT
+    alerts = profile.get("alerts") or {}
+    if alerts.get("enabled") is False:
+        return (), (), MARGIN_ALERT_THRESHOLD_PCT
+    terms = tuple(profile.get("search_terms") or ())
+    ufs = tuple(alerts.get("ufs") or profile.get("ufs") or ())
+    try:
+        threshold = Decimal(str(alerts.get("margin_threshold_pct") or MARGIN_ALERT_THRESHOLD_PCT))
+    except Exception:
+        threshold = MARGIN_ALERT_THRESHOLD_PCT
+    return terms, ufs, threshold
+
+
+def _quotes_for(control: str) -> tuple[list[dict], Decimal | None, str | None]:
+    try:
+        from src.modules.bidding.company_profile import best_quotes_for_margin, load_active_profile
+
+        profile = load_active_profile()
+        quotes = best_quotes_for_margin(control)
+        tax = Decimal(str(profile.get("tax_percent") or "0"))
+        regime = str(profile.get("tax_regime") or "mei")
+        return quotes, tax, regime
+    except Exception:
+        return [], None, None
+
+
+def panel_has_supplier_cost(panel: ArbitrationPanel) -> bool:
+    """Alerta só com custo informado pelo operador, nunca com catálogo."""
+    lines = list(panel.line_items or [])
+    if not lines:
+        return False
+    bases = {getattr(line, "cost_basis", "") for line in lines if getattr(line, "market_line_cost", None) is not None}
+    return bool(bases) and bases <= {"supplier"}
+
+
 def scan_and_alert(
     *,
     keywords: Sequence[str] | None = None,
@@ -99,84 +142,105 @@ def scan_and_alert(
     uf: str | None = None,
     max_pages: int = 2,
     dry_run: bool = False,
-    threshold: Decimal = MARGIN_ALERT_THRESHOLD_PCT,
+    threshold: Decimal | None = None,
 ) -> ScanReport:
-    """Varre o PNCP, estima margem via catálogo e despacha Slack se margem > limiar."""
-    terms = resolve_keywords(keywords)
+    """Varre o PNCP e só alerta Slack com margem de cotação de fornecedor."""
+    profile_terms, profile_ufs, profile_threshold = _profile_scan_defaults()
+    if keywords:
+        terms = resolve_keywords(keywords)
+    elif profile_terms:
+        terms = profile_terms
+    else:
+        terms = resolve_keywords(None)
     client = pncp_client or PncpClient()
     send = dispatcher or dispatch_opportunity_to_slack
     base = (public_base_url or os.getenv("APEX_PUBLIC_BASE_URL") or "").strip() or None
+    limit = profile_threshold if threshold is None else threshold
+    if uf:
+        uf_list: tuple[str | None, ...] = (uf,)
+    elif profile_ufs:
+        uf_list = profile_ufs
+    else:
+        uf_list = (None,)
     report = ScanReport(keywords=terms)
     seen: set[str] = set()
 
-    for keyword in terms:
-        try:
-            # Termo nativo: só q (+ uf). Sem datas no HTTP do PNCP.
-            scan = client.buscar_periodo(
-                keyword,
-                uf=uf or None,
-                data_inicio=None,
-                data_fim=None,
-                max_pages=max_pages,
-                somente_ativas=True,
-            )
-        except PncpError as exc:
-            message = f"keyword={keyword!r}: {exc}"
-            LOGGER.warning("auto_scanner.pncp_error %s", message)
-            report.errors.append(message)
-            continue
-
-        report.scanned += scan.pages_read
-        for notice in scan.items:
-            control = (notice.control_number or "").strip()
-            if not control or control in seen:
-                continue
-            seen.add(control)
-            report.evaluated += 1
-            panel = build_arbitration_panel(notice)
-            if not margin_exceeds_threshold(
-                panel.estimated_gross_margin_pct,
-                threshold=threshold,
-            ):
-                continue
-
-            hit = ScanHit(notice=notice, panel=panel, keyword=keyword)
-            if dry_run:
-                report.hits.append(hit)
-                LOGGER.info(
-                    "auto_scanner.dry_hit control=%s margin=%s keyword=%s",
-                    control,
-                    panel.estimated_gross_margin_pct,
+    for scan_uf in uf_list:
+        for keyword in terms:
+            try:
+                scan = client.buscar_periodo(
                     keyword,
+                    uf=scan_uf or None,
+                    data_inicio=None,
+                    data_fim=None,
+                    max_pages=max_pages,
+                    somente_ativas=True,
                 )
+            except PncpError as exc:
+                message = f"keyword={keyword!r} uf={scan_uf!r}: {exc}"
+                LOGGER.warning("auto_scanner.pncp_error %s", message)
+                report.errors.append(message)
                 continue
 
-            result = send(
-                notice,
-                panel=panel,
-                public_base_url=base,
-            )
-            report.hits.append(
-                ScanHit(
-                    notice=notice,
-                    panel=panel,
-                    keyword=keyword,
-                    dispatched=bool(result.ok and result.notified),
-                    dispatch_error=None if result.ok else result.error,
+            report.scanned += scan.pages_read
+            for notice in scan.items:
+                control = (notice.control_number or "").strip()
+                if not control or control in seen:
+                    continue
+                seen.add(control)
+                report.evaluated += 1
+                quotes, tax, regime = _quotes_for(control)
+                panel = build_arbitration_panel(
+                    notice,
+                    supplier_quotes=quotes or None,
+                    tax_percent=tax,
+                    tax_regime=regime,
                 )
-            )
-            if result.ok and result.notified:
-                LOGGER.info(
-                    "auto_scanner.alerted control=%s margin=%s",
-                    control,
+                if not panel_has_supplier_cost(panel):
+                    continue
+                if not margin_exceeds_threshold(
                     panel.estimated_gross_margin_pct,
+                    threshold=limit,
+                ):
+                    continue
+
+                hit = ScanHit(notice=notice, panel=panel, keyword=keyword)
+                if dry_run:
+                    report.hits.append(hit)
+                    LOGGER.info(
+                        "auto_scanner.dry_hit control=%s margin=%s keyword=%s",
+                        control,
+                        panel.estimated_gross_margin_pct,
+                        keyword,
+                    )
+                    continue
+
+                result = send(
+                    notice,
+                    panel=panel,
+                    public_base_url=base,
                 )
-            else:
-                LOGGER.warning(
-                    "auto_scanner.dispatch_failed control=%s error=%s",
-                    control,
-                    result.error,
+                report.hits.append(
+                    ScanHit(
+                        notice=notice,
+                        panel=panel,
+                        keyword=keyword,
+                        dispatched=bool(result.ok and result.notified),
+                        dispatch_error=None if result.ok else result.error,
+                    )
                 )
+                if result.ok and result.notified:
+                    LOGGER.info(
+                        "auto_scanner.alerted control=%s margin=%s",
+                        control,
+                        panel.estimated_gross_margin_pct,
+                    )
+                else:
+                    LOGGER.warning(
+                        "auto_scanner.dispatch_failed control=%s error=%s",
+                        control,
+                        result.error,
+                    )
 
     return report
 
@@ -185,8 +249,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m src.modules.bidding.auto_scanner",
         description=(
-            "Varre o PNCP por palavras-chave estratégicas, estima margem "
-            "(catálogo market_matcher) e envia alerta Slack quando margem > 20%."
+            "Varre o PNCP com os termos do perfil ativo e alerta no Slack "
+            "somente quando a margem vem de cotação de fornecedor."
         ),
     )
     parser.add_argument(
@@ -210,8 +274,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--threshold",
         type=str,
-        default=str(MARGIN_ALERT_THRESHOLD_PCT),
-        help="Limiar de margem %% (alerta se estritamente maior; default: 20).",
+        default="",
+        help="Limiar de margem %%. Vazio = limiar do perfil ativo (senão 20).",
     )
     return parser
 
@@ -224,11 +288,16 @@ def main(argv: list[str] | None = None) -> int:
         force=True,
     )
     args = build_arg_parser().parse_args(argv)
-    try:
-        threshold = Decimal(str(args.threshold))
-    except Exception:
-        LOGGER.error("auto_scanner.invalid_threshold value=%s", args.threshold)
-        return 2
+    raw_threshold = (args.threshold or "").strip()
+    threshold: Decimal | None
+    if not raw_threshold:
+        threshold = None
+    else:
+        try:
+            threshold = Decimal(raw_threshold)
+        except Exception:
+            LOGGER.error("auto_scanner.invalid_threshold value=%s", args.threshold)
+            return 2
 
     report = scan_and_alert(
         keywords=args.keywords,

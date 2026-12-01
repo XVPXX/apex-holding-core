@@ -8,8 +8,12 @@
   const MARGINS_KEY = "apex.dashboard.margins";
   const INTERESTS_KEY = "apex.dashboard.interestChips";
   const CAPITAL_KEY = "apex.dashboard.capitalFilter";
+  const HOME_UF_KEY = "apex.dashboard.homeUf";
+  const OFFER_KIND_KEY = "apex.dashboard.offerKind";
+  const MODALITY_KEY = "apex.dashboard.modality";
   const MG_STATIC_PATH = "/static/data/mg-municipalities.json";
   const UF_CHUNK_PATH = "/static/data/uf_municipalities";
+  const MUNI_SUGGEST_LIMIT = 18;
 
   /** @type {Set<string>} */
   let favCache = new Set();
@@ -76,6 +80,18 @@
     saude: "Saúde & Insumos",
     servicos: "Serviços Gerais",
   };
+  const OFFER_KIND_LABELS = {
+    all: "Ambos",
+    produto: "Só produto",
+    servico: "Só serviço",
+  };
+  const MODALITY_LABELS = {
+    all: "Todas",
+    pregao_eletronico: "Pregão eletrônico",
+    dispensa: "Dispensa",
+    credenciamento: "Credenciamento",
+    concorrencia_eletronica: "Concorrência",
+  };
 
   const DEFAULT_ALERT_RULES = {
     enabled: true,
@@ -91,12 +107,16 @@
     uf: document.getElementById("uf"),
     municipality: document.getElementById("municipality"),
     municipalitySuggest: document.getElementById("municipality-suggest"),
-    municipalityDatalist: document.getElementById("municipality-datalist"),
+    municipalityDatalist: null,
     dataInicial: document.getElementById("data_inicial"),
     dataFinal: document.getElementById("data_final"),
     status: document.getElementById("status"),
     minValue: document.getElementById("min_value"),
     maxValue: document.getElementById("max_value"),
+    maxValueVisible: document.getElementById("max_value_visible"),
+    registroPreco: document.getElementById("registro_preco"),
+    moreFiltersBtn: document.getElementById("radar-more-filters-btn"),
+    moreFiltersPanel: document.getElementById("radar-more-filters"),
     sort: document.getElementById("sort"),
     favoritesOnly: document.getElementById("favorites_only"),
     reload: document.getElementById("reload"),
@@ -148,13 +168,24 @@
     homeHighlights: document.getElementById("home-highlights"),
     homeHighlightsSub: document.getElementById("home-highlights-sub"),
     homeRefresh: document.getElementById("home-refresh"),
+    homeFunnelBars: document.getElementById("home-funnel-bars"),
+    homeFavList: document.getElementById("home-fav-list"),
     interestChips: document.getElementById("interest-chips"),
     capitalChips: document.getElementById("capital-chips"),
     capitalCustomWrap: document.getElementById("capital-custom-wrap"),
     capitalCustomMax: document.getElementById("capital-custom-max"),
+    offerKindChips: document.getElementById("offer-kind-chips"),
+    modalityChips: document.getElementById("modality-chips"),
+    homeUf: document.getElementById("home-uf"),
     muniStatus: document.getElementById("muni-status"),
     radarStatus: document.getElementById("radar-status"),
     radarError: document.getElementById("radar-error"),
+    radarCards: document.getElementById("radar-cards"),
+    radarFeed: document.getElementById("radar-feed"),
+    radarFeedSub: document.getElementById("radar-feed-sub"),
+    radarFeedTitle: document.getElementById("radar-feed-title"),
+    radarFeedKicker: document.getElementById("radar-feed-kicker"),
+    radarRefreshFeed: document.getElementById("radar-refresh-feed"),
     ufTrigger: document.getElementById("uf-trigger"),
     ufSuggest: document.getElementById("uf-suggest"),
     ufCombo: document.getElementById("uf-combo"),
@@ -196,11 +227,40 @@
     return `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4)}`;
   }
 
+  const SIGILOSO_LABEL = "Sigiloso (Lei 14.133)";
+
+  function isBudgetSecret(item) {
+    if (!item) return false;
+    if (item.budget_secret === true) return true;
+    const raw = item.estimated_value;
+    if (typeof raw === "string" && /sigilos/i.test(raw)) return true;
+    const num = Number(raw);
+    return Number.isFinite(num) && num === 0;
+  }
+
   function money(value) {
     if (value == null || value === "") return "—";
+    if (typeof value === "string" && /sigilos/i.test(value)) return SIGILOSO_LABEL;
     const num = Number(value);
     if (Number.isNaN(num)) return value;
     return num.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+  }
+
+  function estimatedValueHtml(item) {
+    if (isBudgetSecret(item)) {
+      return `<span class="sigiloso-badge" title="Orçamento oculto no PNCP">${SIGILOSO_LABEL}</span>`;
+    }
+    const raw = item && item.estimated_value;
+    if (raw == null || raw === "") return escapeHtml("—");
+    return escapeHtml(money(raw));
+  }
+
+  function sumPublicEstimated(rows) {
+    return (Array.isArray(rows) ? rows : []).reduce((sum, row) => {
+      if (isBudgetSecret(row)) return sum;
+      const n = Number(row && row.estimated_value);
+      return Number.isFinite(n) && n > 0 ? sum + n : sum;
+    }, 0);
   }
 
   function escapeHtml(text) {
@@ -239,15 +299,37 @@
     return when || "—";
   }
 
+  function isCriticalClose(item) {
+    const secs = Number(item && item.seconds_remaining);
+    if (Number.isFinite(secs) && secs >= 0) return secs > 0 && secs < 86400;
+    // Fallback only when API omits seconds: "1d 6h" must NOT look critical.
+    const label = String((item && item.countdown_label) || "").toLowerCase();
+    if (!label || label === "—" || label === "encerrado") return false;
+    if (/\b\d+\s*d\b/.test(label)) return false;
+    return (
+      /\b\d+\s*h\b/.test(label) ||
+      /\b\d+\s*m\b/.test(label) ||
+      /menos de|hoje|amanh[ãa]|minut/.test(label)
+    );
+  }
+
+  function countdownBadgeHtml(item) {
+    const label = String((item && item.countdown_label) || "").trim();
+    if (!label || label === "—") return "";
+    const critical = isCriticalClose(item);
+    return `<span class="countdown-badge${critical ? " is-critical" : ""}">${escapeHtml(
+      label
+    )}</span>`;
+  }
+
   function formatSync(iso) {
-    if (!iso) return "Última sincronização: —";
-    try {
-      const d = new Date(iso);
-      if (Number.isNaN(d.getTime())) return `Última sincronização: ${iso}`;
-      return `Última sincronização: ${d.toLocaleString("pt-BR")}`;
-    } catch {
-      return `Última sincronização: ${iso}`;
-    }
+    if (!iso) return "Última atualização: —";
+    const text = String(iso).trim();
+    const match = text.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/);
+    if (!match) return `Última atualização: ${text}`;
+    const date = `${match[3]}/${match[2]}/${match[1]}`;
+    const clock = match[4] ? ` ${match[4]}:${match[5]}` : "";
+    return `Última atualização: ${date}${clock}`;
   }
 
   /* —— Sidebar collapse —— */
@@ -284,7 +366,7 @@
     writeSidebarCollapsed(next);
   }
 
-  /* —— Alert rules (localStorage) —— */
+  /* —— Alert rules: espelho local + perfil SQLite (o scanner lê o perfil). —— */
   function readAlertRules() {
     try {
       const raw = localStorage.getItem(ALERT_RULES_KEY);
@@ -307,6 +389,26 @@
 
   function writeAlertRules(rules) {
     localStorage.setItem(ALERT_RULES_KEY, JSON.stringify(rules));
+    fetch("/api/profile")
+      .then((response) => response.json())
+      .then((payload) => {
+        const profile = payload.profile || {};
+        const alerts = { ...(profile.alerts || {}) };
+        alerts.enabled = rules.enabled !== false;
+        alerts.margin_threshold_pct = rules.margin_threshold_pct;
+        alerts.keywords = rules.keywords || "";
+        alerts.ufs = String(rules.ufs || "")
+          .split(",")
+          .map((part) => part.trim().toUpperCase())
+          .filter(Boolean);
+        profile.alerts = alerts;
+        return fetch("/api/profile", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(profile),
+        });
+      })
+      .catch(() => {});
   }
 
   function fillAlertForm(rules) {
@@ -414,15 +516,18 @@
   function readInterests() {
     try {
       const raw = localStorage.getItem(INTERESTS_KEY);
-      if (!raw) return ["tecnologia"];
+      // Sem chave: não força "Tecnologia". O perfil (CNAEs) dirige a busca.
+      if (raw == null) return [];
       const parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed)) return ["tecnologia"];
-      const keys = parsed
+      if (!Array.isArray(parsed)) return [];
+      if (parsed.some((k) => String(k || "").trim().toLowerCase() === "none")) {
+        return [];
+      }
+      return parsed
         .map((k) => String(k || "").trim().toLowerCase())
         .filter((k) => INTEREST_LABELS[k]);
-      return keys.length ? keys : ["tecnologia"];
     } catch {
-      return ["tecnologia"];
+      return [];
     }
   }
 
@@ -435,10 +540,11 @@
 
   function syncInterestChips() {
     if (!els.interestChips) return;
-    const active = new Set(readInterests());
+    const active = readInterests();
+    const noneOn = active.length === 0;
     els.interestChips.querySelectorAll(".interest-chip").forEach((chip) => {
       const key = chip.getAttribute("data-interest") || "";
-      const on = active.has(key);
+      const on = key === "none" ? noneOn : active.includes(key);
       chip.classList.toggle("is-active", on);
       chip.setAttribute("aria-pressed", on ? "true" : "false");
     });
@@ -446,14 +552,147 @@
 
   function toggleInterest(key) {
     const k = String(key || "").trim().toLowerCase();
+    if (k === "none") {
+      writeInterests([]);
+      syncInterestChips();
+      onStickyPrefsChanged();
+      return;
+    }
     if (!INTEREST_LABELS[k]) return;
     const current = readInterests();
     const next = current.includes(k)
       ? current.filter((item) => item !== k)
       : [...current, k];
-    writeInterests(next.length ? next : [k]);
+    // Permitir lista vazia (= Nenhum); não forçar manter um chip.
+    writeInterests(next);
     syncInterestChips();
-    loadHomeOverview();
+    onStickyPrefsChanged();
+  }
+
+  function readOfferKind() {
+    try {
+      const raw = (localStorage.getItem(OFFER_KIND_KEY) || "all").trim().toLowerCase();
+      return raw in OFFER_KIND_LABELS ? raw : "all";
+    } catch {
+      return "all";
+    }
+  }
+
+  function writeOfferKind(kind) {
+    const next = String(kind || "all").trim().toLowerCase();
+    const clean = next in OFFER_KIND_LABELS ? next : "all";
+    localStorage.setItem(OFFER_KIND_KEY, clean);
+    return clean;
+  }
+
+  function syncOfferKindChips() {
+    if (!els.offerKindChips) return;
+    const active = readOfferKind();
+    els.offerKindChips.querySelectorAll(".offer-kind-chip").forEach((chip) => {
+      const key = chip.getAttribute("data-kind") || "";
+      const on = key === active;
+      chip.classList.toggle("is-active", on);
+      chip.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+  }
+
+  function setOfferKind(kind) {
+    writeOfferKind(kind);
+    syncOfferKindChips();
+    onStickyPrefsChanged();
+  }
+
+  function readModality() {
+    try {
+      const raw = (localStorage.getItem(MODALITY_KEY) || "all").trim().toLowerCase();
+      return raw in MODALITY_LABELS ? raw : "all";
+    } catch {
+      return "all";
+    }
+  }
+
+  function writeModality(modality) {
+    const next = String(modality || "all").trim().toLowerCase();
+    const clean = next in MODALITY_LABELS ? next : "all";
+    localStorage.setItem(MODALITY_KEY, clean);
+    return clean;
+  }
+
+  function syncModalityChips() {
+    if (!els.modalityChips) return;
+    const active = readModality();
+    els.modalityChips.querySelectorAll(".modality-chip").forEach((chip) => {
+      const key = chip.getAttribute("data-modality") || "";
+      const on = key === active;
+      chip.classList.toggle("is-active", on);
+      chip.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+  }
+
+  function setModality(modality) {
+    writeModality(modality);
+    syncModalityChips();
+    onStickyPrefsChanged();
+  }
+
+  function formatPoolCounts(kindCounts, modalityCounts) {
+    const bits = [];
+    if (kindCounts && typeof kindCounts === "object") {
+      const p = Number(kindCounts.produto) || 0;
+      const s = Number(kindCounts.servico) || 0;
+      if (p || s) bits.push(`pool ${p} produto · ${s} serviço`);
+    }
+    if (modalityCounts && typeof modalityCounts === "object") {
+      const entries = Object.entries(modalityCounts)
+        .sort((a, b) => Number(b[1]) - Number(a[1]))
+        .slice(0, 3);
+      if (entries.length) {
+        bits.push(
+          entries.map(([name, n]) => `${name} ${n}`).join(" · ")
+        );
+      }
+    }
+    return bits.join(" · ");
+  }
+
+  function syncCapitalToMaxInput() {
+    // Valor máximo nativo: input visível em Mais Filtros prevalece.
+    if (els.maxValueVisible && els.maxValue) {
+      const typed = (els.maxValueVisible.value || "").trim();
+      els.maxValue.value = typed;
+      if (typed) {
+        writeCapitalFilter({ preset: "custom", max: Number(typed) });
+        return;
+      }
+    }
+    const capital = readCapitalFilter();
+    if (!els.maxValue) return;
+    els.maxValue.value =
+      capital.max != null && Number.isFinite(Number(capital.max))
+        ? String(capital.max)
+        : "";
+    if (els.maxValueVisible && els.maxValue.value && !els.maxValueVisible.value) {
+      els.maxValueVisible.value = els.maxValue.value;
+    }
+  }
+
+  function onStickyPrefsChanged() {
+    syncCapitalToMaxInput();
+    // Sticky prefs drive the cache feed. Interesse/capital/UF mudam o
+    // overview; modalidade PNCP / só-produto escalam para live (loadBids
+    // agora envia `interests` para o filtro estrito no backend).
+    if (activeView === "radar") {
+      const modality = readModality();
+      const offerKind = readOfferKind();
+      if ((modality && modality !== "all") || offerKind === "produto") {
+        loadBids();
+        return;
+      }
+      hasLoaded = false;
+      loadRadarFeed();
+    } else {
+      loadHomeOverview();
+    }
   }
 
   function readCapitalFilter() {
@@ -519,7 +758,7 @@
       writeCapitalFilter({ preset: key, max: Number(CAPITAL_PRESETS[key]) });
     }
     syncCapitalChips();
-    loadHomeOverview();
+    onStickyPrefsChanged();
   }
 
   function foldCity(value) {
@@ -601,14 +840,9 @@
     muniSuggestIndex = -1;
   }
 
-  function fillMunicipalityDatalist(names) {
-    if (!els.municipalityDatalist) return;
-    // Keep a generous datalist so native autocomplete covers major cities
-    // (MG alone has 853; capping at 200 hid mid-alphabet names in some browsers).
-    const capped = (names || []).slice(0, 900);
-    els.municipalityDatalist.innerHTML = capped
-      .map((name) => `<option value="${escapeHtml(name)}"></option>`)
-      .join("");
+  function fillMunicipalityDatalist(_names) {
+    // Native <datalist> removed — it painted a white column outside the layout.
+    // Autocomplete uses only #municipality-suggest (custom popover).
   }
 
   function setMunicipalityStatus(uf, count) {
@@ -618,16 +852,15 @@
       els.muniStatus.hidden = true;
       els.muniStatus.textContent = "";
       if (els.municipality) {
-        els.municipality.placeholder =
-          "Selecione a UF, depois digite o município…";
+        els.municipality.placeholder = "Cidade…";
       }
       return;
     }
     els.muniStatus.hidden = false;
     els.muniStatus.textContent =
-      count >= 853 && code === "MG"
-        ? `${count} municípios de MG carregados — digite para filtrar (ex.: Belo Horizonte)`
-        : `${count} municípios de ${code} carregados — digite para filtrar`;
+      code === "MG"
+        ? `${count} municípios de MG — digite para filtrar`
+        : `${count} municípios de ${code} — digite para filtrar`;
     if (els.municipality) {
       els.municipality.placeholder =
         code === "MG"
@@ -643,20 +876,17 @@
     if (uf === "MG") {
       const mg = await loadMgMunicipalities();
       lastMunicipalities = mg;
-      fillMunicipalityDatalist(mg);
       setMunicipalityStatus("MG", mg.length);
       return;
     }
     if (uf) {
       const names = await loadMunicipalitiesForUf(uf);
       lastMunicipalities = names;
-      fillMunicipalityDatalist(names);
       setMunicipalityStatus(uf, names.length);
       return;
     }
     const cities = Array.isArray(list) ? list : lastMunicipalities;
     lastMunicipalities = cities;
-    fillMunicipalityDatalist(cities);
     setMunicipalityStatus("", 0);
   }
 
@@ -713,10 +943,9 @@
     if (uf) {
       pool = await loadMunicipalitiesForUf(uf);
       lastMunicipalities = pool;
-      fillMunicipalityDatalist(pool);
       setMunicipalityStatus(uf, pool.length);
     }
-    const matches = filterCityNames(pool, query, 12);
+    const matches = filterCityNames(pool, query, MUNI_SUGGEST_LIMIT);
     // With a UF selected, always surface matches (or empty-state) so the
     // autocomplete visibly refreshes after UF change — not only after typing.
     if (!uf && !query.trim() && !matches.length) {
@@ -966,6 +1195,13 @@
           : prev.estimated_value != null
             ? prev.estimated_value
             : null,
+      budget_secret: Boolean(
+        source.budget_secret != null
+          ? source.budget_secret
+          : prev.budget_secret != null
+            ? prev.budget_secret
+            : isBudgetSecret(source) || isBudgetSecret(prev)
+      ),
       proposal_close_at:
         source.proposal_close_at || prev.proposal_close_at || "",
       low_logistics_cost: !!(
@@ -1156,16 +1392,8 @@
 
     let totalValue = m.total_estimated_value;
     if (totalValue == null || totalValue === "") {
-      let sum = 0;
-      let has = false;
-      items.forEach((row) => {
-        const n = Number(row.estimated_value);
-        if (!Number.isNaN(n)) {
-          sum += n;
-          has = true;
-        }
-      });
-      totalValue = has ? sum : null;
+      const sum = sumPublicEstimated(items);
+      totalValue = sum > 0 ? sum : null;
     }
 
     if (els.metricMatched) els.metricMatched.textContent = String(matched);
@@ -1196,12 +1424,15 @@
       activeView === "favorites"
         ? "Favoritos locais"
         : activeView === "home"
-          ? "Visão geral"
-          : "Pronto para buscar"
+          ? "Painel analítico"
+          : "Radar · pronto"
     );
     if (els.error) els.error.hidden = true;
     if (els.body) {
       els.body.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">${idleMessage()}</td></tr>`;
+    }
+    if (els.radarCards && activeView === "radar") {
+      els.radarCards.innerHTML = `<p class="empty">${idleMessage()}</p>`;
     }
     setActiveChip(null);
   }
@@ -1210,7 +1441,7 @@
     if (item.low_logistics_cost && item.logistics_badge) {
       const dist =
         item.distance_km != null
-          ? ` title="${escapeHtml(String(item.distance_km))} km de Muriaé/MG"`
+          ? ` title="${escapeHtml(String(item.distance_km))} km"`
           : "";
       return `<span class="badge logistics"${dist}>${escapeHtml(item.logistics_badge)}</span>`;
     }
@@ -1223,15 +1454,18 @@
       item.detail_path || `/bidding/${encodeURIComponent(control)}`;
     const starred = favs.has(control);
     const inPipe = isInPipeline(control);
-    const open = `<a class="row-cta primary gold-interactive" href="${escapeHtml(path)}">Abrir edital</a>`;
+    // Stacked cluster: primary Abrir, secondary Favoritar / Pipeline.
+    // Short labels + title keep text readable in the narrow action column.
+    const open = `<a class="row-cta primary gold-interactive" href="${escapeHtml(path)}" title="Abrir edital"><span class="cta-label">Abrir edital</span></a>`;
     if (variant === "favorites") {
       const send = inPipe
-        ? `<button type="button" class="row-cta secondary is-on" data-pipe-add="${escapeHtml(control)}" disabled>No Pipeline</button>`
-        : `<button type="button" class="row-cta secondary gold-interactive" data-pipe-add="${escapeHtml(control)}" title="Enviar à coluna Oportunidades">Enviar ao Pipeline</button>`;
+        ? `<button type="button" class="row-cta secondary is-on" data-pipe-add="${escapeHtml(control)}" disabled title="Já está no Pipeline"><span class="cta-ico" aria-hidden="true">▤</span><span class="cta-label">No Pipeline</span></button>`
+        : `<button type="button" class="row-cta secondary gold-interactive" data-pipe-add="${escapeHtml(control)}" title="Enviar à coluna Oportunidades"><span class="cta-ico" aria-hidden="true">▤</span><span class="cta-label">Pipeline</span></button>`;
       return `${open}${send}`;
     }
-    const favLabel = starred ? "Favoritada" : "Favoritar";
-    const fav = `<button type="button" class="row-cta secondary${starred ? " is-on" : ""}" data-fav="${escapeHtml(control)}" aria-pressed="${starred ? "true" : "false"}" title="${starred ? "Remover das Favoritas" : "Adicionar às Favoritas"}">${favLabel}</button>`;
+    const favTitle = starred ? "Remover das Favoritas" : "Adicionar às Favoritas";
+    const favLabel = starred ? "Favorita" : "Favoritar";
+    const fav = `<button type="button" class="row-cta secondary${starred ? " is-on" : ""}" data-fav="${escapeHtml(control)}" aria-pressed="${starred ? "true" : "false"}" title="${favTitle}"><span class="cta-ico" aria-hidden="true">${starred ? "★" : "☆"}</span><span class="cta-label">${favLabel}</span></button>`;
     return `${open}${fav}`;
   }
 
@@ -1265,7 +1499,7 @@
       <td class="col-uf">${escapeHtml(item.uf || "—")}</td>
       <td class="col-muni" title="${escapeHtml(muni)}">${escapeHtml(muni)}</td>
       <td class="col-logistics">${logisticsCell(item)}</td>
-      <td class="col-value">${escapeHtml(money(item.estimated_value))}</td>
+      <td class="col-value">${estimatedValueHtml(item)}</td>
       <td class="col-close">${escapeHtml(formatClose(item.proposal_close_at, item.countdown_label))}</td>
       <td class="col-status"><span class="badge ${statusClass}">${statusLabel}</span></td>
       <td class="col-action">
@@ -1274,9 +1508,136 @@
     </tr>`;
   }
 
-  function renderRows(items) {
-    if (!els.body) return;
+  function truncateText(value, max) {
+    const text = String(value || "").trim();
+    if (!text) return "";
+    if (text.length <= max) return text;
+    return `${text.slice(0, Math.max(0, max - 1))}…`;
+  }
+
+  function categoryTagHtml(item) {
+    const tag = String(item.category_tag || "").trim();
+    if (!tag) return "";
+    const isConcession =
+      item.skip_goods_cogs ||
+      /loca[cç][aã]o|im[oó]vel|concess/i.test(tag) ||
+      item.object_nature === "concession" ||
+      item.object_nature === "rental";
+    return `<span class="radar-category-tag${
+      isConcession ? " is-concession" : ""
+    }" title="${escapeHtml(
+      isConcession
+        ? "Locação/concessão — sem cotação de mercadoria"
+        : "Categoria semântica (pós-PNCP)"
+    )}">${escapeHtml(tag)}</span>`;
+  }
+
+  function opportunityCardHtml(item, favs) {
+    const control = item.control_number || "";
+    const path =
+      item.detail_path || `/bidding/${encodeURIComponent(control)}`;
+    const place =
+      [item.municipality, item.uf].filter(Boolean).join(" – ") || "—";
+    const agency = item.agency_name || "Órgão não informado";
+    const preview = truncateText(
+      item.object_preview || item.executive_summary || item.object_text || "",
+      110
+    );
+    const badge = countdownBadgeHtml(item);
+    const cat = categoryTagHtml(item);
+    const modality = item.modality_name
+      ? `<span class="badge badge-modality">${escapeHtml(item.modality_name)}</span>`
+      : "";
+    const relevance = item.relevance_score
+      ? `<span class="badge badge-relevance" data-band="${escapeHtml(item.relevance_band || "")}">Relevância ${escapeHtml(String(item.relevance_score))}</span>`
+      : "";
+    return `<article class="opp-card" data-control="${escapeHtml(control)}">
+      <div class="opp-main">
+        <a class="opp-summary" href="${escapeHtml(path)}">${
+          preview
+            ? escapeHtml(preview)
+            : '<span class="muted">Sem resumo — abrir edital</span>'
+        }</a>
+        <p class="opp-agency">${escapeHtml(agency)} · ${escapeHtml(place)}</p>
+        <div class="opp-badges">${relevance}${modality}${badge}${cat}</div>
+      </div>
+      <div class="opp-value">${estimatedValueHtml(item)}</div>
+      <div class="opp-actions row-actions">${rowActionsHtml(item, favs, "radar")}</div>
+    </article>`;
+  }
+
+  function setRadarFeedMode(mode, meta) {
+    const isSearch = mode === "search";
+    if (els.radarFeed) {
+      els.radarFeed.dataset.feedMode = isSearch ? "search" : "cache";
+    }
+    if (els.radarFeedKicker) {
+      els.radarFeedKicker.textContent = isSearch
+        ? "Busca PNCP"
+        : "Cache local";
+    }
+    if (els.radarFeedTitle) {
+      els.radarFeedTitle.textContent =
+        (meta && meta.title) ||
+        (isSearch ? "Resultados da busca PNCP" : "Feed do cache");
+    }
+  }
+
+  function renderRadarCards(items, meta) {
+    if (!els.radarCards) return;
     const favs = readFavorites();
+    const rows = Array.isArray(items) ? items : [];
+    if (els.radarFeedSub) {
+      els.radarFeedSub.textContent =
+        (meta && meta.subtitle) ||
+        (rows.length
+          ? `${rows.length} oportunidade(s)`
+          : "Ajuste os filtros ou busque no PNCP");
+    }
+    setRadarFeedMode(
+      (meta && meta.mode) || (hasLoaded ? "search" : "cache"),
+      meta
+    );
+    if (!rows.length) {
+      els.radarCards.innerHTML = `<p class="empty">${
+        hasLoaded
+          ? "Nenhuma oportunidade para os filtros atuais."
+          : "Nenhum edital no cache alinhado aos filtros. Busque no PNCP ou alargue capital/UF."
+      }</p>`;
+      return;
+    }
+    els.radarCards.innerHTML = rows
+      .map((item) => opportunityCardHtml(item, favs))
+      .join("");
+  }
+
+  function renderRows(items) {
+    const favs = readFavorites();
+    renderRadarCards(items, {
+      mode: hasLoaded ? "search" : "cache",
+      title: hasLoaded ? "Resultados da busca PNCP" : "Feed do cache",
+      subtitle: hasLoaded
+        ? `${(items || []).length} resultado(s) da busca — separado do feed do cache`
+        : undefined,
+    });
+    // Stash shells for instant detail paint.
+    (items || []).forEach((item) => {
+      if (!item || !item.control_number) return;
+      try {
+        const key = "apex.dashboard.detail_cache";
+        const raw = JSON.parse(sessionStorage.getItem(key) || "{}");
+        const map = raw && typeof raw === "object" ? raw : {};
+        map[item.control_number] = {
+          ...item,
+          arbitration: item.arbitration || {},
+          _cached_at: new Date().toISOString(),
+        };
+        sessionStorage.setItem(key, JSON.stringify(map));
+      } catch {
+        /* ignore */
+      }
+    });
+    if (!els.body) return;
     if (!items.length) {
       els.body.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">${
         hasLoaded ? "Nenhuma licitação para os filtros atuais." : idleMessage()
@@ -1286,21 +1647,165 @@
     els.body.innerHTML = items.map((item) => rowHtml(item, favs, "radar")).join("");
   }
 
+  async function loadRadarFeed() {
+    syncInterestChips();
+    syncCapitalChips();
+    syncOfferKindChips();
+    syncModalityChips();
+    syncHomeUfSelect();
+    syncCapitalToMaxInput();
+    const interests = readInterests();
+    const capital = readCapitalFilter();
+    const offerKind = readOfferKind();
+    const modality = readModality();
+    const homeUf = readHomeUf();
+    const minVal = els.minValue ? (els.minValue.value || "").trim() : "";
+    if (homeUf) {
+      setSelectedUfs([homeUf]);
+      // Warm municipality typeahead for the sticky UF (placeholder + status).
+      try {
+        const names = await loadMunicipalitiesForUf(homeUf);
+        lastMunicipalities = names;
+        setMunicipalityStatus(homeUf, names.length);
+        await ensureMunicipalityOptions(names);
+      } catch {
+        setMunicipalityStatus(homeUf, 0);
+      }
+    } else if (selectedUfs().length === 0) {
+      setSelectedUfs([]);
+    }
+    const params = new URLSearchParams();
+    if (interests.length) params.set("interests", interests.join(","));
+    if (capital.max != null) params.set("max_value", String(capital.max));
+    if (minVal) params.set("min_value", minVal);
+    if (offerKind && offerKind !== "all") params.set("offer_kind", offerKind);
+    if (modality && modality !== "all") params.set("modality", modality);
+    if (homeUf) params.set("uf", homeUf);
+    const qs = params.toString() ? `?${params.toString()}` : "";
+    if (els.radarCards) {
+      els.radarCards.innerHTML = '<p class="empty">Carregando feed do cache…</p>';
+    }
+    try {
+      const response = await fetch(`/api/cache/overview${qs}`);
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
+      const rows = (payload.highlights || []).map((row) => ({
+        ...row,
+        status: "active",
+        executive_summary: row.executive_summary || row.object_preview || "",
+      }));
+      hasLoaded = false;
+      lastHighlights = rows;
+      const bits = [];
+      if (interests.length) {
+        bits.push(interests.map((k) => INTEREST_LABELS[k] || k).join(" · "));
+      } else {
+        bits.push("sem interesse");
+      }
+      if (modality && modality !== "all") {
+        bits.push(MODALITY_LABELS[modality] || modality);
+      }
+      if (offerKind && offerKind !== "all") {
+        bits.push(OFFER_KIND_LABELS[offerKind] || offerKind);
+      }
+      if (minVal) bits.push(`mín. ${money(minVal)}`);
+      if (capital.max != null) bits.push(capitalFilterLabel(capital));
+      if (homeUf) bits.push(`UF ${homeUf}`);
+      const poolHint = formatPoolCounts(payload.kind_counts, payload.modality_counts);
+      renderRadarCards(rows, {
+        mode: "cache",
+        title: "Feed do cache",
+        subtitle: [
+          bits.length
+            ? `Filtrado: ${bits.join(" · ")} · ${rows.length} destaque(s)`
+            : `${rows.length} destaque(s) salvos — ajuste os filtros`,
+          poolHint,
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      });
+      renderMetrics({
+        items: rows,
+        matched: rows.length,
+        metrics: {
+          matched: rows.length,
+          active: rows.filter((row) => row.status !== "closed").length,
+          uf_count: homeUf
+            ? 1
+            : new Set(
+                rows.map((row) => String(row.uf || "").trim().toUpperCase()).filter(Boolean)
+              ).size,
+          total_estimated_value: sumPublicEstimated(rows),
+        },
+      });
+      setSummary(
+        `Radar · feed cache · ${rows.length} destaque(s)${homeUf ? ` · ${homeUf}` : ""}`
+      );
+    } catch (err) {
+      if (els.radarCards) {
+        els.radarCards.innerHTML = `<p class="empty">Falha ao carregar feed: ${escapeHtml(
+          err.message || String(err)
+        )}</p>`;
+      }
+      setSummary("Radar · feed indisponível");
+    }
+  }
+
   function renderFavorites() {
     if (!els.favoritesBody) return;
     const rows = favoriteItemsFromStorage();
     const favs = readFavorites();
+    const emptyEl = document.getElementById("favorites-empty");
+    const tableWrap = document.getElementById("favorites-table-wrap");
     if (!rows.length) {
-      els.favoritesBody.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">
-        Nenhuma favorita ainda. No Radar, use <strong>Favoritar</strong> nos editais.
-      </td></tr>`;
-      setSummary("0 favorito(s) · servidor");
+      els.favoritesBody.innerHTML = "";
+      if (emptyEl) emptyEl.hidden = false;
+      if (tableWrap) tableWrap.hidden = true;
+      setSummary("0 favorito(s)");
       return;
     }
+    if (emptyEl) emptyEl.hidden = true;
+    if (tableWrap) tableWrap.hidden = false;
     els.favoritesBody.innerHTML = rows
-      .map((item) => rowHtml(item, favs, "favorites"))
+      .map((item) => favoritesRowHtml(item, favs))
       .join("");
-    setSummary(`${rows.length} favorito(s) · servidor`);
+    setSummary(`${rows.length} favorito(s)`);
+  }
+
+  function favoritesRowHtml(item, favs) {
+    const control = item.control_number || "";
+    const path =
+      item.detail_path || `/bidding/${encodeURIComponent(control)}`;
+    const summary = truncateText(
+      item.executive_summary || item.object_preview || item.object_text || "",
+      96
+    );
+    const starred = favs.has(control);
+    const place = item.municipality || "—";
+    const badge = countdownBadgeHtml(item);
+    return `<tr data-control="${escapeHtml(control)}">
+      <td class="fav-col">
+        <button type="button" class="fav-btn${starred ? " is-on" : ""}" data-fav="${escapeHtml(control)}" aria-pressed="${starred ? "true" : "false"}">${starred ? "★" : "☆"}</button>
+      </td>
+      <td class="summary col-summary">
+        <a class="control-link" href="${escapeHtml(path)}">${escapeHtml(summary || "—")}</a>
+      </td>
+      <td class="agency-cell col-agency" title="${escapeHtml(item.agency_name || "")}">${escapeHtml(item.agency_name || "—")}</td>
+      <td class="col-uf">${escapeHtml(item.uf || "—")}</td>
+      <td class="col-muni">${escapeHtml(place)}</td>
+      <td class="col-value">${estimatedValueHtml(item)}</td>
+      <td class="col-close">${badge || escapeHtml(formatClose(item.proposal_close_at, item.countdown_label))}</td>
+      <td class="col-action"><div class="row-actions">${rowActionsHtml(item, favs, "favorites")}</div></td>
+    </tr>`;
+  }
+
+  function pipelineStageOptions(current) {
+    return PIPELINE_STAGES.map((stage) => {
+      const selected = stage === current ? " selected" : "";
+      return `<option value="${escapeHtml(stage)}"${selected}>${escapeHtml(
+        PIPELINE_LABELS[stage] || stage
+      )}</option>`;
+    }).join("");
   }
 
   function renderPipeline() {
@@ -1321,57 +1826,53 @@
 
     function cardsHtml(list, stage) {
       if (!list.length) {
-        return '<p class="kanban-empty">Nenhum pregão nesta etapa.</p>';
+        return '<p class="kanban-empty">Vazio</p>';
       }
       return list
         .map((entry) => {
           const control = entry.control_number || "";
           const path =
             entry.detail_path || `/bidding/${encodeURIComponent(control)}`;
-          const stageIdx = PIPELINE_STAGES.indexOf(stage);
-          const forward = PIPELINE_STAGES.slice(stageIdx + 1, stageIdx + 3);
-          const back =
-            stageIdx > 0 ? [PIPELINE_STAGES[stageIdx - 1]] : [];
-          const moveTargets = [...forward, ...back].filter(
-            (s, i, arr) => arr.indexOf(s) === i
-          );
-          const moves = moveTargets
-            .map(
-              (s) =>
-                `<button type="button" class="ghost gold-interactive" data-pipe-move="${escapeHtml(control)}" data-stage="${s}">→ ${escapeHtml(PIPELINE_LABELS[s] || s)}</button>`
-            )
-            .join("");
-          const markProposta =
-            stage !== "proposta_enviada" && stage !== "vencidas_ganhas"
-              ? `<button type="button" class="ghost gold-interactive" data-pipe-proposta="${escapeHtml(control)}">Proposta Enviada</button>`
-              : "";
-          const badge =
-            entry.low_logistics_cost && entry.logistics_badge
-              ? `<span class="badge logistics">${escapeHtml(entry.logistics_badge)}</span>`
-              : "";
-          const place = [entry.municipality, entry.uf].filter(Boolean).join(" / ") || "—";
-          const resumo =
+          const place =
+            [entry.municipality, entry.uf].filter(Boolean).join(" – ") || "—";
+          const resumo = truncateText(
             entry.executive_summary ||
-            entry.object_preview ||
-            control ||
-            "—";
-          const agency = entry.agency_name || "Órgão não informado";
-          const closeLabel = formatClose(
-            entry.proposal_close_at,
-            entry.countdown_label
+              entry.object_preview ||
+              entry.agency_name ||
+              control ||
+              "—",
+            72
           );
+          const agency = entry.agency_name || "Órgão";
+          const badge = countdownBadgeHtml(entry);
+          const prazoBits = [
+            entry.proposal_deadline ? `proposta ${formatBrDateTime(entry.proposal_deadline)}` : "",
+            entry.session_date ? `sessão ${formatBrDateTime(entry.session_date)}` : "",
+            entry.delivery_deadline ? `entrega ${formatBrDateTime(entry.delivery_deadline)}` : "",
+            entry.expected_payment ? `pagamento ${formatBrDateTime(entry.expected_payment)}` : "",
+          ].filter(Boolean);
+          const prazoHtml = prazoBits.length
+            ? `<p class="kc-deadlines">${prazoBits
+                .map((bit) => `<span>${escapeHtml(bit)}</span>`)
+                .join("")}</p>`
+            : "";
           return `<article class="kanban-card" draggable="true" data-control="${escapeHtml(control)}">
-            <p class="kc-title">${escapeHtml(resumo)}</p>
+            <a class="kc-title" href="${escapeHtml(path)}">${escapeHtml(resumo)}</a>
             <p class="kc-agency">${escapeHtml(agency)}</p>
-            <p class="kc-meta">${escapeHtml(place)} · ${escapeHtml(money(entry.estimated_value))}</p>
-            <p class="kc-close">Encerramento: ${escapeHtml(closeLabel)}</p>
-            <p class="kc-meta muted">${escapeHtml(control)}</p>
-            ${badge}
+            <p class="kc-meta">${escapeHtml(place)} · <strong>${estimatedValueHtml(
+              entry
+            )}</strong></p>
+            ${prazoHtml}
+            ${badge ? `<div class="kc-badge-row">${badge}</div>` : ""}
             <div class="kc-actions">
-              <a class="ghost-link" href="${escapeHtml(path)}">Abrir</a>
-              ${markProposta}
-              ${moves}
-              <button type="button" class="ghost" data-pipe-remove="${escapeHtml(control)}">Remover</button>
+              <a class="row-cta secondary" href="${escapeHtml(path)}">Abrir</a>
+              <label class="kc-stage-label">
+                <span class="sr-only">Estágio</span>
+                <select class="kc-stage-select" data-pipe-stage="${escapeHtml(control)}" aria-label="Mover estágio">
+                  ${pipelineStageOptions(stage)}
+                </select>
+              </label>
+              <button type="button" class="ghost kc-remove" data-pipe-remove="${escapeHtml(control)}" title="Remover">✕</button>
             </div>
           </article>`;
         })
@@ -1382,11 +1883,30 @@
       const node = document.getElementById(KANBAN_DOM_IDS[stage]);
       if (node) node.innerHTML = cardsHtml(byStage[stage] || [], stage);
     });
-    setSummary(`${Object.keys(map).length} no pipeline · servidor`);
+    setSummary(`${Object.keys(map).length} no pipeline`);
   }
 
-  function countGrokAudits() {
-    return Object.keys(readMargins()).length;
+  function brDateToIso(value) {
+    const text = String(value || "").trim();
+    const br = text.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+    if (br) return `${br[3]}-${br[2]}-${br[1]}`;
+    return text;
+  }
+
+  function formatBrDateTime(value) {
+    if (!value) return "";
+    const text = String(value).trim();
+    const match = text.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/);
+    if (!match) return text;
+    const date = `${match[3]}/${match[2]}/${match[1]}`;
+    return match[4] ? `${date} ${match[4]}:${match[5]}` : date;
+  }
+
+  function countGrokAudits(payload) {
+    if (payload && payload.grok_audit_count != null) {
+      return Number(payload.grok_audit_count) || 0;
+    }
+    return 0;
   }
 
   function renderHomeExecutiveCards(payload) {
@@ -1406,6 +1926,23 @@
         (payload && (payload.active_pipeline_value || payload.estimated_pipeline_value)) || 0
       );
     }
+    if (els.homeCacheMeta || document.getElementById("home-cache-meta")) {
+      const secretN = Number(
+        (payload &&
+          (payload.budget_secret_active_count != null
+            ? payload.budget_secret_active_count
+            : payload.budget_secret_count)) ||
+          0
+      );
+      const metaEl = document.getElementById("home-value-secret-hint");
+      if (metaEl) {
+        metaEl.hidden = !(secretN > 0);
+        metaEl.textContent =
+          secretN > 0
+            ? `${secretN} edital(is) com valor sigiloso excluído(s) da soma`
+            : "";
+      }
+    }
 
     const todayCount = Number((payload && payload.closing_today_count) || 0);
     const tomorrowCount = Number((payload && payload.closing_tomorrow_count) || 0);
@@ -1419,13 +1956,13 @@
           : "Nenhum pregão encerrando nas próximas 48h";
     }
 
-    const audits = countGrokAudits();
+    const audits = countGrokAudits(payload);
     if (els.homeGrokAudits) els.homeGrokAudits.textContent = String(audits);
     if (els.homeGrokAuditsMeta) {
       els.homeGrokAuditsMeta.textContent =
         audits > 0
-          ? `${audits} margem(ns) auditada(s) neste navegador`
-          : "Use Analisar Margem nos editais";
+          ? `${audits} análise(s) concluída(s) do edital`
+          : "Nenhuma análise concluída ainda";
     }
 
     const propostas =
@@ -1447,40 +1984,228 @@
     return `até ${money(filter.max)}`;
   }
 
-  async function loadHomeOverview() {
-    syncInterestChips();
-    syncCapitalChips();
-    const interests = readInterests();
-    const capital = readCapitalFilter();
-    const params = new URLSearchParams();
-    if (interests.length) params.set("interests", interests.join(","));
-    if (capital.max != null) params.set("max_value", String(capital.max));
-    const qs = params.toString() ? `?${params.toString()}` : "";
+  function readHomeUf() {
     try {
-      const response = await fetch(`/api/cache/overview${qs}`);
+      const raw = (localStorage.getItem(HOME_UF_KEY) || "").trim().toUpperCase();
+      if (!raw || raw === "BR" || raw === "BRASIL") return "";
+      return BRAZIL_UFS.includes(raw) ? raw : "";
+    } catch {
+      return "";
+    }
+  }
+
+  function writeHomeUf(uf) {
+    const code = String(uf || "").trim().toUpperCase();
+    const next = BRAZIL_UFS.includes(code) ? code : "";
+    try {
+      if (next) localStorage.setItem(HOME_UF_KEY, next);
+      else localStorage.removeItem(HOME_UF_KEY);
+    } catch {
+      /* ignore */
+    }
+    if (els.homeUf) els.homeUf.value = next;
+    return next;
+  }
+
+  function syncHomeUfSelect() {
+    if (!els.homeUf) return;
+    els.homeUf.value = readHomeUf();
+  }
+
+  function renderHomeAnalytics(payload) {
+    const map = readPipeline();
+    const counts = {
+      oportunidades: 0,
+      analise_edital: 0,
+      em_cotacao: 0,
+      proposta_enviada: 0,
+      vencidas_ganhas: 0,
+    };
+    Object.values(map).forEach((entry) => {
+      const stage = normalizePipelineStage(entry.stage);
+      if (counts[stage] != null) counts[stage] += 1;
+    });
+    if (els.homeFunnelBars) {
+      els.homeFunnelBars.querySelectorAll("[data-stage-count]").forEach((node) => {
+        const stage = node.getAttribute("data-stage-count") || "";
+        node.textContent = String(counts[stage] || 0);
+      });
+    }
+    if (els.homeFavList) {
+      const favs = favoriteItemsFromStorage().slice(0, 4);
+      if (!favs.length) {
+        els.homeFavList.innerHTML =
+          '<p class="empty muted">Nenhuma favorita ainda — marque no Radar.</p>';
+      } else {
+        els.homeFavList.innerHTML = `<ul class="home-fav-mini">${favs
+          .map((row) => {
+            const place =
+              [row.municipality, row.uf].filter(Boolean).join(" · ") || "—";
+            const path =
+              row.detail_path ||
+              `/bidding/${encodeURIComponent(row.control_number || "")}`;
+            return `<li>
+              <a href="${escapeHtml(path)}">${escapeHtml(place)}</a>
+              <span class="muted">${estimatedValueHtml(row)}</span>
+            </li>`;
+          })
+          .join("")}</ul>`;
+      }
+    }
+    const pipeTotal = Object.values(counts).reduce((a, b) => a + b, 0);
+    const favCount =
+      payload && payload.favorites_count != null
+        ? payload.favorites_count
+        : readFavorites().size;
+    setSummary(
+      `Carteira · ${favCount} favorita(s) · ${pipeTotal} no funil · cache ${
+        (payload && payload.total_count) || 0
+      }`
+    );
+  }
+
+  function renderOpsWarnings(payload) {
+    const box = document.getElementById("ops-warnings");
+    const syncLine = document.getElementById("sync-status-line");
+    const sync = payload.sync_status || {};
+    if (syncLine) {
+      syncLine.textContent = sync.finished_at
+        ? `Última atualização do PNCP: ${formatBrDateTime(sync.finished_at)} · ${sync.ok ? "concluída" : "com erro"}`
+        : "Nenhuma atualização do PNCP ainda. Rode scripts/sync_pncp.sh.";
+    }
+    if (els.homeSync && sync.finished_at) {
+      els.homeSync.textContent = `PNCP atualizado em ${formatBrDateTime(sync.finished_at)}`;
+    }
+    if (!box) return;
+    const bits = [];
+    (payload.compliance_warnings || []).forEach((doc) => {
+      const when = formatBrDateTime(doc.expires_on);
+      if (doc.status === "expired") bits.push(`Documento vencido: ${doc.label}${when ? ` (${when})` : ""}`);
+      else if (doc.status === "soon") bits.push(`Documento vence em breve: ${doc.label}${when ? ` (${when})` : ""}`);
+    });
+    (payload.deadline_warnings || []).forEach((row) => {
+      bits.push(`${row.status === "overdue" ? "Prazo vencido" : "Prazo próximo"}: ${row.label} em ${formatBrDateTime(row.date)}`);
+    });
+    if (!bits.length) {
+      box.hidden = true;
+      return;
+    }
+    box.hidden = false;
+    box.innerHTML = bits.map((text) => `<p>${escapeHtml(text)}</p>`).join("");
+  }
+
+  async function loadSuppliersAdmin() {
+    const list = document.getElementById("supplier-list");
+    if (!list) return;
+    const response = await fetch("/api/suppliers");
+    const payload = await response.json().catch(() => ({}));
+    list.innerHTML = (payload.items || [])
+      .map(
+        (row) =>
+          `<li><strong>${escapeHtml(row.name)}</strong> ${escapeHtml(row.cnpj || "")} · ${escapeHtml(row.contact || "")}</li>`
+      )
+      .join("") || "<li>Nenhum fornecedor cadastrado.</li>";
+  }
+
+  async function loadComplianceAdmin() {
+    const box = document.getElementById("compliance-list");
+    if (!box) return;
+    const response = await fetch("/api/compliance");
+    const payload = await response.json().catch(() => ({}));
+    box.innerHTML = (payload.items || [])
+      .map(
+        (doc) => `<form class="compliance-row" data-code="${escapeHtml(doc.code)}">
+          <strong>${escapeHtml(doc.label)}</strong>
+          <span class="badge">${escapeHtml(doc.status === "expired" ? "vencido" : doc.status === "soon" ? "vence em breve" : doc.status === "ok" ? "em dia" : "faltando")}</span>
+          <label>Validade <input name="expires_on" type="text" inputmode="numeric" placeholder="DD/MM/AAAA" maxlength="10" value="${escapeHtml(formatBrDateTime(doc.expires_on || ""))}"></label>
+          <label>Arquivo <input name="file" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp"></label>
+          ${doc.file_ref ? `<a href="/api/compliance/file?code=${encodeURIComponent(doc.code)}">Arquivo enviado</a>` : `<span class="muted">Nenhum arquivo enviado</span>`}
+          <button type="submit" class="row-cta secondary">Salvar</button>
+        </form>`
+      )
+      .join("");
+    box.querySelectorAll("form").forEach((form) => {
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const data = new FormData(form);
+        await fetch("/api/compliance", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            code: form.dataset.code,
+            expires_on: brDateToIso(data.get("expires_on")),
+          }),
+        });
+        const file = data.get("file");
+        if (file && file.size) {
+          if (file.size > 8 * 1024 * 1024) {
+            window.alert("O arquivo passa de 8 MB.");
+            return;
+          }
+          const content_base64 = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result || "").split(",").pop());
+            reader.onerror = () => reject(reader.error);
+            reader.readAsDataURL(file);
+          });
+          await fetch("/api/compliance/file", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              code: form.dataset.code,
+              filename: file.name,
+              content_base64,
+            }),
+          });
+        }
+        loadComplianceAdmin().catch(() => {});
+      });
+    });
+  }
+
+  async function loadHomeRelevant() {
+    if (!els.homeHighlights) return;
+    els.homeHighlights.innerHTML = `<p class="state-loading">Carregando oportunidades do cache…</p>`;
+    const uf = typeof readHomeUf === "function" ? readHomeUf() : "";
+    const params = new URLSearchParams({ status: "active", sort: "value_desc" });
+    if (uf) params.set("uf", uf);
+    try {
+      const response = await fetch(`/api/bids?${params.toString()}`);
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
+      const rows = (payload.items || [])
+        .slice()
+        .sort((a, b) => Number(b.relevance_score || 0) - Number(a.relevance_score || 0))
+        .slice(0, 6);
+      if (!rows.length) {
+        els.homeHighlights.innerHTML = `<div class="state-empty"><p class="state-title">Cache sem editais ativos</p><p>Abra o Radar e busque no PNCP para a UF do perfil.</p></div>`;
+        return;
+      }
+      const favs = readFavorites();
+      els.homeHighlights.innerHTML = rows.map((row) => opportunityCardHtml(row, favs)).join("");
+    } catch (err) {
+      els.homeHighlights.innerHTML = `<div class="state-error"><p class="state-title">Não foi possível ler o cache</p><p>${escapeHtml(err.message || String(err))}</p></div>`;
+    }
+  }
+
+  async function loadHomeOverview() {
+    try {
+      const response = await fetch("/api/cache/overview");
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
       renderHomeExecutiveCards(payload);
       if (els.homeSync) els.homeSync.textContent = formatSync(payload.last_sync);
-      ensureMunicipalityOptions(payload.available_municipalities || []);
-      renderHomeHighlights(payload.highlights || [], interests, capital);
-      const relevant =
-        payload.relevant_active_count != null
-          ? payload.relevant_active_count
-          : payload.active_count;
-      setSummary(
-        `${payload.total_count || 0} no cache · ${relevant || 0} relevantes`
-      );
+      renderHomeAnalytics(payload);
+      renderOpsWarnings(payload);
+      loadHomeRelevant().catch(() => {});
     } catch (err) {
       renderHomeExecutiveCards({});
-      if (els.homeHighlights) {
-        els.homeHighlights.innerHTML = `<p class="empty">Falha ao carregar cache: ${escapeHtml(err.message || String(err))}</p>`;
-      }
+      renderHomeAnalytics({});
       setSummary("Dashboard · cache indisponível");
     }
   }
 
-  function renderHomeHighlights(rows, interests, capital) {
+  function renderHomeHighlights(rows, interests, capital, homeUf) {
     if (!els.homeHighlights) return;
     lastHighlights = Array.isArray(rows) ? rows.slice() : [];
     const favs = readFavorites();
@@ -1488,13 +2213,15 @@
       .map((k) => INTEREST_LABELS[k] || k)
       .filter(Boolean);
     const capLabel = capitalFilterLabel(capital || readCapitalFilter());
+    const ufLabel = (homeUf || readHomeUf() || "").trim().toUpperCase();
     if (els.homeHighlightsSub) {
       const bits = [];
       if (labels.length) bits.push(labels.join(" · "));
       if (capLabel) bits.push(capLabel);
+      if (ufLabel) bits.push(`UF ${ufLabel}`);
       els.homeHighlightsSub.textContent = bits.length
         ? `Filtrado por: ${bits.join(" · ")}`
-        : "Selecione interesses e teto de capital acima";
+        : "Escolha o que você vende, o valor e o estado acima";
     }
     if (!rows.length) {
       els.homeHighlights.innerHTML =
@@ -1525,16 +2252,17 @@
                 <p class="top-meta">${escapeHtml(place)}${
                   shortPreview ? ` · ${escapeHtml(shortPreview)}` : ""
                 }</p>
-                <p class="top-value">${escapeHtml(money(row.estimated_value))}</p>
+                <p class="top-value">${estimatedValueHtml(row)}</p>
               </div>
               <div class="top-actions">
-                <a href="${escapeHtml(path)}" class="row-cta primary gold-interactive">Abrir edital</a>
+                <a href="${escapeHtml(path)}" class="row-cta primary gold-interactive" title="Abrir edital"><span class="cta-label">Abrir edital</span></a>
                 <button
                   type="button"
                   class="row-cta secondary${starred ? " is-on" : ""}"
                   data-fav="${escapeHtml(control)}"
                   aria-pressed="${starred ? "true" : "false"}"
-                >${starred ? "Favoritada" : "Favoritar"}</button>
+                  title="${starred ? "Remover das Favoritas" : "Adicionar às Favoritas"}"
+                ><span class="cta-ico" aria-hidden="true">${starred ? "★" : "☆"}</span><span class="cta-label">${starred ? "Favorita" : "Favoritar"}</span></button>
               </div>
             </li>`;
           })
@@ -1602,7 +2330,8 @@
   function setDocumentTitle(view) {
     const titles = {
       home: "Dashboard · Apex Holding",
-      radar: "Radar de Licitações · Apex Holding",
+      analise: "Análise de Edital · Apex Holding",
+      radar: "Radar de Oportunidades · Apex Holding",
       favorites: "Favoritas · Apex Holding",
       pipeline: "Pipeline · Apex Holding",
       settings: "Configurações · Apex Holding",
@@ -1611,7 +2340,7 @@
   }
 
   function setView(view) {
-    const allowed = ["home", "radar", "favorites", "pipeline", "settings"];
+    const allowed = ["home", "analise", "radar", "favorites", "pipeline", "settings"];
     activeView = allowed.includes(view) ? view : "home";
     if (els.favoritesOnly) {
       els.favoritesOnly.checked = activeView === "favorites";
@@ -1628,6 +2357,15 @@
       panel.classList.toggle("is-active", on);
     });
     setDocumentTitle(activeView);
+    // Keep URL hash aligned (detail "Voltar ao Radar" uses /#radar).
+    try {
+      const nextHash = `#${activeView}`;
+      if (window.location.hash !== nextHash) {
+        history.replaceState(null, "", nextHash);
+      }
+    } catch {
+      /* ignore */
+    }
 
     if (activeView === "home") {
       loadHomeOverview();
@@ -1637,21 +2375,51 @@
       renderPipeline();
     } else if (activeView === "settings") {
       loadIntegrations();
-    } else if (hasLoaded) {
-      renderRows(lastItems);
-      setSummary("Radar · resultados em memória");
-    } else {
-      showIdleState();
+      loadCompanyProfile();
+      loadSuppliersAdmin().catch(() => {});
+      loadComplianceAdmin().catch(() => {});
+      fetch("/api/sync/status").then((r) => r.json()).then((payload) => renderOpsWarnings({ sync_status: payload.sync })).catch(() => {});
+    } else if (activeView === "analise") {
+      setSummary("Análise de Edital");
+    } else if (activeView === "radar") {
+      syncInterestChips();
+      syncCapitalChips();
+      syncOfferKindChips();
+      syncModalityChips();
+      syncHomeUfSelect();
+      syncCapitalToMaxInput();
+      if (hasLoaded) {
+        renderRows(lastItems);
+        setSummary("Radar · resultados em memória");
+      } else {
+        loadRadarFeed();
+      }
     }
   }
 
   const LIVE_PNCP_MSG =
     "Consultando Portal do Governo Federal em Tempo Real...";
+  /** Hard abort do fetch — varredura portal páginas 1–3 (tam_pagina=50). */
+  const LIVE_FETCH_CLIENT_TIMEOUT_MS = 25000;
 
   function mayHitLivePncp() {
     const q = (els.search && els.search.value ? els.search.value : "").trim();
     const ufs = selectedUfs();
-    return Boolean(q || ufs.length);
+    const stickyUf = readHomeUf();
+    const muni = (els.municipality && els.municipality.value
+      ? els.municipality.value
+      : ""
+    ).trim();
+    // Município sozinho não força live — só termo/UF (evita hang sem critério PNCP).
+    return Boolean(q || ufs.length || stickyUf);
+  }
+
+  function stopLiveLoading() {
+    if (els.radarStatus) {
+      els.radarStatus.hidden = true;
+      els.radarStatus.className = "radar-status";
+      els.radarStatus.innerHTML = "";
+    }
   }
 
   function clearRadarMessages() {
@@ -1693,8 +2461,19 @@
     if (els.radarStatus) {
       els.radarStatus.hidden = false;
       els.radarStatus.className = "radar-status is-loading";
+      const ufLabel = (readHomeUf && readHomeUf()) || "";
+      const progress = ufLabel
+        ? ` Buscando em ${ufLabel}. Se a página não tiver esse estado, seguimos até 8 páginas.`
+        : "";
       els.radarStatus.innerHTML = `<span class="live-fetch-spinner" aria-hidden="true"></span>
-        <span>${LIVE_PNCP_MSG}</span>`;
+        <span>${LIVE_PNCP_MSG}${progress}</span>`;
+    }
+    // Não limpa o feed do cache: evita sobrepor/apagar o espaço principal.
+    if (els.radarFeed) {
+      els.radarFeed.dataset.feedMode = "cache";
+    }
+    if (els.radarFeedKicker) {
+      els.radarFeedKicker.textContent = "Cache local (aguardando PNCP)";
     }
     if (!els.body) return;
     els.body.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">
@@ -1703,6 +2482,51 @@
         <span class="live-fetch-label">${LIVE_PNCP_MSG}</span>
       </div>
     </td></tr>`;
+  }
+
+  async function paintPartialCacheResults(signal) {
+    /** Resultados parciais instantâneos do SQLite enquanto o PNCP live corre. */
+    try {
+      const interests = readInterests();
+      const capital = readCapitalFilter();
+      const offerKind = readOfferKind();
+      const modality = readModality();
+      const homeUf = readHomeUf();
+      const minVal = els.minValue ? (els.minValue.value || "").trim() : "";
+      const params = new URLSearchParams();
+      if (interests.length) params.set("interests", interests.join(","));
+      if (capital.max != null) params.set("max_value", String(capital.max));
+      if (minVal) params.set("min_value", minVal);
+      if (offerKind && offerKind !== "all") params.set("offer_kind", offerKind);
+      if (modality && modality !== "all") params.set("modality", modality);
+      if (homeUf) params.set("uf", homeUf);
+      const qs = params.toString() ? `?${params.toString()}` : "";
+      const response = await fetch(`/api/cache/overview${qs}`, { signal });
+      if (!response.ok || signal.aborted) return;
+      const payload = await response.json();
+      if (signal.aborted) return;
+      const rows = (payload.highlights || []).map((row) => ({
+        ...row,
+        status: "active",
+        executive_summary: row.executive_summary || row.object_preview || "",
+        agency_name: row.agency_name || "",
+        modality_name: row.modality_name || "",
+        countdown_label: row.countdown_label || "",
+        detail_path: row.detail_path || `/bidding/${row.control_number}`,
+      }));
+      if (!rows.length) return;
+      lastHighlights = rows;
+      // Tabela parcial: não marca hasLoaded (ainda aguarda /api/bids).
+      renderRows(rows);
+      setSummary(
+        `${rows.length} resultado(s) parciais do cache · consultando PNCP…`
+      );
+      if (els.radarFeedKicker) {
+        els.radarFeedKicker.textContent = "Parcial (cache) · PNCP em curso";
+      }
+    } catch {
+      /* ignore — live segue */
+    }
   }
 
   async function loadBids() {
@@ -1719,10 +2543,21 @@
     }
     bidsAbort = new AbortController();
     const signal = bidsAbort.signal;
+    let timedOutByClient = false;
+    const clientTimeout = setTimeout(() => {
+      timedOutByClient = true;
+      try {
+        bidsAbort.abort();
+      } catch {
+        /* ignore */
+      }
+    }, LIVE_FETCH_CLIENT_TIMEOUT_MS);
 
     const expectLive = mayHitLivePncp();
     if (expectLive) {
       showLiveLoadingState();
+      // Pintura imediata do cache (não bloqueia o fetch live).
+      void paintPartialCacheResults(signal);
     } else {
       setSummary("Consultando cache local…");
       if (els.radarStatus) {
@@ -1736,6 +2571,10 @@
       }
     }
 
+    // Sticky UF is canonical; keep hidden multi-select aligned.
+    const stickyUf = readHomeUf();
+    if (stickyUf) setSelectedUfs([stickyUf]);
+    else if (!selectedUfs().length) setSelectedUfs([]);
     const ufs = selectedUfs();
     const params = new URLSearchParams({
       data_inicial: inputToYmd(els.dataInicial ? els.dataInicial.value : ""),
@@ -1750,11 +2589,21 @@
     } else if (ufs.length > 1) {
       params.set("ufs", ufs.join(","));
       params.set("uf", ufs.join(","));
+    } else if (stickyUf) {
+      params.set("uf", stickyUf);
     }
     const minVal = els.minValue ? (els.minValue.value || "").trim() : "";
+    syncCapitalToMaxInput();
     const maxVal = els.maxValue ? (els.maxValue.value || "").trim() : "";
     if (minVal) params.set("min_value", minVal);
     if (maxVal) params.set("max_value", maxVal);
+    const modality = readModality();
+    if (modality && modality !== "all") params.set("modality", modality);
+    if (els.registroPreco && els.registroPreco.checked) {
+      params.set("registro_preco", "1");
+    }
+    // Busca agnóstica: `q` = termo digitado; filtros nativos; live forçado.
+    params.set("live", "1");
 
     try {
       const response = await fetch(`/api/bids?${params.toString()}`, { signal });
@@ -1782,7 +2631,7 @@
       }
       renderMetrics(payload);
       renderRows(lastItems);
-      if (els.radarStatus) els.radarStatus.hidden = true;
+      stopLiveLoading();
       const truncated = payload.truncated ? " · truncado" : "";
       const live =
         payload.live_fetch || payload.hydrated_from_live
@@ -1790,10 +2639,38 @@
           : payload.source
             ? ` · ${payload.source}`
             : "";
-      setSummary(`${payload.matched || lastItems.length} resultado(s)${live}${truncated}`);
-      if (payload.fallback_reason) {
+      const modalityHint =
+        payload.live_modality_code != null
+          ? ` · modalidade PNCP ${payload.live_modality_code}`
+          : modality && modality !== "all"
+            ? ` · ${MODALITY_LABELS[modality] || modality}`
+            : "";
+      const poolHint = formatPoolCounts(payload.kind_counts, payload.modality_counts);
+      const poolSuffix = poolHint ? ` · ${poolHint}` : "";
+      const emptyFilter = payload.filter_empty_reason
+        ? ` · ${payload.filter_empty_reason}`
+        : "";
+      setSummary(
+        `${payload.matched || lastItems.length} resultado(s)${live}${modalityHint}${truncated}${poolSuffix}${emptyFilter}`
+      );
+      if (!(lastItems && lastItems.length)) {
+        const emptyMsg =
+          payload.filter_empty_reason ||
+          "Nenhum edital encontrado no PNCP para os filtros selecionados";
+        if (els.body) {
+          els.body.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">${escapeHtml(
+            emptyMsg
+          )}</td></tr>`;
+        }
+        if (payload.filter_empty_reason || payload.live_fetch) {
+          showRadarSoft(emptyMsg);
+        }
+        if (els.radarCards) {
+          els.radarCards.innerHTML = `<div class="state-empty"><p class="state-title">Nada encontrado</p><p>${escapeHtml(emptyMsg)}</p></div>`;
+        }
+      } else if (payload.fallback_reason) {
         const soft =
-          /timeout|indispon|sqlite|cache local/i.test(
+          /timeout|indispon|sqlite|cache|PNCP/i.test(
             String(payload.fallback_reason)
           )
             ? payload.fallback_reason
@@ -1801,10 +2678,38 @@
         showRadarSoft(soft);
       }
     } catch (err) {
-      if (err && err.name === "AbortError") return;
+      if (err && err.name === "AbortError") {
+        stopLiveLoading();
+        if (!timedOutByClient) return; // abort por nova busca — silencioso
+        hasLoaded = false;
+        // Timeout do cliente: tenta cache parcial já pintado; senão aviso claro.
+        if (lastHighlights && lastHighlights.length) {
+          renderRows(lastHighlights);
+          setSummary(
+            `${lastHighlights.length} resultado(s) do cache · API do PNCP indisponível ou lenta`
+          );
+          showRadarSoft(
+            "API do PNCP indisponível no momento — exibindo dados salvos no cache."
+          );
+        } else {
+          if (els.body) {
+            els.body.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">
+              <div class="radar-empty-error">
+                <p>API do PNCP indisponível no momento — nenhum resultado no cache.</p>
+                <button type="button" class="row-cta primary gold-interactive" data-radar-retry>Tentar novamente</button>
+              </div>
+            </td></tr>`;
+          }
+          showRadarSoft(
+            "API do PNCP indisponível no momento — exibindo dados salvos no cache."
+          );
+          setSummary("PNCP indisponível");
+        }
+        return;
+      }
       hasLoaded = false;
       zeroMetrics();
-      if (els.radarStatus) els.radarStatus.hidden = true;
+      stopLiveLoading();
       if (els.body) {
         els.body.innerHTML = `<tr><td colspan="${TABLE_COLSPAN}" class="empty">
           <div class="radar-empty-error">
@@ -1817,12 +2722,15 @@
       const softTimeout = /timeout|timed out|504|503|indispon/i.test(msg);
       if (softTimeout) {
         showRadarSoft(
-          `${msg} · tente de novo ou use o cache SQLite com filtros mais estreitos.`
+          "API do PNCP indisponível no momento — exibindo dados salvos no cache."
         );
       } else {
         showRadarHard(msg);
       }
       setSummary("Erro na busca");
+    } finally {
+      clearTimeout(clientTimeout);
+      stopLiveLoading();
     }
   }
 
@@ -1843,7 +2751,12 @@
     if (btn.classList.contains("fav-btn")) {
       btn.textContent = on ? "★" : "☆";
     } else {
-      btn.textContent = on ? "Favoritada" : "Favoritar";
+      const ico = btn.querySelector(".cta-ico");
+      const label = btn.querySelector(".cta-label");
+      if (ico) ico.textContent = on ? "★" : "☆";
+      if (label) label.textContent = on ? "Favorita" : "Favoritar";
+      else btn.textContent = on ? "Favorita" : "Favoritar";
+      btn.title = on ? "Remover das Favoritas" : "Adicionar às Favoritas";
     }
     if (activeView === "favorites") renderFavorites();
     if (activeView === "home") loadHomeOverview();
@@ -1859,7 +2772,11 @@
     if (!control) return;
     addToPipeline(control, foundItem(control));
     btn.classList.add("is-on");
-    btn.textContent = "No Pipeline";
+    btn.disabled = true;
+    const label = btn.querySelector(".cta-label");
+    if (label) label.textContent = "No Pipeline";
+    else btn.textContent = "No Pipeline";
+    btn.title = "Já está no Pipeline";
     btn.disabled = true;
     if (activeView === "pipeline") renderPipeline();
     else if (activeView === "favorites") renderFavorites();
@@ -1923,17 +2840,17 @@
       }
       const names = await loadMunicipalitiesForUf(focusUf);
       lastMunicipalities = names;
-      fillMunicipalityDatalist(names);
       setMunicipalityStatus(focusUf, names.length);
       await ensureMunicipalityOptions(names);
-      // If the município field already has focus, open the refreshed list.
-      // Otherwise the status line + placeholder prove the UF→cities reload.
+      // Only open typeahead when focused — never dump the full UF list.
       if (els.municipality && document.activeElement === els.municipality) {
-        showMunicipalitySuggest(filterCityNames(names, "", 12));
+        const q = els.municipality.value || "";
+        showMunicipalitySuggest(
+          filterCityNames(names, q, MUNI_SUGGEST_LIMIT)
+        );
       }
     } else {
       lastMunicipalities = [];
-      fillMunicipalityDatalist([]);
       setMunicipalityStatus("", 0);
       await ensureMunicipalityOptions([]);
     }
@@ -1976,6 +2893,20 @@
       toggleInterest(chip.getAttribute("data-interest") || "");
     });
   }
+  if (els.offerKindChips) {
+    els.offerKindChips.addEventListener("click", (event) => {
+      const chip = event.target.closest(".offer-kind-chip");
+      if (!chip || !els.offerKindChips.contains(chip)) return;
+      setOfferKind(chip.getAttribute("data-kind") || "all");
+    });
+  }
+  if (els.modalityChips) {
+    els.modalityChips.addEventListener("click", (event) => {
+      const chip = event.target.closest(".modality-chip");
+      if (!chip || !els.modalityChips.contains(chip)) return;
+      setModality(chip.getAttribute("data-modality") || "all");
+    });
+  }
   if (els.capitalChips) {
     els.capitalChips.addEventListener("click", (event) => {
       const chip = event.target.closest(".capital-chip");
@@ -1991,7 +2922,55 @@
         max: Number.isFinite(typed) && typed > 0 ? typed : null,
       });
       syncCapitalChips();
-      loadHomeOverview();
+      onStickyPrefsChanged();
+    });
+  }
+  if (els.homeUf) {
+    els.homeUf.addEventListener("change", async () => {
+      writeHomeUf(els.homeUf.value || "");
+      const uf = readHomeUf();
+      // Sticky UF is the single geo source of truth — keep multi-UF in sync
+      // for /api/bids without exposing a second picker.
+      if (uf) setSelectedUfs([uf]);
+      else setSelectedUfs([]);
+      if (els.municipality) els.municipality.value = "";
+      hideMunicipalitySuggest();
+      if (uf) {
+        if (uf === "MG") mgMunicipalities = null;
+        else if (ufCitiesCache[uf]) delete ufCitiesCache[uf];
+        const names = await loadMunicipalitiesForUf(uf);
+        lastMunicipalities = names;
+        setMunicipalityStatus(uf, names.length);
+        await ensureMunicipalityOptions(names);
+      } else {
+        lastMunicipalities = [];
+        setMunicipalityStatus("", 0);
+        await ensureMunicipalityOptions([]);
+      }
+      onStickyPrefsChanged();
+    });
+  }
+  if (els.radarRefreshFeed) {
+    els.radarRefreshFeed.addEventListener("click", () => {
+      hasLoaded = false;
+      loadRadarFeed();
+    });
+  }
+  if (els.moreFiltersBtn && els.moreFiltersPanel) {
+    els.moreFiltersBtn.addEventListener("click", () => {
+      const open = !els.moreFiltersPanel.open;
+      els.moreFiltersPanel.open = open;
+      els.moreFiltersBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    });
+  }
+  if (els.maxValueVisible) {
+    els.maxValueVisible.addEventListener("change", () => {
+      syncCapitalToMaxInput();
+    });
+  }
+  if (els.radarCards) {
+    els.radarCards.addEventListener("click", (event) => {
+      onFavClick(event, els.radarCards);
     });
   }
   if (els.municipality) {
@@ -2054,7 +3033,8 @@
   });
   if (els.minValue) {
     els.minValue.addEventListener("change", () => {
-      if (hasLoaded) loadBids();
+      // Mínimo mora no bloco Capital — afeta feed sticky e busca.
+      onStickyPrefsChanged();
     });
   }
   if (els.maxValue) {
@@ -2181,7 +3161,20 @@
       }
     });
 
+    kanbanBoard.addEventListener("change", (event) => {
+      const select = event.target.closest("[data-pipe-stage]");
+      if (!select || !kanbanBoard.contains(select)) return;
+      setPipelineStage(
+        select.getAttribute("data-pipe-stage") || "",
+        select.value || "oportunidades"
+      );
+    });
+
     kanbanBoard.addEventListener("dragstart", (event) => {
+      if (event.target.closest("select, button, a, label")) {
+        event.preventDefault();
+        return;
+      }
       const card = event.target.closest(".kanban-card");
       if (!card || !kanbanBoard.contains(card)) return;
       dragControl = card.getAttribute("data-control") || "";
@@ -2239,8 +3232,203 @@
   if (els.dataInicial) els.dataInicial.value = "";
   if (els.dataFinal) els.dataFinal.value = "";
   ensureUfSelect();
+  syncHomeUfSelect();
   ensureMunicipalityOptions([]);
+  async function loadCompanyProfile() {
+    const box = document.getElementById("profile-cnaes");
+    if (!box) return;
+    try {
+      const response = await fetch("/api/profile");
+      const payload = await response.json();
+      const profile = payload.profile || {};
+      const set = (id, value) => {
+        const el = document.getElementById(id);
+        if (el && "value" in el) el.value = value == null ? "" : String(value);
+      };
+      set("profile-name", profile.display_name || "");
+      set("profile-cnpj", profile.cnpj || "");
+      set("profile-address", profile.address || "");
+      set("profile-neighborhood", profile.neighborhood || "");
+      set("profile-cep", profile.cep || "");
+      set("profile-email", profile.email || "");
+      set("profile-phone", profile.phone || "");
+      set("profile-responsible", profile.responsible || "");
+      set("profile-offer-margin", profile.offer_margin_pct || "20");
+      set("profile-city", profile.city || "");
+      set("profile-uf", profile.uf || "");
+      set("profile-radius", profile.radius_km || 150);
+      set("profile-ufs", (profile.ufs || []).join(", "));
+      set("profile-tax", profile.tax_percent || "0");
+      set("profile-das", profile.das_monthly || "0");
+      set("profile-regime", profile.tax_regime || "mei");
+      set("profile-keywords", (profile.alerts && profile.alerts.keywords) || "");
+      set("profile-margin", (profile.alerts && profile.alerts.margin_threshold_pct) || "20");
+      const enabled = document.getElementById("profile-alerts");
+      if (enabled) enabled.checked = !profile.alerts || profile.alerts.enabled !== false;
+      const selected = new Set(profile.cnaes || []);
+      box.innerHTML = (profile.catalog || [])
+        .map((row) => {
+          const on = selected.has(row.code);
+          return `<label class="cnae-option"><input type="checkbox" value="${escapeHtml(row.code)}" ${
+            on ? "checked" : ""
+          }><span><strong>${escapeHtml(row.code)}</strong> ${escapeHtml(row.label || "")}</span></label>`;
+        })
+        .join("");
+    } catch (err) {
+      const status = document.getElementById("profile-status");
+      if (status) {
+        status.hidden = false;
+        status.textContent = err.message || String(err);
+      }
+    }
+  }
+
+  async function saveCompanyProfile(event) {
+    event.preventDefault();
+    const cnaes = [...document.querySelectorAll("#profile-cnaes input:checked")].map(
+      (el) => el.value
+    );
+    const body = {
+      display_name: document.getElementById("profile-name").value,
+      cnpj: document.getElementById("profile-cnpj").value,
+      address: document.getElementById("profile-address").value,
+      neighborhood: document.getElementById("profile-neighborhood").value,
+      cep: document.getElementById("profile-cep").value,
+      email: document.getElementById("profile-email").value,
+      phone: document.getElementById("profile-phone").value,
+      responsible: document.getElementById("profile-responsible").value,
+      offer_margin_pct: document.getElementById("profile-offer-margin").value,
+      city: document.getElementById("profile-city").value,
+      uf: document.getElementById("profile-uf").value,
+      radius_km: Number(document.getElementById("profile-radius").value || 150),
+      ufs: document
+        .getElementById("profile-ufs")
+        .value.split(",")
+        .map((part) => part.trim().toUpperCase())
+        .filter(Boolean),
+      tax_regime: document.getElementById("profile-regime").value,
+      tax_percent: document.getElementById("profile-tax").value,
+      das_monthly: document.getElementById("profile-das").value,
+      cnaes,
+      primary_cnae: cnaes[0] || "",
+      alerts: {
+        enabled: document.getElementById("profile-alerts").checked,
+        keywords: document.getElementById("profile-keywords").value,
+        margin_threshold_pct: document.getElementById("profile-margin").value,
+        ufs: document
+          .getElementById("profile-ufs")
+          .value.split(",")
+          .map((part) => part.trim().toUpperCase())
+          .filter(Boolean),
+      },
+    };
+    const status = document.getElementById("profile-status");
+    const response = await fetch("/api/profile", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (status) {
+      status.hidden = false;
+      status.textContent = response.ok
+        ? "Perfil salvo. Busca e scanner passam a usar estes CNAEs."
+        : payload.error || "Falha ao salvar o perfil.";
+    }
+  }
+
+  async function processCopilotEdital(rawInput) {
+    const statusEl = document.getElementById("copilot-status");
+    const errorEl = document.getElementById("copilot-error");
+    const submitBtn = document.getElementById("copilot-submit");
+    if (errorEl) {
+      errorEl.hidden = true;
+      errorEl.textContent = "";
+    }
+    if (statusEl) statusEl.textContent = "Consultando o PNCP e montando o dossiê…";
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const response = await fetch("/api/analise/process", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ input: rawInput, run_grok: true }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || payload.ok === false) {
+        throw new Error(payload.error || `Falha ao processar edital (HTTP ${response.status}).`);
+      }
+      const control = payload.control_number || "";
+      if (statusEl) statusEl.textContent = "Dossiê pronto. Abrindo o edital…";
+      window.location.assign(`/bidding/${encodeURIComponent(control)}`);
+    } catch (err) {
+      if (errorEl) {
+        errorEl.hidden = false;
+        errorEl.textContent = err.message || String(err);
+      }
+      if (statusEl) statusEl.textContent = "";
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  }
+
+  const supplierForm = document.getElementById("supplier-form");
+  if (supplierForm) {
+    supplierForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      await fetch("/api/suppliers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: document.getElementById("supplier-name").value,
+          cnpj: document.getElementById("supplier-cnpj").value,
+          contact: document.getElementById("supplier-contact").value,
+          link: document.getElementById("supplier-link").value,
+          notes: document.getElementById("supplier-notes").value,
+        }),
+      });
+      supplierForm.reset();
+      loadSuppliersAdmin().catch(() => {});
+    });
+  }
+  const deadlineAlertBtn = document.getElementById("deadline-alert-btn");
+  if (deadlineAlertBtn) {
+    deadlineAlertBtn.addEventListener("click", async () => {
+      const response = await fetch("/api/deadlines/alert", { method: "POST" });
+      const payload = await response.json().catch(() => ({}));
+      const status = document.getElementById("deadline-alert-status");
+      if (status) {
+        status.hidden = false;
+        status.textContent = payload.error || payload.message || (payload.notified ? "Alerta enviado." : "Sem envio.");
+      }
+    });
+  }
+  const profileForm = document.getElementById("profile-form");
+  if (profileForm) profileForm.addEventListener("submit", saveCompanyProfile);
+  const copilotForm = document.getElementById("copilot-form");
+  if (copilotForm) {
+    copilotForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const input = document.getElementById("copilot-input");
+      processCopilotEdital(input ? input.value : "");
+    });
+  }
+
+  function viewFromHash() {
+    const path = (location.pathname || "/").replace(/\/+$/, "") || "/";
+    if (path === "/analise" || path === "/copiloto") return "analise";
+    const hash = (window.location.hash || "").replace(/^#/, "").toLowerCase();
+    const allowed = ["home", "analise", "radar", "favorites", "pipeline", "settings"];
+    return allowed.includes(hash) ? hash : "home";
+  }
+
+  window.addEventListener("hashchange", () => {
+    const next = viewFromHash();
+    if (next !== activeView) setView(next);
+  });
+
   bootstrapServerState().finally(() => {
-    setView("home");
+    const initial = viewFromHash();
+    if (initial === "home") setView("home");
+    else setView(initial);
   });
 })();
